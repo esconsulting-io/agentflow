@@ -407,7 +407,7 @@ for (const [type, status, label] of [
       if (!new URL(input instanceof Request ? input.url : input).pathname.endsWith('/attachments/lake/download')) {
         return fetch(input, init);
       }
-      if (unavailable) return Response.json({detail:'Unavailable'}, {status:404});
+      if (unavailable) return Response.json({detail:'Unavailable'}, {status:503});
       const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jB9sAAAAASUVORK5CYII=', 'base64');
       return new Response(png, { headers: { 'Content-Type': 'image/png' } });
     };

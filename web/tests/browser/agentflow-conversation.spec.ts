@@ -47,7 +47,7 @@ test('a host can embed, continue and switch a saved conversation through the SDK
   await editor.press('Tab');
   await page.keyboard.press('Shift+Tab');
   await expect(editor).toBeFocused();
-  await expect(page.locator('.acorn-chat-workflow__composer-frame')).toHaveCSS('outline-style', 'solid');
+  await expect(page.locator('.acorn-chat-workflow__composer-frame')).toHaveCSS('outline-style', 'none');
   await page.setViewportSize({ width: 390, height: 213 });
   await expect.poll(async () => (await page.locator('acorn-message-scroller').boundingBox())?.height ?? 0).toBeGreaterThan(24);
   await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeInViewport();

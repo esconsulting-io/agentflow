@@ -34,8 +34,8 @@ test('local/usage.latency.inspect', async ({ page }) => {
   const markers = legend.locator('.swatch');
   await expect(markers).toHaveCount(2);
   for (const marker of await markers.all()) {
-    await expect(marker).toHaveCSS('inline-size', '8px');
-    await expect(marker).toHaveCSS('block-size', '8px');
+    await expect(marker).toHaveCSS('inline-size', '12px');
+    await expect(marker).toHaveCSS('border-block-start-width', '2px');
   }
   await expect(legend.getByRole('button')).toHaveCount(0);
 
@@ -148,7 +148,7 @@ test('local/usage.latency.dense-trend', async ({ page }) => {
 
   const exactValues = page.getByRole('table', { name: 'Latency over time', exact: true });
   await expect(exactValues.getByRole('row')).toHaveCount(31);
-  await expect(exactValues.getByRole('row', { name: /^Oct 21 / })).toHaveCount(1);
+  await expect(exactValues.getByRole('row', { name: /^Oct 21, 2026 / })).toHaveCount(1);
 });
 test('local/usage.latency.empty',async({page})=>{const api=await installUsage(page);api.records.metrics['30d'].by_day=[];await openLatency(page);await expect(page.getByText('No latency trend yet.',{exact:true})).toBeVisible();await expect(request(page).getByText('850 ms',{exact:true})).toBeVisible();await expect(page.getByRole('figure',{name:'Latency over time',exact:true})).toHaveCount(0);});
 test('local/usage.latency.missing-sample',async({page})=>{const api=await installUsage(page);api.records.metrics['30d'].by_day[0].avg_request_duration_ms=null;api.records.metrics['30d'].by_day[0].p95_request_duration_ms=0;await openLatency(page);const table=page.getByRole('table',{name:'Latency over time',exact:true});const first=table.getByRole('row',{name:/Nov 17/});await expect(first.getByRole('cell').nth(0)).toHaveText('Missing');await expect(first.getByRole('cell').nth(1)).toHaveText('0');for(const day of api.records.metrics['30d'].by_day){day.avg_request_duration_ms=null;day.p95_request_duration_ms=null;}await page.reload();await page.getByRole('tab',{name:'Latency',exact:true}).click();await expect(page.getByText('No latency trend yet.',{exact:true})).toBeVisible();});

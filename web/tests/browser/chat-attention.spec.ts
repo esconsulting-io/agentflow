@@ -22,7 +22,7 @@ function reviewFixture() {
     });
     wire.artifacts.set(artifact.id, {
       id: artifact.id, conversation_id: savedChatId, artifact_type: 'draft_email',
-      content: { title: artifact.title, body: 'Please review the contract dates.' }, state: { status: 'draft' },
+      content: { subject: artifact.title, to: ['alex@example.com'], body: 'Please review the contract dates.' }, state: { status: 'draft' },
     });
   }
   wire.messages.set(savedChatId, [
@@ -80,7 +80,9 @@ test('dismissing all items clears the row, banner and cards and survives reload'
     const jump = page.getByRole('button', { name: 'Needs review: Contract reminder', exact: true });
     await jump.press('Enter');
     await expect(page.getByRole('button', { name: 'Close artifact', exact: true })).toBeVisible();
-    await expect(page.locator('acorn-generic-artifact-reader').getByText('Please review the contract dates.', { exact: true })).toBeVisible();
+    const panel = page.locator('acorn-panel[data-acorn-chat-artifact]').filter({ visible: true });
+    await expect(panel.getByRole('button', { name: 'Edit subject' })).toHaveText(second.title);
+    await expect(panel.getByRole('textbox', { name: 'Message' })).toContainText('Please review the contract dates.');
     await expect(card(page, second)).toHaveAccessibleDescription('Needs review');
     expect(wire.calls.filter(call => call.path.endsWith('/attention/dismiss') || call.path.endsWith('/resolve'))).toHaveLength(0);
 

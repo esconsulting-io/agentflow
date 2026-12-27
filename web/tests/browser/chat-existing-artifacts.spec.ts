@@ -87,10 +87,11 @@ test('weighted word cloud keeps every term readable when chat narrows', async ({
   const { close } = await connectLiveChat(context, page, wire);
   try {
     await waitForChatComposer(page);
-    const terms = page.locator('[data-acorn-cloud-word] bdi');
+    const terms = page.locator('[data-acorn-cloud-word]');
     for (const width of [1360, 375, 1360]) {
       await page.setViewportSize({ width, height: 900 });
-      await expect(terms).toHaveText(labels);
+      await expect(terms.locator('bdi')).toHaveText(labels);
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
       await expect.poll(() => terms.evaluateAll(nodes => {
         const boxes = nodes.map(node => node.getBoundingClientRect());
         return boxes.every((a, i) => a.width > 0 && a.left >= 0 && a.right <= innerWidth &&
