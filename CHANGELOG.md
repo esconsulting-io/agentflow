@@ -26,6 +26,23 @@ The first public release. It contains:
   `/record https://example.com/meeting`), so one bot can serve several commands. A command typed without arguments
   now runs with the command name as its message.
 
+## [0.29.0rc1] - 2026-12-27
+
+> **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
+>
+> - From `0.15.0`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0516_agent_search_schema`, `0517_pdf_vision_default`; leaves fewer rows in `agent_tools`.
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.29.0rc1 -->
+
+### What's Changed
+#### Other changes
+* Release 0.28.0rc1 by @agentflow-release[bot] in https://github.com/esconsulting-io/agentflow/pull/80
+* Show matched eval scores in chat and retain accepted stream failure reasons by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/81
+* Deliver completed Slack replies to bound peers with thread-scoped chat access by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/82
+
+
+**Full Changelog**: https://github.com/esconsulting-io/agentflow/compare/v0.28.0rc1...v0.29.0rc1
+
 ## [0.28.0rc1] - 2026-12-27
 
 > **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
