@@ -8,6 +8,7 @@ from typing import Any
 from agentflow_core.artifact_authoring import ArtifactAuthoringScope, artifact_authoring_scope
 from agentflow_core.artifacts.authored_content import AuthoredArtifactContent
 from agentflow_core.artifacts.child_drafts import child_scope_live_payload
+from agentflow_core.artifacts.dataset_views import CHART_KIND_VIEWS
 from agentflow_core.artifacts.defaults import get_artifact_default
 from agentflow_core.artifacts.markers import (
     ARTIFACT_MARKER_TAG_CANDIDATE_PATTERN,
@@ -57,8 +58,16 @@ def _get_tag_open_pattern() -> re.Pattern:
     )
 
 
+# Internal dataset views are not standalone chat tags. Hold split openers for correction.
+CHART_VIEW_KINDS = {view: kind for kind, view in CHART_KIND_VIEWS.items()}
+
+
+def _stream_opener_tags() -> set[str]:
+    return get_all_unbuffered_tags() | (CHART_VIEW_KINDS.keys() - _get_buffered_tags())
+
+
 def _unbuffered_opener_pattern() -> re.Pattern:
-    tags = get_all_unbuffered_tags()
+    tags = _stream_opener_tags()
     return (
         re.compile(r"<(" + "|".join(sorted(re.escape(tag) for tag in tags)) + r")(?![\w-])")
         if tags
@@ -566,7 +575,7 @@ class ArtifactStreamBuffer:
 
         tag_name = name_match.group(0)
         candidates = self._partial_tag_candidates()
-        unbuffered_tags = get_all_unbuffered_tags()
+        unbuffered_tags = _stream_opener_tags()
         rest = body[name_match.end() :]
         if tag_name in unbuffered_tags:
             # The unbuffered-opener hold owns these; it fails closed for view tags.

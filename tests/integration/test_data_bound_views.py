@@ -1017,6 +1017,7 @@ async def test_each_broken_tag_or_reference_reaches_the_model_and_only_the_repai
             lambda _ids: '<chart kind="bar" title="Pipeline" label_key="stage" />',
             ["A visual needs rows or a conversation dataset ref"],
         ),
+        (lambda _ids: '<bar_chart title="Pipeline" x="Open,Won" y="12,8" />', ["load_artifact_spec", '"kind":"bar"']),
         (lambda ids: f'<artifact ref="{ids["week"]}" />', ["takes only art_… artifact ids"]),
         (
             lambda _ids: '<warehouse_query_result ref="cr_0123456789ab" />',

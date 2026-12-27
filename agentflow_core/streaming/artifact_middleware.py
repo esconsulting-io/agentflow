@@ -83,6 +83,7 @@ from agentflow_core.streaming.artifact_buffer import (
     ARTIFACT_REF_TAG_CANDIDATE_PATTERN,
     ARTIFACT_REF_TAG_NAME,
     ARTIFACT_REF_TAG_PATTERN,
+    CHART_VIEW_KINDS,
     MAX_UNBUFFERED_TAG_CHARS,
     SELF_CLOSING_PATTERN,
     SELF_CLOSING_TAG_PATTERN,
@@ -95,6 +96,7 @@ from agentflow_core.streaming.artifact_buffer import (
 )
 from agentflow_core.streaming.artifact_parsers import (
     INLINE_VISUAL_ARTIFACT_TYPES,
+    get_all_unbuffered_tags,
     get_streaming_artifact_types,
     parse_artifact_xml,
 )
@@ -864,6 +866,14 @@ class ArtifactMiddleware(ArtifactStreamBuffer):
             issue = f"The <{tag_name}> tag exceeded {MAX_UNBUFFERED_TAG_CHARS} characters without closing."
             return before + self._fail_unbuffered_opener(tag_name, issue, None)
         tag = self.buffer[: end + 1]
+        if tag_name in CHART_VIEW_KINDS and tag_name not in get_all_unbuffered_tags():
+            issue = (
+                f"<{tag_name}> is not a chat artifact. Call load_artifact_spec for chart and emit "
+                f'a <chart> with "kind":"{CHART_VIEW_KINDS[tag_name]}" in its JSON body.'
+                if self._can_handle_artifact_type("chart")
+                else "Chart artifacts are unavailable. Answer in plain text."
+            )
+            return before + self._fail_unbuffered_opener(tag_name, issue, tag)
         if tag_name in VIEW_COMPONENTS and not tag.endswith("/>"):
             issue = (
                 f"<{tag_name}> must be one self-closing tag (`/>`); a bare <{tag_name}> in prose is not allowed. "

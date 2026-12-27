@@ -533,3 +533,21 @@ async def test_scatter_markers_match_the_saved_groups(persisted):
     saved = persisted[0].content
     assert saved["markers"] == spec["markers"]
     assert saved["auto_markers"] is True
+
+
+async def test_retired_chart_view_requests_correction_instead_of_leaking_markup():
+    tag = '<bar_chart title="Dev retest" x="Alpha,Beta" y="3,5" />'
+    middleware = ArtifactMiddleware(
+        conversation_id="conv_chart_rules", message_id="part_chart_rules", allowed_artifact_types=frozenset({"chart"})
+    )
+    output = [await middleware.process_chunk(char) for char in tag]
+    assert "".join(output) + await middleware.flush() == ""
+    assert middleware.rejected_output == tag
+    assert middleware.generation_feedback is not None
+    assert "load_artifact_spec" in middleware.generation_feedback
+    assert '"kind":"bar"' in middleware.generation_feedback
+
+    example = f"Example: `{tag}`"
+    literal, rendered = await stream(example)
+    assert rendered == example
+    assert literal.generation_feedback is None
