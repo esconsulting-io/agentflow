@@ -303,7 +303,16 @@ test('saved PDFs render in the companion using the packaged Acorn PDF worker', a
   try {
     const file = await openArtifact(page, 'saved_file');
     await expect(file.locator('acorn-document-reader canvas')).toBeVisible({ timeout: 20_000 });
-    await expect(file.getByText('1 / 1', { exact: true })).toBeVisible();
+    const controls = file.getByRole('group', { name: 'Document controls' });
+    await expect(controls.getByText('1 / 1', { exact: true })).toBeVisible();
+    await expect(file.getByRole('button', { name: 'Page text', exact: true })).toHaveCount(0);
+    await expect(file.getByRole('region', { name: 'Selected page text' })).toBeAttached();
+    const download = file.getByRole('button', { name: 'Download file' });
+    const expand = file.getByRole('button', { name: 'Expand artifact panel' });
+    const [left, right] = await Promise.all([download.boundingBox(), expand.boundingBox()]);
+    expect(Math.abs(left!.y - right!.y)).toBeLessThan(4);
+    expect(right!.x - left!.x - left!.width).toBeGreaterThanOrEqual(0);
+    expect(right!.x - left!.x - left!.width).toBeLessThanOrEqual(16);
     await closeArtifact(page, 'saved_file');
   } finally { await close(); }
 });

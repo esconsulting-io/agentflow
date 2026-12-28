@@ -67,9 +67,6 @@ for (const fixture of csvFixtures) {
       const table = companion.getByRole('table');
       await expect(table).toBeVisible({ timeout: 5_000 });
       const headers = table.getByRole('columnheader');
-      const reveal = companion.getByRole('button', { name: /^Show all columns/, pressed: false });
-      await expect(reveal.or(headers.nth(fixture.headers.length - 1)).first()).toBeVisible();
-      if (await reveal.isVisible()) await reveal.click();
       await expect(headers).toHaveCount(fixture.headers.length);
       for (const [index, label] of fixture.headers.entries()) {
         await expect(headers.nth(index).getByText(label, { exact: true })).toBeVisible();
@@ -101,6 +98,15 @@ for (const fixture of csvFixtures) {
       expect(reads).toEqual(fixture.retry ? [id, id] : [id]);
       await page.setViewportSize({ width: 390, height: 844 });
       await expect(downloadButton).toBeInViewport();
+      await expect(companion.getByRole('button', { name: /^Show all columns/ })).toHaveCount(0);
+      await expect(headers).toHaveCount(fixture.headers.length);
+      if (fixture.headers.length === 4) {
+        const scroll = companion.locator('acorn-table:visible');
+        await expect(scroll).toHaveAttribute('data-acorn-table-scroll-fades', /right/);
+        await scroll.evaluate(el => { el.scrollLeft = el.scrollWidth; });
+        await expect(scroll).toHaveAttribute('data-acorn-table-scroll-fades', /left/);
+        await expect(headers.last()).toBeInViewport();
+      }
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
       await page.screenshot({ path: info.outputPath('saved-csv-preview-narrow.png') });
       await closeArtifact.press('Enter');
