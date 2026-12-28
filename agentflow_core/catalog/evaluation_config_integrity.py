@@ -484,6 +484,7 @@ async def resolve_run_agent_configuration(
     agent_configuration: JsonObject | None,
     record_agent_configuration: bool,
     source_evaluation: JsonObject | None,
+    source_run_id: str | None = None,
 ) -> JsonObject | None:
     """Verify a supplied saved configuration or capture the current one, then require the source run's fingerprint."""
     if agent_configuration is not None:
@@ -501,6 +502,8 @@ async def resolve_run_agent_configuration(
                     "source_run_id": source_evaluation["run_id"],
                 }
             )
+        elif source_run_id is not None:
+            saved = saved.model_copy(update={"source_run_id": source_run_id})
         agent_configuration = saved.model_dump(mode="json")
     if source_evaluation is not None and (record_agent_configuration or agent_configuration is not None):
         await require_configuration_fingerprint(agent_id, user_id, source_evaluation.get("source_config_fingerprint"))

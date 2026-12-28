@@ -547,10 +547,8 @@ class EvaluationRunService:
             agent_configuration=agent_configuration,
             record_agent_configuration=record_agent_configuration,
             source_evaluation=source_evaluation,
+            source_run_id=source_run_id,
         )
-
-        if source_run_id is not None and agent_configuration is not None:
-            agent_configuration["source_run_id"] = source_run_id
 
         try:
             async with write_scope(await get_database(), session) as write_session:
