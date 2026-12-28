@@ -6071,6 +6071,15 @@ export const routedViews = {
             saved: { name: 'Open a conversation directly', facts: { displays: 'saved-activity' } },
           },
         },
+        'chat-record-list': {
+          name: 'Record List', kind: 'table', parent: 'chat-conversation-timeline',
+          files: ['src/components/tables/responsive-columns.ts', 'src/components/tables/responsive-columns.css'],
+          facts: { task: 'review-records', columns: 'all', scroll: 'table' },
+          modes: {
+            narrow: { name: 'Scroll across records', facts: { overflow: 'horizontal', fades: 'scrollable-edges' } },
+            wide: { name: 'Read all fields together', facts: { overflow: 'none', fades: 'none' } },
+          },
+        },
         'chat-artifact-companion': {
           name: 'Chat artifact companion', kind: 'panel',
           parent: 'chat-conversation-timeline',

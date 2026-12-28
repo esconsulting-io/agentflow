@@ -12455,6 +12455,41 @@
       "declaredIn": "src/lib/routed-views.ts"
     },
     {
+      "id": "chat-record-list",
+      "name": "Record List",
+      "kind": "table",
+      "view": "/chat/conversations",
+      "parent": "chat-conversation-timeline",
+      "files": [
+        "src/components/tables/responsive-columns.ts",
+        "src/components/tables/responsive-columns.css"
+      ],
+      "facts": {
+        "task": "review-records",
+        "columns": "all",
+        "scroll": "table"
+      },
+      "modes": [
+        {
+          "id": "narrow",
+          "name": "Scroll across records",
+          "facts": {
+            "overflow": "horizontal",
+            "fades": "scrollable-edges"
+          }
+        },
+        {
+          "id": "wide",
+          "name": "Read all fields together",
+          "facts": {
+            "overflow": "none",
+            "fades": "none"
+          }
+        }
+      ],
+      "declaredIn": "src/lib/routed-views.ts"
+    },
+    {
       "id": "chat-artifact-companion",
       "name": "Chat artifact companion",
       "kind": "panel",
