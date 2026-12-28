@@ -404,14 +404,24 @@ async def test_context_guard_compacts_through_the_checkpointed_path(monkeypatch:
         ),
         patch.object(service, "create_response", new=AsyncMock(return_value=_guard_provider_stream())) as request,
     ):
-        async for _event, _payload in agent.chat(
+        progress = []
+        async for event, _payload in agent.chat(
             messages=list(context.conversation_history),
             context=context,
             params=LLMCallOverrides(model=SUMMARY_MODEL),
             tools=tools,
             system_messages=[{"role": "system", "content": "assembled instructions"}],
         ):
-            pass
+            if event and isinstance(event.content, dict) and event.content.get("type") == "tool_progress":
+                progress.append(
+                    (event.content["phase"], event.content["status"], len(summarizer.requests), request.await_count)
+                )
+
+    # A late start or missing reset would leave a generic or stale spinner during the wrong request.
+    assert progress[:2] == [
+        ("compacting", "Summarizing earlier messages", 0, 0),
+        ("resuming", "Continuing the response", 1, 0),
+    ]
 
     # The handoff request is the conversation's own request shape.
     (summary_request,) = summarizer.requests
