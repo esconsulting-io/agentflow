@@ -130,8 +130,8 @@ test("shared gray navigation hover retains the current page's filled selection",
     await expect(current).toHaveCSS('font-weight', '500');
     await current.press('Tab');await page.keyboard.press('Shift+Tab');
     await expect(current).toBeFocused();
-    await expect(current).toHaveCSS('text-decoration-line', 'underline');
-    await expect(current).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(current).toHaveCSS('text-decoration-line', 'none');
+    await expect(current).not.toHaveCSS('background-color', 'rgb(255, 255, 255)');
     await expect(current).toHaveCSS('border-color', 'rgb(218, 218, 218)');
     await expect(current).toHaveCSS('font-weight', '500');
   }

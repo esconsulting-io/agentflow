@@ -1,3 +1,4 @@
+import { expectFocusFill } from './focus-fill';
 import { expect, test } from '@playwright/test';
 import { sdkChatApi, savedChatId } from '../fixtures/sdk-chat-api';
 import { connectLiveChat, waitForChatComposer } from './chat-live-fixture';
@@ -46,7 +47,7 @@ for (const decision of ['approved', 'denied'] as const) {
   });
 }
 
-test('tool approval and question stay in the turn when nested activity is closed', async ({ page, context }, testInfo) => {
+test('tool approval and question stay accessible when nested activity is closed', async ({ page, context }, testInfo) => {
   const root = { call_id: 'root-call', root_call_id: 'root-call', call_type: 'agent' };
   const agent = { ...root, call_id: 'called-agent', parent_call_id: root.call_id, call_name: 'Default Sub-Agent', call_type: 'sub_agent' };
   const tool = { ...root, call_id: 'review-tool', parent_call_id: agent.call_id, call_type: 'tool' };
@@ -97,7 +98,7 @@ test('tool approval and question stay in the turn when nested activity is closed
     const group = turn.locator('acorn-activity-group [data-acorn-timeline-region="group"]');
     const details = group.locator('details').first();
     const approval = turn.locator(':scope > acorn-approval-card');
-    const question = turn.locator(':scope > acorn-question-interaction');
+    const question = page.locator('acorn-question-interaction');
     await expect(approval).toHaveCount(1);
     await expect(approval.getByText('Check calendar', { exact: true })).toBeVisible();
     await expect(approval.getByText('Rehearsals', { exact: true })).toBeVisible();
@@ -150,11 +151,12 @@ test('tool approval and question stay in the turn when nested activity is closed
     await expect(question.getByRole('heading', { name: prompt, exact: true })).toBeVisible();
     await expect(details).not.toHaveAttribute('open', '');
     await question.getByRole('button', { name: 'Tuesday', exact: true }).press('Enter');
-    const answered = question.locator('[data-question-history]').getByText('Question answered', { exact: true });
+    const answered = turn.locator('[data-question-history]').getByText('Question answered', { exact: true });
     const summary = question.locator('[data-question-history] summary');
     const choice = question.getByRole('button', { name: 'Tuesday', exact: true });
     await expect(answered).toBeVisible();
-    await expect(summary).toBeFocused();
+    await expect(page.getByRole('region', { name: 'Pending questions' })).toBeHidden();
+    await expect(editor).toBeFocused();
     await expect(choice).toBeHidden();
     await summary.press('Enter');
     await expect(choice).toBeVisible();
@@ -218,12 +220,11 @@ test('a pending question keeps its card through reconnect and partial completion
     wire.releaseFirstFrame();
     for (let i = 1; i <= preceding.length; i++) wire.advance();
     const turn = page.locator('[data-acorn-workspace-turn-body]').filter({ hasText: intro });
-    const card = turn.locator(':scope > acorn-question-interaction');
+    const card = page.locator('acorn-question-interaction');
     const details = turn.locator('acorn-activity-group [data-acorn-timeline-region="group"] details').first();
     const option = card.getByRole('checkbox', { name: 'Tuesday', exact: true });
     await option.check();
     await expect(details).not.toHaveAttribute('open', '');
-    const original = await card.elementHandle();
     const run = wire.runs.get(savedChatId)![0]!;
     const checkpoint = (events: Record<string, unknown>[], seq: number, active: boolean) => ({
       type: 'conversation_snapshot', conversation_id: savedChatId, seq,
@@ -249,12 +250,13 @@ test('a pending question keeps its card through reconnect and partial completion
     await expect(card).toBeVisible();
     await expect(option).toBeChecked();
     await expect(details).not.toHaveAttribute('open', '');
-    await expect(turn.locator('acorn-question-interaction')).toHaveCount(1);
+    await expect(page.getByRole('region', { name: 'Pending questions' }).locator('acorn-question-interaction')).toHaveCount(1);
     expect(actionPosts).toHaveLength(0);
     await card.getByRole('button', { name: 'Send answer', exact: true }).click();
     const answeredHistory = card.locator('[data-question-history]').getByText('Question answered', { exact: true });
     await expect(option).toBeHidden();
     await answeredHistory.click();
+    const original = await card.elementHandle();
     await expect(option).toBeVisible();
     wire.advanceRecovery();
     await expect(card.locator('[data-question-history]').getByText('Question answered', { exact: true })).toBeVisible();
@@ -397,7 +399,7 @@ for (const mode of ['preset', 'custom', 'steps'] as const) {
         await expect.poll(() => card.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
         const option = card.getByRole('button', { name: longChoice });
         await option.focus();
-        await expect(option).toHaveCSS('outline-style', 'solid');
+        await expectFocusFill(option);
         await page.keyboard.press('ArrowDown');
         expect(responses).toHaveLength(0);
         await option.click();
@@ -435,7 +437,7 @@ for (const mode of ['preset', 'custom', 'steps'] as const) {
 
 test('a replayed approval keeps its live parameters and both decisions', async ({ page, context }) => {
   const root = { call_id: 'root-call', root_call_id: 'root-call', call_type: 'agent' };
-  const tool = { ...root, call_id: 'calendar', parent_call_id: root.call_id, call_type: 'tool' };
+  const tool = { ...root, call_id: 'calendar', parent_call_id: root.call_id, call_type: 'tool', metadata: { display_name: 'Check calendar' } };
   const text = 'Approval is needed to check the calendar.';
   const preceding = [
     { ...root, type: 'start', seq: 1, content: { role: 'agent' } },
@@ -443,10 +445,12 @@ test('a replayed approval keeps its live parameters and both decisions', async (
   ];
   const request = { ...tool, type: 'approval_required', seq: 3, content: { id: 'check-calendar', tool_name: 'Check calendar' } };
   const resolved = { ...tool, type: 'approval_approved', seq: 5, content: { id: 'check-calendar' } };
-  const final = { ...root, type: 'end', seq: 6, content: { result: text } };
-  const complete = [...preceding, request, resolved, final];
+  const completedTool = { ...tool, type: 'end', seq: 6, content: { result: 'Finished' } };
+  const final = { ...root, type: 'end', seq: 7, content: { result: text } };
+  const fullRequest = { ...request, content: { ...request.content, arguments: { calendar: 'Rehearsals' } } };
+  const complete = [...preceding, fullRequest, resolved, completedTool, final];
   const wire = sdkChatApi();
-  wire.events([...preceding, { ...request, content: { ...request.content, arguments: { calendar: 'Rehearsals' } } },
+  wire.events([...preceding, fullRequest,
     { type: 'stream_detached', seq: 4, content: { conversation_id: savedChatId } }]);
   wire.answer(text);
   wire.saveTimeline(complete);
@@ -475,7 +479,7 @@ test('a replayed approval keeps its live parameters and both decisions', async (
     await group.locator('summary').first().press('Space');
     const run = wire.runs.get(savedChatId)![0]!;
     const checkpoint = (active: boolean) => ({
-      type: 'conversation_snapshot', conversation_id: savedChatId, seq: active ? 4 : 6,
+      type: 'conversation_snapshot', conversation_id: savedChatId, seq: active ? 4 : 7,
       content: {
         conversation: { ...wire.conversations.get(savedChatId), has_active_generation: active },
         messages: [...wire.messages.get(savedChatId)!, {
@@ -485,7 +489,7 @@ test('a replayed approval keeps its live parameters and both decisions', async (
         }],
         runs: [{ ...run, root_call_id: root.call_id, status: active ? 'waiting_for_user' : 'completed', done: !active }],
         parts: [], markers: [], is_active: active, active_run_ids: active ? [run.id] : [],
-        cursor: { max_seq: active ? 4 : 6, conversation_replay_version: 1 },
+        cursor: { max_seq: active ? 4 : 7, conversation_replay_version: 1 },
       },
     });
     wire.recovery([checkpoint(true), checkpoint(false)], true);
@@ -501,7 +505,12 @@ test('a replayed approval keeps its live parameters and both decisions', async (
     await approve.press('Enter');
     await expect.poll(() => decisions).toEqual([{ status: 'approved' }]);
     wire.finishRecovery();
-    await expect(card.getByRole('heading', { name: 'Approved', exact: true })).toBeVisible();
+    await expect(card).toHaveCount(0);
+    await group.locator('summary').first().press('Space');
+    const reader = turn.locator('acorn-tool-call-reader');
+    await reader.locator('summary:visible').first().click();
+    await expect(reader.locator('[slot="input-status"]')).toHaveText('Approved');
+    await expect(reader.locator('[slot="input-status"]')).toBeVisible();
   } finally {
     await close();
   }
@@ -543,7 +552,7 @@ test('Skip resumes the same turn and restores the skipped question after reload'
     wire.advance();
     wire.advance();
     const turn = page.locator('[data-acorn-workspace-turn-body]').filter({ hasText: intro });
-    const card = turn.locator(':scope > acorn-question-interaction');
+    const card = page.locator('acorn-question-interaction');
     const skip = card.getByRole('button', { name: 'Skip', exact: true });
     await expect(skip).toBeEnabled();
     await expect(card.getByRole('button', { name: 'Monday', exact: true })).toBeEnabled();
@@ -551,7 +560,7 @@ test('Skip resumes the same turn and restores the skipped question after reload'
     await page.keyboard.press('Tab');
     await page.keyboard.press('Shift+Tab');
     await expect(skip).toBeFocused();
-    await expect(skip).toHaveCSS('outline-style', 'solid');
+    await expectFocusFill(skip);
     await skip.click();
     await expect(card.locator('[data-question-history]').getByText('Question skipped', { exact: true })).toBeVisible();
     await expect(skip).toBeHidden();
@@ -562,7 +571,7 @@ test('Skip resumes the same turn and restores the skipped question after reload'
     wire.advance();
     wire.advance();
     wire.advance();
-    const outcome = card.locator('[data-question-history]').getByText('Question skipped', { exact: true });
+    const outcome = turn.locator('[data-question-history]').getByText('Question skipped', { exact: true });
     const choice = card.getByRole('button', { name: 'Monday', exact: true });
     const skipped = async () => {
       await expect(card).toHaveCount(1);
@@ -626,7 +635,7 @@ for (const kind of ['approval', 'question'] as const) {
       for (let i = 1; i < pending.length; i++) wire.advance();
       const turn = page.locator('[data-acorn-workspace-turn-body]').filter({ hasText: intro });
       const group = turn.locator('acorn-activity-group [data-acorn-timeline-region="group"]');
-      const card = turn.locator(':scope > ' + (isApproval ? 'acorn-approval-card' : 'acorn-question-interaction'));
+      const card = isApproval ? turn.locator(':scope > acorn-approval-card') : page.locator('acorn-question-interaction');
       const button = card.getByRole('button', { name: isApproval ? 'Deny' : 'Monday', exact: true });
       const label = isApproval ? card.getByRole('heading', { name: 'Approval unavailable', exact: true })
         : card.locator('[data-question-history]').getByText('Question skipped', { exact: true });

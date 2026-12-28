@@ -1,3 +1,4 @@
+import { expectFocusFill } from './focus-fill';
 import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import type { ChartElement } from "@es-agentflow/acorn-ui-vue";
 import { grantAccessToken } from "./auth0-fixture";
@@ -397,7 +398,7 @@ test("Topic Analytics applies full-row focus only when the row has one drilldown
   await expectRowHighlight(page, feedback.getByRole("link", { name: /^Account access \(archived\): Thumbs up/ }));
   for (const link of await feedback.getByRole("link", { name: /^Billing:/ }).all()) {
     await keyboardFocus(page, link);
-    await expect(link).toHaveCSS("outline-style", "solid");
+    await expectFocusFill(link);
   }
   await expect(feedback.getByRole("link", { name: /^Billing:/ })).toHaveCount(2);
 });

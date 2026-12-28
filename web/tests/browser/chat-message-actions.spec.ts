@@ -1,3 +1,4 @@
+import { expectFocusFill } from './focus-fill';
 import { expect, test, type Page } from '@playwright/test';
 import { savedChatId, sdkChatApi } from '../fixtures/sdk-chat-api';
 import { connectLiveChat } from './chat-live-fixture';
@@ -188,36 +189,18 @@ chatTest('message actions reserve their own space without shifting messages', as
 chatTest('more response actions fit above the next message and support keyboard use', async ({ page, wire: _wire }) => {
   await page.setViewportSize({ width: 360, height: 840 });
   const more = moreResponseActions(page);
+  const restingFill = await more.evaluate(button => getComputedStyle(button).backgroundColor);
   await page.keyboard.press('Tab');
   await more.focus();
-  await expect(more).toHaveCSS('outline-style', 'solid');
+  await expectFocusFill(more);
 
+  await expect(more).not.toHaveCSS('background-color', restingFill);
   const followingBubble = page.locator('[data-acorn-message-bubble]').filter({ hasText: secondPrompt });
   await expect.poll(async () => {
-    const { x, y, color } = await more.evaluate(button => {
-      const rect = button.getBoundingClientRect();
-      const outline = getComputedStyle(button);
-      return {
-        x: Math.floor(rect.left + rect.width / 2),
-        y: Math.floor(rect.bottom + parseFloat(outline.outlineOffset) + parseFloat(outline.outlineWidth) / 2),
-        color: outline.outlineColor,
-      };
-    });
+    const button = await more.boundingBox();
     const next = await followingBubble.boundingBox();
-    if (!next || y >= next.y) return false;
-
-    const sample = await page.screenshot({ clip: { x, y, width: 1, height: 1 }, scale: 'css' });
-    return page.evaluate(async ({ pixels, color }) => {
-      const image = await createImageBitmap(new Blob([new Uint8Array(pixels)], { type: 'image/png' }));
-      const canvas = new OffscreenCanvas(1, 1).getContext('2d')!;
-      canvas.drawImage(image, 0, 0);
-      const actual = canvas.getImageData(0, 0, 1, 1).data;
-      canvas.fillStyle = color;
-      canvas.fillRect(0, 0, 1, 1);
-      const expected = canvas.getImageData(0, 0, 1, 1).data;
-      return actual.every((channel, index) => channel === expected[index]);
-    }, { pixels: [...sample], color });
-  }, { message: 'A painted focus outline fits above the following message' }).toBe(true);
+    return Boolean(button && next && button.y + button.height <= next.y);
+  }, { message: 'The focused action fits above the following message' }).toBe(true);
 
   await more.press('Enter');
   const menu = responseMenu(page);

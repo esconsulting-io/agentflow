@@ -67,7 +67,7 @@ test('local/skill.detail.read', async ({ page }) => {
   await summary.press('Space');
   await expect(playbookHeading).toBeHidden();
   await expect(summary).toBeFocused();
-  await expect(summary).toHaveCSS('outline-style', 'solid');
+  await expect(summary).toHaveCSS('outline-style', 'none');
   await expect(summary).not.toHaveCSS('background-color', restingFill);
   await openFiles(page);
   await expect(preview(page).getByRole('region', { name: 'SKILL.md: rendered' }).getByRole('paragraph')).toBeVisible();

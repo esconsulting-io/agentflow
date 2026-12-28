@@ -79,7 +79,7 @@ test('Wiki page rows share a full-row hover and keyboard focus highlight', async
   await expect(secondRow.getByRole('cell')).toHaveCSS('background-color', highlight);
 
   await page.emulateMedia({ forcedColors: 'active' });
-  await expect(secondLink).toHaveCSS('text-decoration-line', 'underline');
+  await expect(secondLink).toHaveCSS('outline-style', 'solid');
   await page.emulateMedia({ forcedColors: 'none' });
   await page.keyboard.press('Enter');
   await expect(panel(page).getByRole('heading', { name: 'team/planning.md', exact: true })).toBeVisible();

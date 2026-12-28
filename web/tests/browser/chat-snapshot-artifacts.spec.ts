@@ -86,6 +86,7 @@ for (const { type, sample } of cases) {
       if (type === 'record_list') {
         const port = view.locator('acorn-table');
         await expect(port.getByText('Prototype')).toBeInViewport();
+        await page.evaluate(() => document.fonts.ready);
         await expect(view.getByRole('button', { name: /^Show all columns/ })).toHaveCount(0);
         await expect(port).toHaveAttribute('data-acorn-table-scroll-fades', 'right');
         await port.evaluate(el => { el.scrollLeft = (el.scrollWidth - el.clientWidth) / 2; });
