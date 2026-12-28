@@ -368,17 +368,29 @@ def _validate_timeline(attributes: dict[str, str], data: dict[str, JsonValue]) -
     rows = _bound_array(attributes, "rows", data, "Timeline.rows")
     if len(rows) > 100:
         raise ValueError("Timeline.rows cannot contain more than 100 rows")
+    fields = {"id", "title", "date", "description", "status", "tone", "icon"}
+    news = attributes.get("id") == "news" and attributes["rows"] == "{{/stories}}"
+    if news:
+        fields.update({"source", "url", "favicon", "thumbnail", "thumbnail_alt"})
     ids: set[str] = set()
     for row in rows:
         if not isinstance(row, dict) or not {"id", "title"} <= row.keys():
             raise ValueError("Timeline rows require id and title")
-        if set(row) - {"id", "title", "date", "description", "status", "tone", "icon"}:
+        if set(row) - fields:
             raise ValueError("Timeline row contains unsupported fields")
+        if news:
+            for key in ("url", "thumbnail", "favicon"):
+                if key in row:
+                    _validate_link_href(row[key], f"News {key}")
+            if "thumbnail_alt" in row and "thumbnail" not in row:
+                raise ValueError("News thumbnail_alt requires thumbnail")
+            if "favicon" in row and "source" not in row:
+                raise ValueError("News favicon requires source")
         identity = _string(row["id"], "Timeline row id")
         if identity in ids:
             raise ValueError("Timeline row identities must be unique")
         ids.add(identity)
-        for key in ("title", "date", "description", "status"):
+        for key in ("title", "date", "description", "status", "source", "thumbnail_alt"):
             if key in row:
                 _string(row[key], f"Timeline row {key}")
         if "icon" in row and _string(row["icon"], "Timeline row icon") not in TIMELINE_ICON_KEYS:
