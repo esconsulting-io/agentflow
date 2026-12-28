@@ -11,9 +11,12 @@ function changeTab(value: string | null) {
 </script>
 
 <template>
-  <label>Tab ownership
-    <select v-model="mode"><option value="controlled">Controlled</option><option value="uncontrolled">Uncontrolled</option><option value="reject">Reject changes</option></select>
-  </label>
+  <fieldset>
+    <legend>Tab ownership</legend>
+    <label v-for="option in ['controlled', 'uncontrolled', 'reject']" :key="option">
+      <input v-model="mode" type="radio" name="ownership" :value="option">{{ option }}
+    </label>
+  </fieldset>
   <form @submit.prevent>
     <SettingsPage title="Agent settings" :heading-level="1" :tabs="tabs"
       :active-tab="mode === 'uncontrolled' ? undefined : activeTab" @update:active-tab="changeTab">

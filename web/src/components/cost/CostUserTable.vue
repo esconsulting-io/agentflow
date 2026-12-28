@@ -39,7 +39,6 @@ const columns=computed<DataTableColumn<CostUserRow>[]>(()=>{
   {id:'cap',label:'Cap',value:row=>row.cap,minWidth:'5rem',alignment:'end',sortable:true},
   {id:'remaining',label:'Remaining',value:row=>row.remaining,minWidth:'6.5rem',alignment:'end',sortable:true},
   ...(props.presentation==='scoped' ? [{id:'percent',label:'Cap used',value:(row:CostUserRow)=>row.percent,minWidth:'7rem',alignment:'end' as const,sortable:true}] : []),
-  // eslint-disable-next-line acorn/no-actions-column-header -- DataTable requires a label and actions:true visually hides it; table-guidance verifies the rendered header.
   {id:'actions',label:'Actions',value:()=>'',actions:true,width:'1%',alignment:'end'},
  ];
 });

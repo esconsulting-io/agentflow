@@ -75,7 +75,6 @@ const facts = computed(() => platform.value ? [
           </thead>
           <tbody>
             <tr v-if="!providers.length"><td colspan="3"><AcornEmptyState :value="{ heading: 'No providers available', headingLevel: 3 }" /></td></tr>
-            <!-- eslint-disable-next-line acorn/no-click-only-element -- TableRecordIdentity provides a named native button for keyboard activation; row clicking is its pointer shortcut. -->
             <tr v-for="row in providers" :key="row.id" :aria-selected="selectedProvider === row.id" :data-acorn-table-clickable="providerDisabled ? undefined : ''" @click="rowClick($event, row.id)">
               <th scope="row"><TableRecordIdentity :name="row.name" icon="page.model-access" :action-label="`Open ${row.name}`" :disabled="providerDisabled" @activate="emit('openProvider', row.id, $event.currentTarget as HTMLButtonElement)" /></th>
               <td>{{ row.status }}</td>

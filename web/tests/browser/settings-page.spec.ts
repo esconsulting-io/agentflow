@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 for (const mode of ['controlled', 'uncontrolled']) {
   test(`SettingsPage reveals and focuses an invalid field with ${mode} tabs`, async ({ page }) => {
     await page.goto('/tests/browser/probes/settings-page.html');
-    await page.getByLabel('Tab ownership').selectOption(mode);
+    await page.getByRole('radio', { name: mode, exact: true }).check();
     await expect(page.getByRole('tab', { name: 'General', exact: true })).toHaveAttribute('aria-selected', 'true');
     await page.getByRole('button', { name: 'Validate settings' }).click();
     await expect(page.getByRole('tab', { name: 'Instructions', exact: true })).toHaveAttribute('aria-selected', 'true');
@@ -31,7 +31,7 @@ test('a controlled owner can reject changes without leaving focus in a hidden pa
     if (message.type() === 'error' && message.text().includes('invalid form control')) validationErrors.push(message.text());
   });
   await page.goto('/tests/browser/probes/settings-page.html');
-  await page.getByLabel('Tab ownership').selectOption('reject');
+  await page.getByRole('radio', { name: 'reject', exact: true }).check();
   await page.getByRole('tab', { name: 'General', exact: true }).focus();
   await page.keyboard.press('ArrowRight');
   await expect(page.getByRole('tab', { name: 'General', exact: true })).toHaveAttribute('aria-selected', 'true');
@@ -40,7 +40,7 @@ test('a controlled owner can reject changes without leaving focus in a hidden pa
   await expect(page.getByRole('tab', { name: 'General', exact: true })).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByRole('tab', { name: 'General', exact: true })).toBeFocused();
   await expect(page.getByRole('textbox', { name: 'Required instructions' })).toBeHidden();
-  await page.getByLabel('Tab ownership').selectOption('uncontrolled');
+  await page.getByRole('radio', { name: 'uncontrolled', exact: true }).check();
   await expect(page.getByRole('tab', { name: 'General', exact: true })).toHaveAttribute('aria-selected', 'true');
   expect(validationErrors).toEqual([]);
 });

@@ -417,7 +417,6 @@ holdStartupWhile(() => catalogLoading.value || (Boolean(selectedId.value) && det
                         @collection-query-request="setQuery($event.detail.query)"
                         @collection-clear-request="clearSearch"
                         @collection-action-request="collectionAction" @collection-row-activate-request="activateRow">
-                        <!-- eslint-disable-next-line acorn/require-native-collection-filters -- The handoff links and availability notice leave the collection query unchanged. -->
                         <template v-if="seedHandoff || experimentRepository?.executionUnavailable" #filters><AcornStack>
                       <AcornBox v-if="seedHandoff">
                         <AcornStack>

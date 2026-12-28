@@ -78,7 +78,6 @@ defineExpose({ search, focusSearch: () => collection.value?.element?.focus({ pre
   </AcornTooltip>
  </Teleport>
  <AcornCollection ref="collection" :value="value" @collection-query-request="emit('query',$event.detail.query)" @collection-clear-request="emit('query','')" @collection-action-request="action" @collection-row-activate-request="openRow">
-  <!-- eslint-disable-next-line acorn/require-native-collection-filters -- This slot contains workspace notices and saved-state recovery. Neither filters rows. -->
   <template #filters>
    <slot name="workspace-controls"/>
    <AcornButton v-if="recovery" variant="secondary" :loading="refreshing">

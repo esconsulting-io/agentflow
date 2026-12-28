@@ -220,7 +220,6 @@ if (props.region === "overlays") {
           <div data-acorn-confirmation-dialog-body><AcornBox><AcornText size="sm"><p data-acorn-confirmation-dialog-message>{{ effect }}</p></AcornText></AcornBox></div>
           <footer class="agents-dialog-actions">
             <AcornButton variant="secondary" size="sm"><button type="button" data-acorn-confirmation-dialog-cancel>Keep setup</button></AcornButton>
-            <!-- eslint-disable-next-line acorn/destructive-variant-matches-action -- Abandon irreversibly drops unfinished scope setup; the P07 scope-error browser check verifies the warning and destructive confirmation. -->
             <AcornButton variant="destructive" size="sm"><button type="button" data-acorn-confirmation-dialog-confirm>Abandon scope setup</button></AcornButton>
           </footer>
         </section>

@@ -517,7 +517,7 @@ async function launch() {
 
 <style scoped>
 .evaluation-candidates :deep([data-acorn-managed-item-label] strong) {
-  /* stylelint-disable-next-line property-disallowed-list -- Item Management has no regular-weight summary variant. */
+  /* stylelint-disable-next-line property-disallowed-list, acorn/app-css-layout-only -- Item Management has no regular-weight summary variant. */
   font-weight: var(--acorn-text-font-weight);
 }
 </style>

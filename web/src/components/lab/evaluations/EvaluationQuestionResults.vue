@@ -248,7 +248,6 @@ function closeAnswer() {
         <AcornCollection ref="collectionHost" :value="collection" @collection-query-request="changeParams({ q: $event.detail.query || null }, true)"
           @collection-filter-change-request="updateFilters" @collection-clear-request="clearFilters"
           @collection-row-activate-request="activateRow">
-          <!-- eslint-disable-next-line acorn/require-native-collection-filters -- This group switches row grouping. The Collection filterSet owns all record filters. -->
           <template v-if="canGroup" #filters>
             <AcornButtonGroup treatment="connected" size="sm" aria-label="Question results view">
               <AcornButton v-for="view in views" :key="view.id" :variant="(view.id === 'checks') === grouped ? 'secondary' : 'ghost'">

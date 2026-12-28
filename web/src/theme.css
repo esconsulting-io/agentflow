@@ -13,7 +13,7 @@
 }
 
 :root.acorn-neutral-theme p {
-  /* stylelint-disable-next-line property-disallowed-list -- Standalone paragraphs use Acorn's 14px body text token. */
+  /* stylelint-disable-next-line property-disallowed-list, acorn/app-css-layout-only -- Standalone paragraphs use Acorn's 14px body text token. */
   font-size: var(--acorn-text-md-font-size);
 }
 
