@@ -270,7 +270,14 @@ for (const { type, sample } of cases) {
       }
       await expect(view.getByText(sample, { exact: false }).first()).toBeVisible({ timeout: 5000 });
       await expect(view.getByRole('alert')).toHaveCount(0);
-      await expect(view.locator('[data-acorn-renderer-node]').first()).toBeVisible();
+      if (type === 'message_history') {
+        const message = view.getByRole('region', { name: 'Messages' }).getByRole('article');
+        await expect(message.getByRole('heading', { name: 'Sam' })).toBeVisible();
+        await expect(message.locator('time')).toHaveText('10:00');
+        await expect(message.getByText(sample)).toBeVisible();
+      } else {
+        await expect(view.locator('[data-acorn-renderer-node]').first()).toBeVisible();
+      }
     } finally {
       await close();
     }
