@@ -10,7 +10,7 @@ from agentflow_core.error_codes import ErrorCode
 from agentflow_core.evals.datasets import EvaluationQuestionInput
 from agentflow_core.evals.evaluation_lab import EvaluationLabRunLink
 from agentflow_core.evals.run_models import EvaluationModelConfig
-from agentflow_core.evals.run_requests import EvaluationJudgeCreateRequest, EvaluationRunCreateRequest
+from agentflow_core.evals.run_requests import RUN_NAME_LIMIT, EvaluationJudgeCreateRequest, EvaluationRunCreateRequest
 from agentflow_core.evaluation_runs.evaluation_run_service import EvaluationRunService
 from agentflow_core.llm.llm_config import LLMGenerationConfig
 from agentflow_core.llm.reasoning import ReasoningConfig
@@ -37,7 +37,10 @@ async def run_again_questions(
         if request.judge is None
         else request.judge
     )
-    request = request.model_copy(update={"question_set_ids": question_set_ids, "judge": judge})
+    name = request.name
+    if name is None and request.source_reuse == "questions_and_judge":
+        name = f"Review of {source.name}"[:RUN_NAME_LIMIT] if source.name else "Improvement review"
+    request = request.model_copy(update={"question_set_ids": question_set_ids, "judge": judge, "name": name})
     if source.agent_configuration is not None and source.agent_configuration.get("skill_preview") is not None:
         raise ApiError(
             409,

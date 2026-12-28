@@ -133,7 +133,7 @@ export interface Run extends Pick<EvaluationRun, "name"> {
   max_cost_usd: string | null;
   judge: ModelConfig;
   source_evaluation?: RunProvenance | null;
-  agent_configuration?: { baseline_run_id?: string | null; purpose?: string; name?: string } | null;
+  agent_configuration?: { source_run_id?: string | null; baseline_run_id?: string | null; purpose?: string; name?: string } | null;
   activity?: { kind: string; enqueued: number; done: number } | null;
   questions: RunQuestion[];
   answers_omitted?: boolean;

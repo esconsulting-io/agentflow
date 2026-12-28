@@ -72,12 +72,15 @@ class EvaluationJudgeCreateRequest(_EvaluationModelRequest):
     model_id: JsonSchemaModelId
 
 
+RUN_NAME_LIMIT = 160
+
+
 class EvaluationRunCreateRequest(BaseModel):
     """One agent/model matrix evaluated against one or more saved question sets."""
 
     model_config = ConfigDict(extra="forbid")
 
-    name: StrictStr | None = Field(default=None, min_length=1, max_length=160, pattern=r"\S")
+    name: StrictStr | None = Field(default=None, min_length=1, max_length=RUN_NAME_LIMIT, pattern=r"\S")
     source_run_id: StrictStr | None = Field(
         default=None,
         min_length=1,

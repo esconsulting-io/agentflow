@@ -134,9 +134,11 @@ def run_request_fingerprint_fields(
     source_evaluation: dict[str, Any] | None,
     record_agent_configuration: bool,
     agent_configuration: dict[str, Any] | None,
+    source_run_id: str | None = None,
 ) -> dict[str, Any]:
     """The request fields an idempotent retry must repeat exactly."""
     return {
+        **({"source_run_id": source_run_id} if source_run_id is not None else {}),
         **({"name": name} if name is not None else {}),
         "question_set_ids": list(question_set_ids),
         "agent_id": agent_id,

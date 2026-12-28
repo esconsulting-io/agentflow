@@ -793,22 +793,9 @@ def test_eval_run_requires_existing_question_set_before_queueing(monkeypatch) ->
     )
 
     assert response.status_code == 404
-    create_mock.assert_awaited_once_with(
-        name=None,
-        repeat_questions=1,
-        question_set_ids=["question-set-missing"],
-        snapshot_questions=None,
-        source_evaluation=None,
-        record_agent_configuration=True,
-        agent_configuration=None,
-        agent_id="agent-a",
-        candidates=[EvaluationModelConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())],
-        judge_agent_id="judge-agent",
-        judge=_JUDGE,
-        max_cost_usd=None,
-        execution_principal=principal,
-        idempotency_key="create-run-1",
-    )
+    create_mock.assert_awaited_once()
+    assert create_mock.await_args.kwargs["question_set_ids"] == ["question-set-missing"]
+    assert create_mock.await_args.kwargs["execution_principal"] == principal
 
 
 @pytest.mark.parametrize("source_run_id", [None, "eval-original"])

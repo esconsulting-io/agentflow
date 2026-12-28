@@ -478,6 +478,7 @@ class EvaluationRunService:
         max_cost_usd: Decimal | None = None,
         snapshot_questions: Sequence[EvaluationQuestionInput] | None = None,
         source_evaluation: JsonObject | None = None,
+        source_run_id: str | None = None,
         record_agent_configuration: bool = False,
         agent_configuration: JsonObject | None = None,
         repeat_questions: int = 1,
@@ -529,6 +530,7 @@ class EvaluationRunService:
                 repeat_questions=repeat_questions,
                 snapshot_questions=snapshot_questions,
                 source_evaluation=source_evaluation,
+                source_run_id=source_run_id,
                 record_agent_configuration=record_agent_configuration,
                 agent_configuration=agent_configuration,
             )
@@ -545,6 +547,7 @@ class EvaluationRunService:
             agent_configuration=agent_configuration,
             record_agent_configuration=record_agent_configuration,
             source_evaluation=source_evaluation,
+            source_run_id=source_run_id,
         )
 
         try:
