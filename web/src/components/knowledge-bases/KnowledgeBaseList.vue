@@ -150,10 +150,10 @@ function acceptSort(event: CustomEvent<DataTableSort | null>) {
 const dateFormat = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
 </script>
 <template>
-  <AcornCollection ref="collection" :value="value" @collection-query-request="updateQuery"
+  <AcornCollection :max-lines="0" ref="collection" :value="value" @collection-query-request="updateQuery"
     @collection-clear-request="clearFilters" @collection-filter-change-request="updateGroup"
     @collection-action-request="collectionAction" @pagination-page-request="changePage">
-    <template #filters>
+    <template #quickFilters>
       <AcornButton v-if="canRecover" variant="ghost" size="xs">
         <button type="button" :disabled="state !== 'ready'" @click="emit('activity', $event.currentTarget as HTMLButtonElement)">Creation activity</button>
       </AcornButton>

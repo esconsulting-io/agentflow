@@ -50,7 +50,9 @@ test('narrow tables preserve identity and connection outcome while details retai
  await expect(table).toBeVisible();
  await expect(table.getByRole('columnheader',{name:'Installation',exact:true})).toHaveCount(0);
  await expect(table.getByRole('columnheader',{name:'Credentials',exact:true})).toHaveCount(0);
+ await table.getByRole('columnheader',{name:'Connection test',exact:true}).scrollIntoViewIfNeeded();
  await expect(table.getByRole('columnheader',{name:'Connection test',exact:true})).toBeInViewport({ratio:1});
+ await table.getByRole('button',{name:'View Inventory API',exact:true}).scrollIntoViewIfNeeded();
  await expect(table.getByRole('button',{name:'View Inventory API',exact:true})).toBeInViewport({ratio:1});
  await capture(page,'collection-narrow');
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);

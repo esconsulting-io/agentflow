@@ -425,6 +425,7 @@ test("local/lab.explorer.filter — selects multiple loaded owners and reopens c
   const { calls } = await connect(context, page, root + "?" + filteredQuery);
   await expect(page.getByRole("link", { name: first.title })).toBeVisible();
   const filters = page.locator("acorn-collection#explorer-title > acorn-filter-set");
+  await page.getByRole('button', { name: /^Show filters\b/ }).click();
   await expect(filters).toHaveAccessibleName("Filter conversations");
   const singleOwner = filters.getByRole("button", { name: "Owner: Maya Chen", exact: true, pressed: false });
   await expect(singleOwner).toHaveText("Maya Chen");
@@ -465,6 +466,7 @@ test("local/lab.explorer.load-more — changing filters fences a late page respo
   await page.getByRole("button", { name: "Next", exact: true }).click();
   await expect.poll(() => calls.some(call => call.url.searchParams.get("offset") === "1")).toBe(true);
   control.blockList = undefined;
+  await page.getByRole('button', { name: /^Show filters\b/ }).click();
   await page.getByRole("group", { name: "Filter conversations" }).getByRole("button", { name: /^Feedback(?:: |$)/ }).click();
   await page.getByRole("option", { name: "Positive", exact: true }).click();
   await expect(page.getByRole("link", { name: first.title })).toBeVisible();

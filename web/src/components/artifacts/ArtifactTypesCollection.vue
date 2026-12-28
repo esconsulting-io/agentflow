@@ -79,7 +79,7 @@ function action(event:CustomEvent<CollectionActionRequestDetail>){if(event.detai
 function availability(type:ArtifactTypeRecord,event:Event){const input=event.target as HTMLInputElement;input.checked=type.available;if(props.canSetAvailability&&!props.availabilityBusy)emit('availability',type,!type.available,input);}
 </script>
 <template>
- <AcornCollection ref="collectionElement" :value="collection" aria-label="Registered artifact types" :role="state==='error'?'alert':'region'" @collection-action-request="action" @collection-query-request="query=$event.detail.query" @collection-filter-change-request="changeFilters" @collection-clear-request="clearFilters">
+ <AcornCollection :max-lines="0" ref="collectionElement" :value="collection" aria-label="Registered artifact types" :role="state==='error'?'alert':'region'" @collection-action-request="action" @collection-query-request="query=$event.detail.query" @collection-filter-change-request="changeFilters" @collection-clear-request="clearFilters">
   <TypesTable :value="table"><template #cell="{row,columnId,value}">
    <TableRecordIdentity v-if="columnId==='name'" :name="artifactLabel(row)" icon="page.artifacts" :record-icon="row" :action-label="`View ${artifactLabel(row)} details`" @activate="emit('select',row,$event.currentTarget as HTMLButtonElement)" />
    <AcornBadge v-else-if="columnId==='source'" :tone="value==='User'?'info':'neutral'" size="sm">{{value}}</AcornBadge>

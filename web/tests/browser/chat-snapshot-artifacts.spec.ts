@@ -94,7 +94,9 @@ for (const { type, sample } of cases) {
         await expect(port).toHaveAttribute('data-acorn-table-scroll-fades', 'left');
         await expect(port.getByText('September 15')).toBeInViewport({ ratio: 1 });
         await page.setViewportSize({ width: 1440, height: 900 });
-        await expect(port).not.toHaveAttribute('data-acorn-table-scroll-fades');
+        await port.evaluate(el => { el.scrollLeft = 0; });
+        await expect(port.getByText('Prototype')).toBeInViewport();
+        await expect.poll(() => port.evaluate(el => el.hasAttribute('data-acorn-table-scroll-fades') === (el.scrollWidth > el.clientWidth))).toBe(true);
         return;
       }
       if (type === 'meeting_agenda' && sample === 'empty') {

@@ -26,6 +26,7 @@ export interface AssignmentHostSlots {
 export function assignmentHostSlots(root: HTMLElement | null | undefined): AssignmentHostSlots | null {
   const header = root?.querySelector<HTMLElement>("acorn-collection > [slot='__collection-header']"), headerActions = root?.querySelector<HTMLElement>("[data-acorn-assignment-header-actions]");
   if (!header?.parentElement || !headerActions) return null;
+  header.parentElement.setAttribute("max-lines", "0");
   // 0.85: the collection keeps its own action first in its actions stack, so the host element goes inside the Add
   // controls' own box, before Add. That box is a plain block in 0.85; agents.css lays it out as a row when it holds this element.
   let actions = headerActions.querySelector<HTMLElement>(":scope > [data-p12-assignment-actions]");

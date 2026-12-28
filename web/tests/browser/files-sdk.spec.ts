@@ -173,6 +173,7 @@ test('Files uses native column filters and pages through the server results',asy
  const table=page.getByRole('table',{name:'Workspace files',exact:true});
  const collection=page.locator('acorn-collection').filter({has:table});
  const search=collection.getByRole('searchbox',{name:'Search files',exact:true});
+ await page.getByRole('button', { name: /^Show filters\b/ }).click();
  const filters=collection.getByRole('group',{name:'Filter files',exact:true});
  const links=table.getByRole('link');
  const pageButton=(number:number)=>pager.getByRole('button',{name:`Page ${number}`,exact:true});

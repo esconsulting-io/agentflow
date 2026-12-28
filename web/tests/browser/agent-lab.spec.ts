@@ -308,6 +308,7 @@ test("local/lab.experiments.history", async ({ page }) => {
 
 test("local/lab.explorer.filter", async ({ page }) => {
   await conversations(page);
+  await page.getByRole('button', { name: /^Show filters\b/ }).click();
   const table = page.getByRole("table", { name: "Conversations", exact: true });
   const ownerColumn = await table.getByRole("columnheader", { name: "Owner", exact: true, includeHidden: true })
     .evaluate(cell => (cell as HTMLTableCellElement).cellIndex + 1);
@@ -331,6 +332,7 @@ test("local/lab.explorer.filter", async ({ page }) => {
 });
 test("local/lab.explorer.filter.clear", async ({ page }) => {
   await page.goto(`${explorer}?owner=Maya+Chen&feedback=positive&keep=yes`); await page.getByRole("button", { name: "Clear filters", exact: true }).click();
+  await page.getByRole('button', { name: /^Show filters\b/ }).click();
   await expect(filterButton(page, "Owner")).toHaveAccessibleName("Owner");
   await expect(page.getByRole("table").locator("tbody tr")).toHaveCount(3); await expect(page).toHaveURL(/keep=yes/);
 });
@@ -349,6 +351,7 @@ test("local/lab.explorer.load-more — Collection pages and search across demo r
   await conversations(page);
   const collection = page.locator("acorn-collection#explorer-title");
   const pager = collection.getByRole("navigation", { name: "Explorer pages" });
+  await page.getByRole('button', { name: /^Show filters\b/ }).click();
   await expect(collection.getByRole("group", { name: "Filter conversations" })).toBeVisible();
   await expect(page.getByRole("main", { name: "Explorer" }).locator('acorn-surface-header[slot="surface-header"]')).toHaveCount(0);
   await pager.getByRole("button", { name: "Next", exact: true }).press("Enter");
@@ -453,7 +456,7 @@ test("local/lab.explorer.deeplink", async ({ page }) => {
   await expect(page.getByRole("searchbox", { name: "Search conversations", exact: true })).toBeFocused();
 });
 test("local/lab.explorer.history", async ({ page }) => {
-  await conversations(page); await choose(page, "Owner", "Maya Chen"); await page.getByRole("link", { name: "Inviting a teammate", exact: true }).click();
+  await conversations(page);await page.getByRole('button', { name: /^Show filters\b/ }).click(); await choose(page, "Owner", "Maya Chen"); await page.getByRole("link", { name: "Inviting a teammate", exact: true }).click();
   await page.goBack(); await expect(page.locator("#lab-detail-panel")).toHaveCount(0); await expect(filterButton(page, "Owner")).toHaveAccessibleName("Owner: Maya Chen");
   await page.goForward(); await expect(page.getByRole("heading", { name: "Inviting a teammate", exact: true })).toBeVisible();
 });

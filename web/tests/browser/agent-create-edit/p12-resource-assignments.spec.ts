@@ -345,6 +345,7 @@ test("sdk/config.agents.resources.availability-status", async ({ page, context }
       const header = table(page, kind).getByRole("columnheader", { name: "Availability", exact: true });
       const available = row(page, kind, kind.a.name);
       const unavailable = row(page, kind, name);
+      await page.getByRole('button', { name: /^Show filters\b/ }).click();
       const filter = page.getByRole("group", { name: "Filter assigned artifact types" })
         .getByRole("button", { name: /^Availability(?:: |$)/ });
       await expect(table(page, kind).getByRole("columnheader", { name: "Description" })).toBeVisible();

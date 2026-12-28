@@ -1119,14 +1119,15 @@ test("the run page keeps its header and restores the filtered attempt table", as
   await expect(candidateChips.filter({ hasText: "Claude Haiku 4.5 · Default" })).toHaveAttribute("reasoning-effort", "Default");
   await expect(panels).toHaveCSS("margin-block-start", "16px");
   const verdict = runPage.getByRole("button", { name: "Verdict", exact: true });
-  const view = runPage.locator('acorn-collection > [slot="filters"]').getByRole("group", { name: "Question results view" });
+  const view = runPage.locator('acorn-collection > [slot="quick-filters"]').getByRole("group", { name: "Question results view" });
   await expect(view).toBeVisible();
   const viewBounds = (await view.getByRole("button", { name: "By attempt", exact: true }).boundingBox())!;
+  await expect(verdict).toBeHidden();
+  await runPage.getByRole("button", { name: /^Show filters/ }).click();
   const verdictBounds = (await verdict.boundingBox())!;
   const searchBounds = (await search.boundingBox())!;
   expect(viewBounds.y).toBeGreaterThanOrEqual(searchBounds.y + searchBounds.height);
-  expect(viewBounds.y).toBeLessThan(verdictBounds.y + verdictBounds.height);
-  expect(verdictBounds.y).toBeLessThan(viewBounds.y + viewBounds.height);
+  expect(verdictBounds.y).toBeGreaterThanOrEqual(viewBounds.y + viewBounds.height);
   await verdict.click();
   await runPage.getByRole("option", { name: "Fail", exact: true }).click();
   await runPage.getByRole("listbox").press("Escape");
@@ -1185,6 +1186,7 @@ test("the question collection offers explicit attempt statuses and ignores the o
   const table = page.getByRole("table", { name: "Question results" });
   await expect(table.getByRole("row")).toHaveCount(3);
   await expect(page.getByRole("button", { name: /^Question(?::|$)/ })).toHaveCount(0);
+  await page.getByRole('button', { name: /^Show filters\b/ }).click();
   const status = page.getByRole("button", { name: "Attempt status", exact: true });
   const chevron = status.locator("[data-acorn-dropdown-caret]");
   await expect(chevron).toBeVisible();
@@ -1234,6 +1236,7 @@ test("the leaderboard combines and clears filters as the chart target changes", 
   const leaderboard = page.getByRole("region", { name: "Leaderboard", exact: true });
   const comparison = leaderboard.getByRole("table", { name: "Candidate comparison" });
   const filters = leaderboard.getByRole("group", { name: "Filter candidates" });
+  await leaderboard.getByRole('button', { name: /^Show filters\b/ }).click();
   await filters.getByRole("button", { name: "Frontier only", exact: true }).click();
   const meetsTarget = filters.getByRole("button", { name: /^Meets target/ });
   const circle = meetsTarget.locator("[data-filter-chip-circle]");
@@ -1357,6 +1360,7 @@ test("the leaderboard opens candidate details and filtered questions with siblin
   await search.fill("first day");
   await expect(table.getByRole("row")).toHaveCount(2);
   await search.clear();
+  await panel.getByRole('button', { name: /^Show filters\b/ }).click();
   await panel.getByRole("button", { name: "Attempt status", exact: true }).press("Enter");
   await expect(panel.getByRole("option", { name: "Running", exact: true })).toBeVisible();
   await panel.getByRole("option", { name: "Completed", exact: true }).click();
@@ -1578,6 +1582,7 @@ test("attempt counts open the matching filtered tab and focus its heading", asyn
   await expect(page.getByText("0/0 passed")).toHaveCount(0);
   await metrics.getByRole("button", { name: "Pending, 2", exact: true }).click();
   await expect(table.getByRole("cell", { name: "Pending", exact: true })).toHaveCount(2);
+  await page.getByRole('button', { name: /^Show filters\b/ }).click();
   await expect(page.getByRole("button", { name: "Verdict: Pending", exact: true })).toBeVisible();
 });
 
@@ -1614,6 +1619,7 @@ test("Evaluation results clear search and filters independently", async ({ page 
   await search.fill(query);
   await expect(question).toBeVisible();
   await expect(clearFilters).toBeHidden();
+  await page.getByRole('button', { name: /^Show filters\b/ }).click();
   await show.click();
   await page.getByRole("option", { name: "All attempts passed", exact: true }).click();
   await page.getByRole("listbox").press("Escape");
@@ -1779,6 +1785,7 @@ test("local/lab.evals.results.compare review filters, transcripts and keyboard a
   const passed = table.getByRole("button", { name: /GPT-5\.4.*Attempt 1/ });
   await expect(table.getByRole("button", { name: /Claude Haiku 4\.5.*Attempt 1/ })).toBeFocused();
   await expect(passed).toBeHidden();
+  await page.getByRole('button', { name: /^Show filters\b/ }).click();
   await page.getByRole("button", { name: "Remove Candidate filter", exact: true }).click();
   await expect(passed).toBeVisible();
   await table.getByRole("button", { name: /Claude Haiku 4\.5.*Attempt 1/ }).click();
@@ -2035,6 +2042,7 @@ test("saved failure links open the answer with editable Verdict selections", asy
   await detail.getByRole("button", { name: "Close answer", exact: true }).click();
 
   const table = page.getByRole("table", { name: "Question results" });
+  await page.getByRole('button', { name: /^Show filters\b/ }).click();
   const filter = page.getByRole("button", { name: /^Verdict:/ });
   await filter.click();
   const list = page.getByRole("listbox");

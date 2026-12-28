@@ -19,7 +19,7 @@ test('MCP columns drop in order and all columns can be restored', async ({ page 
   await expect(headers).toHaveText(all);
 
   await page.setViewportSize({ width: 900, height: 900 });
-  await expect(headers).toHaveText(['Server', 'Status', 'Credentials', 'Connection test']);
+  await expect(headers).toHaveText(['Server', 'Status', 'Credentials', 'Connection test', 'Tools']);
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(headers).toHaveText(['Server', 'Status']);
 

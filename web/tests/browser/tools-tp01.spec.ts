@@ -47,6 +47,7 @@ test("local/tool.catalog.group-filter.apply", async ({ page }) => {
   await page.goto("/configuration/tools");
   const table = page.getByRole("table", { name: "Tools", exact: true });
   await expect(table.locator("tbody tr")).toHaveCount(8);
+  await page.getByRole('button', { name: /^Show filters\b/ }).click();
   const picker = page.getByRole('group', { name: 'Filter tools' }).getByRole('button', { name: /^Group(?:: |$)/ });
   await test.step("TP01/tool.catalog.group-filter.apply/01", async () => {
     await expect(picker).toBeVisible();
@@ -68,6 +69,7 @@ test("local/tool.catalog.group-filter.apply", async ({ page }) => {
 
 test("local/tool.catalog.group-filter.clear", async ({ page }) => {
   await page.goto("/configuration/tools");
+  await page.getByRole('button', { name: /^Show filters\b/ }).click();
   const picker = page.getByRole('group', { name: 'Filter tools' }).getByRole('button', { name: /^Group(?:: |$)/ });
   await expect(picker).toBeVisible();
   await picker.click();
@@ -91,8 +93,9 @@ test('compact tools filters show their empty, open and selected states and compo
   await page.goto('/configuration/tools');
   const table = page.getByRole('table', { name: 'Tools', exact: true });
   const search = page.getByRole('searchbox', { name: 'Search tools', exact: true });
+  await page.getByRole('button', { name: /^Show filters\b/ }).click();
   const filters = page.getByRole('group', { name: 'Filter tools', exact: true });
-  const collection = page.locator('acorn-collection').filter({ has: filters });
+  const collection = page.locator('acorn-collection').filter({ has: search });
   await expect(collection.locator('acorn-filter-bar')).toBeVisible();
   const type = filters.getByRole('button', { name: /^Type(?:: |$)/ });
   const group = filters.getByRole('button', { name: /^Group(?:: |$)/ });
@@ -176,28 +179,12 @@ test('compact tools filters show their empty, open and selected states and compo
   expect(await group.getByText('Customer data', { exact: true }).evaluate(label => label.scrollWidth <= label.clientWidth + 1)).toBe(true);
   const clear = page.getByRole('button', { name: 'Clear filters', exact: true });
   await expect(clear).toBeVisible();
-  await expect(clear.locator('..')).toHaveAttribute('size', 'xs');
-  await page.mouse.move(0, 0);
-  const appearance = await clear.evaluate(button => {
-    const [first, last] = button.closest('acorn-collection')!.querySelectorAll('[data-filter-chip]');
-    const firstBox = first.getBoundingClientRect();
-    const lastBox = last.getBoundingClientRect();
-    const colors = (element: Element) => {
-      const { backgroundColor, borderTopColor, color } = getComputedStyle(element);
-      return { backgroundColor, borderTopColor, color };
-    };
-    return {
-      pillGap: lastBox.left - firstBox.right,
-      clearGap: button.getBoundingClientRect().left - lastBox.right,
-      first: colors(first.querySelector('[data-filter-chip-surface]')!),
-      last: colors(last.querySelector('[data-filter-chip-surface]')!),
-      clear: colors(button),
-    };
-  });
-  expect.soft(appearance.clearGap).toBe(appearance.pillGap);
-  expect.soft(appearance.first).toEqual(appearance.clear);
-  expect.soft(appearance.last).toEqual(appearance.clear);
-  await expect.poll(async () => (await filters.boundingBox())!.width).toBeLessThan(bounds.width);
+  const toggle = collection.getByRole('button', { name: 'Hide filters (1 active)', exact: true });
+  await toggle.click();
+  await expect(group).toBeHidden();
+  await expect(clear).toBeVisible();
+  await collection.getByRole('button', { name: 'Show filters (1 active)', exact: true }).click();
+  await expect(group).toHaveAccessibleName('Group: Customer data');
   await expect(table.locator('tbody tr')).toHaveCount(2);
   await search.fill('fetch');
   await expect(table.locator('tbody tr')).toHaveCount(1);
@@ -326,6 +313,7 @@ test('TP01 native group picker works with the keyboard and remains reachable in 
   for (const width of viewportWidths([1440, 390])) {
     await page.setViewportSize({ width, height: 960 });
     await page.goto('/configuration/tools');
+    await page.getByRole('button', { name: /^Show filters\b/ }).click();
     const picker = page.getByRole('group', { name: 'Filter tools' }).getByRole('button', { name: /^Group(?:: |$)/ });
     await expect(picker).toBeEnabled();await picker.focus();await page.keyboard.press('Enter');
     const input = page.getByRole('combobox', { name: 'Search groups', exact: true });

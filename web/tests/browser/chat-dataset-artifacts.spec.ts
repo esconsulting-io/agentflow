@@ -71,7 +71,7 @@ async function expectSingleChartToolbar(report: Locator) {
   await expect(report).toHaveCSS('border-top-width', '0px');
   await expect(report).toHaveCSS('box-shadow', 'none');
   await expect(report.locator('[data-acorn-dataset-count]')).toBeHidden();
-  const names = ['Chart controls', 'View data', 'Expand chart'];
+  const names = ['Chart controls', 'Expand chart'];
   const centers = await Promise.all(names.map(async name => {
     const button = report.getByRole('button', { name, exact: true });
     await expect(button).toBeVisible();
@@ -181,9 +181,9 @@ test('dataset inspection and exports work from the narrow Chat companion', async
     await page.keyboard.press('Escape');
     await expect(menu).toBeHidden();
     await expect(controls).toBeFocused();
-    await line.getByRole('button', { name: 'View data', exact: true }).click();
+    await line.getByRole('tab', { name: 'Table', exact: true }).click();
     await expect(line.getByRole('table').getByText('South', { exact: true })).toBeVisible();
-    await line.getByRole('button', { name: 'View data', exact: true }).click();
+    await line.getByRole('tab', { name: 'Chart', exact: true }).click();
     await page.screenshot({ path: info.outputPath('saved-chart-report.png') });
     const chartExport = line.locator('[slot="actions"]').getByRole('button', { name: 'Export chart or data', exact: true });
     for (const [label, format] of [['Download chart SVG', 'svg'], ['Download chart PNG', 'png'], ['Download plotted data CSV', 'csv']]) {

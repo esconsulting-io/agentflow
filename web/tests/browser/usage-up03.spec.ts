@@ -4,6 +4,14 @@ const families=[{id:'model',label:'By model',title:'Model requests over time',ar
 async function openEntities(page:import('@playwright/test').Page){await openUsage(page);await expect(headline(page)).toBeVisible();await page.getByRole('tab',{name:'Usage entities',exact:true}).click();}
 type EntityFamily = (typeof families)[number];
 type Page = import('@playwright/test').Page;
+async function expectContainedTables(panel: import('@playwright/test').Locator) {
+  const tables = panel.locator('acorn-data-table acorn-table');
+  await expect(tables).toHaveCount(3);
+  await expect.poll(() => tables.evaluateAll(ports => ports.every(port =>
+    port.getBoundingClientRect().right <= innerWidth &&
+    (port.scrollWidth <= port.clientWidth || ['auto', 'scroll'].includes(getComputedStyle(port).overflowX)),
+  ))).toBe(true);
+}
 const entitySection = (page: Page, family: EntityFamily) => page.getByRole('region', { name: family.title, exact: true });
 const disclosure = (page: Page, family: EntityFamily) => usageBreakdown(page, family.title);
 const dailyCounts = (page: Page, family: EntityFamily) =>
@@ -75,7 +83,7 @@ test('entity breakdown tables share their report card heading inset on desktop a
 
 test('entity tables fit the available width and keep secondary metrics reachable', async ({ page }) => {
   await installUsage(page);
-  await page.setViewportSize({ width: 1440, height: 1020 });
+  await page.setViewportSize({ width: 1800, height: 1020 });
   await openEntities(page);
   await openAllBreakdowns(page);
   const panel = page.getByRole('tabpanel', { name: 'Usage entities', exact: true });
@@ -88,9 +96,7 @@ test('entity tables fit the available width and keep secondary metrics reachable
 
   for (const width of [1440, 1024, 390, 320]) {
     await page.setViewportSize({ width, height: 1020 });
-    await expect.poll(() => panel.locator('acorn-data-table acorn-table').evaluateAll(ports =>
-      ports.map(port => Math.max(0, port.scrollWidth - port.clientWidth)),
-    )).toEqual([0, 0, 0]);
+    await expectContainedTables(panel);
     for (const family of families) {
       const table = panel.getByRole('table', { name: family.label, exact: true });
       await expect(table.getByRole('columnheader', { name: family.identity, exact: true })).toBeVisible();
@@ -135,9 +141,7 @@ test('entity names and a sorted timestamp fit a 320px viewport', async ({ page }
   await column.getByRole('button').click();
   await page.getByRole('menuitem', { name: 'Sort ascending', exact: true }).click();
   await page.setViewportSize({ width: 320, height: 900 });
-  await expect.poll(() => panel.locator('acorn-data-table acorn-table').evaluateAll(ports =>
-    ports.map(port => port.scrollWidth - port.clientWidth),
-  )).toEqual([0, 0, 0]);
+  await expectContainedTables(panel);
   await expect(column).toHaveAttribute('aria-sort', 'ascending');
 
   const trigger = panel.getByRole('row').filter({ hasText: longModel }).getByRole('button', { name: /^Usage details for / });

@@ -231,7 +231,7 @@ holdStartupWhile(() => props.active && loading.value && (props.section !== "inte
             </div>
           </AcornMenu>
       </Teleport>
-      <AcornCollection ref="collection" :value="collectionValue" @collection-query-request="queryRequest" @collection-filter-change-request="changeFilters" @collection-clear-request="clearFilters">
+      <AcornCollection :max-lines="0" ref="collection" :value="collectionValue" @collection-query-request="queryRequest" @collection-filter-change-request="changeFilters" @collection-clear-request="clearFilters">
         <ToolsDataTable :value="toolTableValue" @data-table-sort-request="toolSort" @data-table-retry-request="retryCatalog">
           <template #header="{ column, sort: activeSort, requestSort }"><button v-if="column.sortable" type="button" data-acorn-table-header-action :disabled="loading || state === 'error'" @click="requestSort(activeSort?.columnId === column.id && activeSort.direction === 'asc' ? 'desc' : 'asc')">{{ column.label }}<AppIcon :name="activeSort?.columnId === column.id ? activeSort.direction === 'asc' ? 'action.sort-asc' : 'action.sort-desc' : 'action.sort'" /></button><span v-else>{{ column.label }}</span></template>
           <template #cell="{ row, columnId, value }">

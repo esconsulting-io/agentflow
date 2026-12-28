@@ -393,7 +393,7 @@ function readToolSort(event: CustomEvent<DataTableSort | null>) { if (!props.loa
 </script>
 
 <template>
-  <AcornCollection v-if="readTools" :value="readToolsValue" @collection-action-request="readToolsAction" @collection-query-request="search" @collection-filter-change-request="changeCollectionFilters" @collection-clear-request="clearFilters">
+  <AcornCollection :max-lines="0" v-if="readTools" :value="readToolsValue" @collection-action-request="readToolsAction" @collection-query-request="search" @collection-filter-change-request="changeCollectionFilters" @collection-clear-request="clearFilters">
     <ToolsDataTable :value="readToolTable" @data-table-sort-request="readToolSort">
       <template #header="{ column, sort: activeSort, requestSort }">
         <button v-if="column.sortable" type="button" data-acorn-table-header-action :disabled="loading || error || catalogFailed" @click="requestSort(activeSort?.columnId === column.id && activeSort.direction === 'asc' ? 'desc' : 'asc')">{{ column.label }}<AppIcon :name="activeSort?.columnId === column.id ? activeSort.direction === 'asc' ? 'action.sort-asc' : 'action.sort-desc' : 'action.sort'" /></button>
