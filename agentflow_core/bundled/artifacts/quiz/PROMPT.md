@@ -8,7 +8,18 @@ Preserve supplied facts, units, labels and dates. Do not invent missing values, 
 
 ## Complete authoring contract
 
-Required `questions`: nonempty array of objects with required nonempty string `question`, `options` array of at least two nonempty strings, and integer `correct` as a zero-based index within options. Optional question string `explanation`; optional top-level string `title` and `description`. Answers are only the supplied correct indices; do not manufacture True/False choices for malformed input. Interactive choices are local viewer state, not persisted quiz submissions.
+Supply a nonempty `questions` array. Each question has a nonblank `question`, an optional `explanation` shown after answering, and the answer key below. The quiz may include a `title` and `description`. Choose a format that fits the material. Use distinct, nonblank option strings and at least two options for choice, ordering and matching questions.
+
+- `single_choice` (default when type is omitted) uses `options` and a zero-based integer `correct`.
+- `true_false` uses a boolean `correct` without options.
+- `multiple_select` uses `options` and a nonempty array of distinct zero-based correct indices in `correct`.
+- `fill_blank` uses a question containing a blank and a short exact text answer in `correct`. Case and surrounding whitespace are ignored.
+- `numeric` uses a finite number in `correct`. Give the units in the question.
+- `short_answer` uses a sample answer in `correct` for self-review. Allow different phrasing.
+- `ordering` uses shuffled `options` and the sequence of their indices in `correct`. Include every index exactly once.
+- `matching` uses `options` for the left column and equally many distinct, shuffled `matches` for the right. Each entry in `correct` identifies the match index for the corresponding option. Use each index once.
+
+Show one question at a time through the reader. Answers stay local. Omit scores, image questions and learner responses.
 
 ## JSON body quoting
 
