@@ -99,7 +99,9 @@ test('narrow draft rows keep their headers and edit icons while long text is tru
         label: cell.getAttribute('aria-label'), width: cell.getBoundingClientRect().width,
       })),
     }));
-    expect(widths.content, JSON.stringify(widths)).toBe(widths.viewport);
+    expect(widths.columns[0]?.width).toBeGreaterThanOrEqual(240);
+    expect(widths.content).toBeGreaterThan(widths.viewport);
+    await edit.scrollIntoViewIfNeeded();
     await expect(edit).toBeInViewport({ ratio: 1 });
     for (const [preview, lines] of [[first.locator('.table-record-name'), 1], [first.locator('.question-answer-preview'), 2]] as const) {
       await expect(preview).toBeVisible();
@@ -111,6 +113,7 @@ test('narrow draft rows keep their headers and edit icons while long text is tru
       expect(size.height).toBeCloseTo(lines * size.line, 0);
       expect(size.overflow).toBe(true);
     }
+    await questionHeader.scrollIntoViewIfNeeded();
     const before = await questionHeader.boundingBox();
     const scroll = await port.evaluate(element => {
       element.scrollTop = element.scrollHeight;
@@ -200,6 +203,7 @@ test('assistant question set drafts save once, recover the link and reopen', asy
     expect(creates).toBe(0);
     await page.screenshot({ path: info.outputPath('question-set-draft.png') });
     await page.setViewportSize({ width: 390, height: 844 });
+    await edit.scrollIntoViewIfNeeded();
     await expect(edit).toBeInViewport();
     await expect(setName).toBeInViewport();
     await expect(add).toBeInViewport();

@@ -100,6 +100,7 @@ test('local/artifact-type.preview renders a Records table sample and clears it w
   const table = preview.getByRole('table');
   await expect(table.getByRole('columnheader', { name: 'Account' })).toBeVisible();
   await expect(table.getByRole('rowheader', { name: 'Juniper Labs', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Show all columns for Upcoming account renewals table', exact: true }).click();
   await expect(table.getByRole('row', { name: /Harbor Supply.*April 23.*In review/ })).toBeVisible();
   expect(api.calls.filter(call => call.view === 'type').map(call => call.url.searchParams.get('id'))).toEqual(['type-system']);
   expect(api.calls.every(call => call.method === 'GET')).toBe(true);
@@ -180,7 +181,7 @@ test('local/artifact-type.preview renders a waterfall sample with data', async (
   const heading = preview.getByRole('heading', { name: 'Quarterly revenue contributions', exact: true });
   await expect(heading).toHaveCount(1);
   await expect(heading).toBeVisible();
-  await card.getByRole('button', { name: 'View data', exact: true }).click();
+  await card.getByRole('tab', { name: 'Table', exact: true }).click();
   await expect(card.getByRole('table')).toContainText('Central');
 });
 test('local/artifact-type.preview.display-mode',async({page})=>{const api=await installArtifacts(page);api.types[1].example_data={title:'Preview'};await openArtifacts(page);await select(page);await expect(artifactPreview(page)).toHaveAttribute('data-preview-chrome','content',{timeout:2000});await expect(panel(page).getByRole('button',{name:'Close artifact preview',exact:true})).toHaveCount(0);await clickSettledClose(panel(page).getByRole('button',{name:'Close artifact details',exact:true}));api.types[1].display_mode='panel';await select(page);await expect(artifactPreview(page)).toHaveAttribute('data-preview-chrome','panel');});

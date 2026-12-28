@@ -129,7 +129,7 @@ defineExpose({ clearSearch, focusHeading, headingElement: () => heading.value })
     <AcornStack>
       <slot name="settings" />
       <slot name="coverage" />
-      <AcornCollection :value="collectionValue" @collection-query-request="search = $event.detail.query"
+      <AcornCollection :max-lines="0" :value="collectionValue" @collection-query-request="search = $event.detail.query"
         @collection-clear-request="clearSearch" @collection-action-request="chooseEmptyAction">
         <TurnTable :value="table" :class="{ 'question-draft-table': draft }" @data-table-row-activate-request.prevent="activateRow">
           <template #cell="{ row, column, columnId, value }">

@@ -69,6 +69,7 @@ test('main Artifacts filters combine with search and clear together', async ({ p
  await page.setViewportSize({ width: 1440, height: 900 });
  await openArtifacts(page);
  const table = typesTable(page);
+ await page.getByRole('button', { name: /^Show filters\b/ }).click();
  const filters = page.getByRole('group', { name: 'Filter artifact types', exact: true });
  await expect(table.getByRole('columnheader')).toHaveText(['Name', 'Description', 'Display mode', 'Source', 'Available']);
 

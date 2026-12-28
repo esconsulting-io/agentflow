@@ -66,7 +66,7 @@ function decideRemove(event:CustomEvent<ConfirmationDialogActionDetail>) {
 </script>
 <template>
  <fieldset class="kb-files-controls" :disabled="loading"><legend class="sr-only">Knowledge base files</legend>
- <AcornCollection :value="collection" @collection-query-request="query=($event as CustomEvent<CollectionQueryRequestDetail>).detail.query" @collection-clear-request="query=''" @collection-action-request="action">
+ <AcornCollection :max-lines="0" :value="collection" @collection-query-request="query=($event as CustomEvent<CollectionQueryRequestDetail>).detail.query" @collection-clear-request="query=''" @collection-action-request="action">
   <AcornTable identity-size="compact" row-dividers="header-only"><table v-responsive-columns="tableColumns.knowledgeFiles" aria-label="Knowledge base files" class="kb-files-table" tabindex="-1"><colgroup><col class="kb-file-name"><col class="kb-file-kb"><col class="kb-file-type"><col class="kb-file-updated"><col></colgroup>
    <thead><tr><th v-for="column in columns" :key="column.field" scope="col" :aria-sort="sort?.field===column.field?(sort.direction==='asc'?'ascending':'descending'):'none'"><button type="button" data-acorn-table-header-action :disabled="loading" @click="sortBy(column.field)">{{ column.label }}<AppIcon :name="sort?.field===column.field ? sort.direction==='asc' ? 'action.sort-asc' : 'action.sort-desc' : 'action.sort'" /></button></th><th scope="col" data-acorn-table-actions><span class="sr-only">Actions</span></th></tr></thead>
    <tbody :aria-busy="loading?'true':undefined">

@@ -14,6 +14,7 @@ test('local/artifact-type.availability.sync',async({page})=>{const api=await ins
 test('availability updates the filtered catalog and restores focus when the row leaves', async ({ page }) => {
  await installArtifacts(page);
  await tenant(page);
+ await page.getByRole('button', { name: /^Show filters\b/ }).click();
  const filters = page.getByRole('group', { name: 'Filter artifact types', exact: true });
  await filters.getByRole('button', { name: 'Availability', exact: true }).click();
  await page.getByRole('option', { name: 'Available', exact: true }).click();

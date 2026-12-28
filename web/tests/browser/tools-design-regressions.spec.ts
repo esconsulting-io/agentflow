@@ -38,6 +38,7 @@ test('Tools uses Collection actions, preserves availability at narrow widths and
  await page.getByRole('link',{name:'Skip to content',exact:true}).focus();
  await page.keyboard.press('Enter');
  await expect(heading).toBeFocused();
+ await page.getByRole('button', { name: /^Show filters\b/ }).click();
  const filterSet=collection.locator(':scope > acorn-filter-set');
  await expect(filterSet).toHaveAccessibleName('Filter tools');
  await expect(filterSet.getByRole('button',{name:'Type',exact:true})).toBeVisible();

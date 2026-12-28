@@ -496,7 +496,7 @@ holdStartupWhile(() => access.value === "loading" || (access.value === "ready" &
                 @collection-query-request="changeQuery" @collection-clear-request="clearFilters"
                 @collection-filter-change-request="requestFilters" @collection-action-request="resultAction"
                 @pagination-page-request="changePage($event.detail.page)" @collection-row-activate-request="activateRow">
-                <template #filters>
+                <template #quickFilters>
                   <AcornText v-if="access === 'ready'" size="sm" tone="secondary">
                     <p>{{ scopeLabel ? `Conversations in ${scopeLabel}` : "All tenant conversations" }}</p>
                   </AcornText>

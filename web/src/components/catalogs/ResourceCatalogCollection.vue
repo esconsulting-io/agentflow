@@ -201,7 +201,7 @@ holdStartupWhile(() => state.value === "loading");
 
 <template>
   <AcornStack>
-    <AcornCollection :value="collectionValue" :render-action="renderAction" @collection-query-request="updateQuery" @collection-filter-change-request="changeFilters" @collection-clear-request="clearFilters">
+    <AcornCollection :max-lines="0" :value="collectionValue" :render-action="renderAction" @collection-query-request="updateQuery" @collection-filter-change-request="changeFilters" @collection-clear-request="clearFilters">
       <CatalogDataTable ref="tableElement" :value="tableValue" @data-table-sort-request="sort" @data-table-retry-request="retry">
         <template #header="{ column, sort: activeSort, requestSort }">
           <button v-if="column.sortable" type="button" data-acorn-table-header-action :disabled="state !== 'ready'" @click="requestSort(activeSort?.columnId !== column.id ? 'asc' : activeSort.direction === 'asc' ? 'desc' : null)">{{ column.label }}<AppIcon :name="activeSort?.columnId === column.id ? activeSort.direction === 'asc' ? 'action.sort-asc' : 'action.sort-desc' : 'action.sort'" /></button>

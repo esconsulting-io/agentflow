@@ -109,7 +109,7 @@ function describedBy(agent: AgentSummary) {
     <AcornInlineAlert v-if="viewer && !loading && !error" tone="info" announcement="off">
       <div data-acorn-inline-alert-message><p>{{ accessMessages.viewerList }}</p></div>
     </AcornInlineAlert>
-    <AcornCollection :value="collectionValue" @collection-query-request="queryRequest" @collection-clear-request="$emit('query', '')" @pagination-page-request="pageRequest">
+    <AcornCollection :max-lines="0" :value="collectionValue" @collection-query-request="queryRequest" @collection-clear-request="$emit('query', '')" @pagination-page-request="pageRequest">
       <AgentsDataTable ref="tableElement" class="agents-table" :value="tableValue" @data-table-sort-request="sortRequest" @data-table-retry-request="retry">
         <template #header="{ column, sort: activeSort, requestSort }">
           <button v-if="column.sortable" type="button" data-acorn-table-header-action :disabled="loading || error" @click="requestSort(activeSort?.columnId === column.id && activeSort.direction === 'asc' ? 'desc' : 'asc')">{{ column.label }}<AppIcon :name="activeSort?.columnId === column.id ? activeSort.direction === 'asc' ? 'action.sort-asc' : 'action.sort-desc' : 'action.sort'" /></button>

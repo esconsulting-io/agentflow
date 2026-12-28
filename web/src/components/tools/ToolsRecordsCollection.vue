@@ -77,8 +77,8 @@ defineExpose({ search, focusSearch: () => collection.value?.element?.focus({ pre
    <template #content><span>{{ addReason }}</span></template>
   </AcornTooltip>
  </Teleport>
- <AcornCollection ref="collection" :value="value" @collection-query-request="emit('query',$event.detail.query)" @collection-clear-request="emit('query','')" @collection-action-request="action" @collection-row-activate-request="openRow">
-  <template #filters>
+ <AcornCollection :max-lines="0" ref="collection" :value="value" @collection-query-request="emit('query',$event.detail.query)" @collection-clear-request="emit('query','')" @collection-action-request="action" @collection-row-activate-request="openRow">
+  <template #quickFilters>
    <slot name="workspace-controls"/>
    <AcornButton v-if="recovery" variant="secondary" :loading="refreshing">
     <button type="button" :disabled="refreshing || state === 'loading' || state === 'idle'" @click="emit('refresh')">Check saved state</button>

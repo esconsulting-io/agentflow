@@ -555,6 +555,7 @@ test("assigned resource filters carry from view to edit without changing members
   const section = page.getByRole('navigation', { name: 'Agent sections' }).getByRole('link', { name: 'Tools 4', exact: true });
   await section.click();
   const table = page.getByRole('table', { name: 'Selected Tools', exact: true });
+  await page.getByRole('button', { name: /^Show filters\b/ }).click();
   const filters = page.getByRole('group', { name: 'Filter assigned tools' });
   await expect(table.getByRole('rowheader')).toHaveCount(4);
   await filters.getByRole('button', { name: 'Availability', exact: true }).press('Enter');
@@ -562,6 +563,7 @@ test("assigned resource filters carry from view to edit without changing members
   await expect(page.getByRole('heading', { name: 'No matching tools', exact: true })).toBeVisible();
   await filters.getByRole('listbox').press('Escape');
   await enterAgentEdit(page);
+  await page.getByRole('button', { name: /^Show filters/ }).click();
   await expect(filters.getByRole('button', { name: 'Availability: Unavailable', exact: true })).toBeVisible();
   await filters.getByRole('button', { name: 'Remove Availability filter', exact: true }).click();
   await expect(table.getByRole('rowheader')).toHaveCount(4);

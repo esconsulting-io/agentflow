@@ -73,6 +73,7 @@ test('KP01 wide and narrow layouts retain native table scrolling and keyboard fi
   const errors: string[] = [];page.on('pageerror', error => errors.push(error.message));
   await page.setViewportSize({ width: 1600, height: 1000 });await ready(page);
   await expect(table(page)).toBeVisible();
+  await page.getByRole('button', { name: /^Show filters\b/ }).click();
   await expectFilterLabelFits(page, 'Group');
   if (process.env.KP01_SCREENSHOT_DIR) await page.screenshot({ path: `${process.env.KP01_SCREENSHOT_DIR}/wide.png` });
   for (const width of [390, 320]) {
@@ -85,7 +86,8 @@ test('KP01 wide and narrow layouts retain native table scrolling and keyboard fi
     await expectFilterLabelFits(page, 'Group: Support');await expect(identities(page)).toHaveText(['Beta support']);
     await clearGroup(page);
     const scroller = table(page).locator('..');
-    expect(await scroller.evaluate(element => element.scrollWidth > element.clientWidth)).toBe(true);
+    await expect(scroller).toHaveCSS('overflow-x', 'auto');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
     await scroller.evaluate(element => element.scrollLeft = element.scrollWidth);
     await table(page).getByRole('button', { name: /^Actions for / }).last().scrollIntoViewIfNeeded();
     await expect(table(page).getByRole('button', { name: /^Actions for / }).last()).toBeInViewport();
@@ -110,6 +112,7 @@ test('local/knowledge-base.list.loading', async ({ page }) => {
   await expect(table(page)).toHaveCount(0);
   await expect(search(page)).toHaveCount(0);
   await expect(empty(page)).toHaveCount(0);pending.resolve();await expect(identities(page)).toHaveCount(4);
+  await page.getByRole('button', { name: /^Show filters\b/ }).click();
   await expect(filter(page)).toBeEnabled();
 });
 test('local/knowledge-base.list.empty', async ({ page }) => {
@@ -166,24 +169,25 @@ test('local/knowledge-base.list.search.no-match', async ({ page }) => {
   await expect(noMatches(page)).toBeVisible();await expect(search(page)).toHaveValue('absent');expect(api.read()).toEqual(kbRows);expect(listCalls(api)).toHaveLength(1);
 });
 test('local/knowledge-base.list.search.clear', async ({ page }) => {
-  const api = await installKnowledgeBases(page);await ready(page);await choose(page, 'Operations');await search(page).fill('Gamma');
+  const api = await installKnowledgeBases(page);await ready(page);await page.getByRole('button', { name: /^Show filters\b/ }).click();await choose(page, 'Operations');await search(page).fill('Gamma');
   await page.getByRole('button', { name: 'Clear search', exact: true }).click();
   await expect(search(page)).toHaveValue('');await expect(search(page)).toBeFocused();await expect(filter(page)).toHaveAccessibleName('Group: Operations');
   await expect(identities(page)).toHaveText(['Alpha handbook', 'Gamma guide']);expect(listCalls(api)).toHaveLength(1);expect(api.read()).toEqual(kbRows);
 });
 test('local/knowledge-base.list.group.open', async ({ page }) => {
-  const api = await installKnowledgeBases(page);await ready(page);await filter(page).click();
+  const api = await installKnowledgeBases(page);await ready(page);await page.getByRole('button', { name: /^Show filters\b/ }).click();await filter(page).click();
   await expect(page.getByRole('option')).toHaveCount(2);
   for (const [index, label] of ['Operations', 'Support'].entries()) await expect(page.getByRole('option').nth(index)).toHaveAccessibleName(label);
   await page.keyboard.press('Escape');await expect(filter(page)).toBeFocused();expect(listCalls(api)).toHaveLength(1);
 });
 test('local/knowledge-base.list.group.apply', async ({ page }) => {
   const api = await installKnowledgeBases(page);api.records[3]!.group = 'Operations archive';await ready(page);
+  await page.getByRole('button', { name: /^Show filters\b/ }).click();
   await choose(page, 'Operations');await expect(identities(page)).toHaveText(['Alpha handbook', 'Gamma guide']);
   await search(page).fill('Gamma');await expect(identities(page)).toHaveText(['Gamma guide']);
 });
 test('local/knowledge-base.list.group.no-match', async ({ page }) => {
-  const api = await installKnowledgeBases(page);await ready(page);await choose(page, 'Support');await search(page).fill('Gamma');
+  const api = await installKnowledgeBases(page);await ready(page);await page.getByRole('button', { name: /^Show filters\b/ }).click();await choose(page, 'Support');await search(page).fill('Gamma');
   await expect(noMatches(page)).toBeVisible();await expect(empty(page)).toHaveCount(0);expect(api.read()).toEqual(kbRows);
   await page.getByRole('button', { name: 'Clear filters', exact: true }).click();
   await expect(search(page)).toBeFocused();
@@ -192,7 +196,7 @@ test('local/knowledge-base.list.group.no-match', async ({ page }) => {
   await expect(identities(page)).toHaveCount(4);
 });
 test('local/knowledge-base.list.group.clear', async ({ page }) => {
-  await installKnowledgeBases(page);await ready(page);await search(page).fill('Policies');await choose(page, 'Support');await clearGroup(page);
+  await installKnowledgeBases(page);await ready(page);await page.getByRole('button', { name: /^Show filters\b/ }).click();await search(page).fill('Policies');await choose(page, 'Support');await clearGroup(page);
   await expect(search(page)).toHaveValue('Policies');await expect(identities(page)).toHaveText(['Alpha handbook', 'Gamma guide']);
 });
 test('native Collection paging survives record dismissal and resets for a new search', async ({ page }) => {
@@ -245,6 +249,7 @@ test('local/knowledge-base.list.sort', async ({ page }) => {
       });
     }
   }
+  await page.getByRole('button', { name: /^Show filters\b/ }).click();
   await choose(page, 'Operations');await search(page).fill('Policies');
   await table(page).getByRole('columnheader', { name: 'Files', exact: true }).getByRole('button').click();
   await expect(identities(page)).toHaveText(['Gamma guide', 'Alpha handbook']);expect(listCalls(api)).toHaveLength(1);

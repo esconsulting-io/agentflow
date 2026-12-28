@@ -49,6 +49,7 @@ test('Custom opens the server form without reading the provider catalog',async({
 test('returning from the catalog retains the saved table position at narrow widths',async({page})=>{
  await page.setViewportSize({width:390,height:844});await installMcpCatalog(page);await page.goto('/configuration/tools?section=mcp-servers');
  const table=page.getByRole('table',{name:'MCPs',exact:true});await expect(table).toBeVisible();
+ await page.getByRole('button',{name:'Show all columns for MCPs',exact:true}).click();
  const scrollPosition=()=>table.evaluate(element=>{let node=element.parentElement;while(node&&node.scrollWidth<=node.clientWidth)node=node.parentElement;return node?.scrollLeft??0;});
  await table.evaluate(element=>{let node=element.parentElement;while(node&&node.scrollWidth<=node.clientWidth)node=node.parentElement;if(node)node.scrollLeft=160;});
  const saved=await scrollPosition();expect(saved).toBeGreaterThan(0);

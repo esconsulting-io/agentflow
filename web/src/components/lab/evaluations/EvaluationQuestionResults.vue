@@ -248,7 +248,7 @@ function closeAnswer() {
         <AcornCollection ref="collectionHost" :value="collection" @collection-query-request="changeParams({ q: $event.detail.query || null }, true)"
           @collection-filter-change-request="updateFilters" @collection-clear-request="clearFilters"
           @collection-row-activate-request="activateRow">
-          <template v-if="canGroup" #filters>
+          <template v-if="canGroup" #quickFilters>
             <AcornButtonGroup treatment="connected" size="sm" aria-label="Question results view">
               <AcornButton v-for="view in views" :key="view.id" :variant="(view.id === 'checks') === grouped ? 'secondary' : 'ghost'">
                 <button type="button" :aria-pressed="(view.id === 'checks') === grouped" @click="changeView(view.id)">{{ view.label }}</button>

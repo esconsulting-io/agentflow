@@ -413,11 +413,11 @@ holdStartupWhile(() => catalogLoading.value || (Boolean(selectedId.value) && det
                           <tbody ref="conversationRows"><tr v-for="item in visibleConversations" :key="item.id" :data-acorn-collection-row="item.id" :data-selected="selectedId === item.id ? 'true' : undefined"><th scope="row"><TableRecordIdentity :name="item.title" icon="page.agent" :href="recordPath(item.id)" :aria-current="selectedId === item.id ? 'true' : undefined" @activate="openRecord($event, item.id)" /></th><td>{{ item.owner }}</td><td>{{ item.agent }}</td><td>{{ item.feedback === 'None' ? 'No feedback' : item.feedback }}</td><td><time :datetime="item.updated">{{ dateLabel(item.updated) }}</time></td></tr></tbody>
                         </table></AcornTable>
                       </AcornCollection>
-                      <AcornCollection v-else id="lab-page-title" ref="collection" :value="collectionValue"
+                      <AcornCollection v-else :max-lines="0" id="lab-page-title" ref="collection" :value="collectionValue"
                         @collection-query-request="setQuery($event.detail.query)"
                         @collection-clear-request="clearSearch"
                         @collection-action-request="collectionAction" @collection-row-activate-request="activateRow">
-                        <template v-if="seedHandoff || experimentRepository?.executionUnavailable" #filters><AcornStack>
+                        <template v-if="seedHandoff || experimentRepository?.executionUnavailable" #quickFilters><AcornStack>
                       <AcornBox v-if="seedHandoff">
                         <AcornStack>
                           <AcornHeading size="sm"><h3>Continue from the tenant workspace</h3></AcornHeading>
