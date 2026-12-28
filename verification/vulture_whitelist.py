@@ -71,3 +71,20 @@ TEST_HARNESS = (
 ESCAPE_HATCHES = (
     _.allow_nested_lease,  # named by NestedLeaseError as the way to allow a reviewed nested lease (QRY-2)
 )
+
+# python-docx serializes paragraph properties to the exported Word document.
+WORD_PARAGRAPH_PROPERTIES = (_.keep_with_next, _.space_before, _.space_after)
+
+# ReportLab reads these chart, legend and series properties while drawing report exhibits.
+REPORTLAB_PROPERTIES = (
+    _.categoryNames,
+    _.forceZero,
+    _.visibleGrid,
+    _.gridStrokeColor,
+    _.deltay,
+    _.columnMaximum,
+    _.fillColor,
+    _.isLine,
+    _.strokeColor,
+    _.strokeWidth,
+)

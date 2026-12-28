@@ -41,6 +41,7 @@ from agentflow_core.attachments.markdown_render import (
     fetch_image_bytes_concurrent,
     get_string_attr,
 )
+from agentflow_core.attachments.report_embeds import embed_saved_artifacts
 from agentflow_core.core_paths import PACKAGE_ROOT
 from agentflow_core.exceptions import ToolError
 from agentflow_core.observability.enhanced_logger import get_logger
@@ -75,11 +76,14 @@ ul, ol { margin: 0 0 8pt 18pt; }
 li { margin-bottom: 2pt; }
 .report-list { margin: 0 0 0 18pt; }
 .report-list-item { margin-bottom: 2pt; }
-.report-list-lead { -pdf-keep-with-next: true; }
+.report-quiz-prompt, .report-list-lead { -pdf-keep-with-next: true; }
 .footnote-item { margin: 0 0 8pt 18pt; }
 table { width: 100%; border-collapse: collapse; margin: 8pt 0; }
-th, td { border: 1px solid #888; padding: 4pt 6pt; vertical-align: top; }
+th, td { -pdf-word-wrap: CJK; border: 1px solid #888; padding: 4pt 6pt; vertical-align: top; }
 th { background-color: #efefef; font-weight: bold; }
+.report-embed-table th, .report-embed-table td { border: 0.5pt solid #cbd2db; text-align: left; padding: 5pt 8pt; }
+.report-embed-table th { background-color: #f1f4f7; }
+.after-report-table { margin-top: 12pt; }
 .report-code {
   margin: 6pt 0;
 }
@@ -126,11 +130,10 @@ async def markdown_to_pdf(
             the error so the user sees it instead of an empty download.
     """
     chart_specs, soup = prepare_report_pdf(md_text)
-    image_bytes_by_id = await fetch_image_bytes_concurrent(
-        collect_referenced_file_ids(chart_specs, soup),
-        tenant=tenant,
-        conversation_id=conversation_id,
-    )
+    local_images = await embed_saved_artifacts(soup, conversation_id)
+    file_ids = collect_referenced_file_ids(chart_specs, soup) - local_images.keys()
+    image_bytes_by_id = await fetch_image_bytes_concurrent(file_ids, tenant=tenant, conversation_id=conversation_id)
+    image_bytes_by_id.update(local_images)
     return render_report_pdf(chart_specs, soup, title=title, image_bytes_by_id=image_bytes_by_id)
 
 
