@@ -332,3 +332,28 @@ test('saved placement overrides catalog defaults without moving readers between 
     await close();
   }
 });
+
+test('narrow report tables keep every field reachable by scrolling', async ({ context, page }) => {
+  const columns = Object.keys(rows[0]).map(key => ({ key, label: key }));
+  const wire = fixture([{ type: 'table', title: 'Revenue records', content: { columns } }]);
+  const { close } = await connectLiveChat(context, page, wire);
+  try {
+    const viewer = await openDataset(page, 'Revenue records');
+    const reader = viewer.locator('acorn-table-reader');
+    await expect(reader.getByRole('rowheader', { name: 'North' })).toBeVisible();
+    // Move the same reader under the report policy before narrowing the viewport.
+    await reader.evaluate(element => {
+      const report = document.createElement('div');
+      report.dataset.acornReportWorkflow = '';
+      element.before(report);
+      report.append(element);
+    });
+    await page.setViewportSize({ width: 360, height: 800 });
+    const port = reader.locator('acorn-table');
+    await expect(port).toHaveAttribute('data-acorn-table-scroll-fades', /right/);
+    await expect(viewer.getByRole('button', { name: /^Show all columns/ })).toHaveCount(0);
+    await port.evaluate(element => { element.scrollLeft = element.scrollWidth; });
+    await expect(port).toHaveAttribute('data-acorn-table-scroll-fades', /left/);
+    await expect(reader.getByRole('columnheader', { name: 'accounts' })).toBeInViewport();
+  } finally { await close(); }
+});
