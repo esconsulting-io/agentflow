@@ -758,8 +758,26 @@ class _ChatStream:
         self.stream_phase_started = time.perf_counter()
         self.first_chunk_seconds: float | None = None
 
+    def _progress_event(self, phase: str, status: str) -> Event:
+        return Event.delta(
+            call_id=self.context.call_id,
+            content=ToolProgress(phase=phase, status=status).model_dump(),
+            parent_call_id=self.context.parent_call_id,
+            root_call_id=self.context.root_call_id,
+            metadata=EventMetadata(
+                content_type=TOOL_PROGRESS_CONTENT_TYPE,
+                show_in_timeline=False,
+                show_in_panel=False,
+                additional_data={"live_output": True},
+            ),
+            seq=self.context.next_seq(),
+        )
+
     async def open_provider(self) -> AsyncGenerator[tuple[Event | None, ChatTurnPayload | None], None]:
         try:
+            self.open_stream_result["attempts"] += 1
+            async for progress in self._ensure_provider_context_budget():
+                yield progress, None
             if self.live_diagnostics_channel is not None:
                 open_task = asyncio.ensure_future(self._open_stream())
                 try:
@@ -779,7 +797,9 @@ class _ChatStream:
                 self.stream_generator = open_task.result()
             else:
                 self.stream_generator = await self._open_stream()
-        except HistoryBudgetExceeded as exc:
+            self._schedule_context_usage_snapshot()
+        except Exception as exc:
+            self._schedule_context_usage_snapshot()
             if not self.live_diagnostic_events_emitted:
                 for phase_event in self._stream_open_phase_events(
                     success=False,
@@ -787,6 +807,8 @@ class _ChatStream:
                     error_message=str(exc),
                 ):
                     yield phase_event, None
+            if not isinstance(exc, HistoryBudgetExceeded):
+                raise
             yield (
                 Event.error(
                     call_id=self.context.call_id,
@@ -808,15 +830,6 @@ class _ChatStream:
                 ),
                 None,
             )
-            raise
-        except Exception as exc:
-            if not self.live_diagnostic_events_emitted:
-                for phase_event in self._stream_open_phase_events(
-                    success=False,
-                    error_type=type(exc).__name__,
-                    error_message=str(exc),
-                ):
-                    yield phase_event, None
             raise
         except (asyncio.CancelledError, GeneratorExit) as exc:
             if not self.prepare_phase_completed:
@@ -892,22 +905,7 @@ class _ChatStream:
                     stream_phase_started=self.stream_phase_started,
                 )
             if has_model_payload and not self.thinking_progress_emitted:
-                yield (
-                    Event.delta(
-                        call_id=self.context.call_id,
-                        content=ToolProgress(phase="thinking", status="Thinking...").model_dump(),
-                        parent_call_id=self.context.parent_call_id,
-                        root_call_id=self.context.root_call_id,
-                        metadata=EventMetadata(
-                            content_type=TOOL_PROGRESS_CONTENT_TYPE,
-                            show_in_timeline=False,
-                            show_in_panel=False,
-                            additional_data={"live_output": True},
-                        ),
-                        seq=self.context.next_seq(),
-                    ),
-                    None,
-                )
+                yield self._progress_event("thinking", "Thinking..."), None
                 self.thinking_progress_emitted = True
 
             if getattr(delta, "content", None):
@@ -1378,7 +1376,7 @@ class _ChatStream:
         self.create_response_kwargs["messages"] = strip_seq_keys(self.working_messages)
         self._clear_response_metadata_for_reopen()
 
-    async def _ensure_provider_context_budget(self) -> None:
+    async def _ensure_provider_context_budget(self) -> AsyncGenerator[Event, None]:
         """The one compaction check: fit the exact assembled request before opening it.
 
         It measures what this request sends — system messages, history as
@@ -1425,7 +1423,9 @@ class _ChatStream:
         projected_tokens = await _fit_attachments()
         if projected_tokens > available_tokens and not self.history_compacted:
             self.history_compacted = True
+            yield self._progress_event("compacting", "Summarizing earlier messages")
             await self._compact_history()
+            yield self._progress_event("resuming", "Continuing the response")
             # Rebuilding can restore bodies deferred in the first assembled request.
             projected_tokens = await _fit_attachments()
 
@@ -1440,28 +1440,17 @@ class _ChatStream:
         self.create_response_kwargs["max_tokens"] = min(self.output_ceiling, policy_limit_tokens - projected_tokens)
 
     async def _open_stream(self) -> Any:
-
-        while True:
-            # Diagnostic count of provider stream-open attempts, including terminal failed reopens.
-            self.open_stream_result["attempts"] += 1
-            try:
-                await self._ensure_provider_context_budget()
-                if self.context.conversation_id:
-                    authority = admitted_citation_authority(
-                        self.working_messages,
-                        conversation_id=self.context.conversation_id,
-                        call_id=self.context.call_id,
-                    )
-                    self.context.citation_invocation = await prepare_citation_invocation(authority, surface="live")
-                stream = await asyncio.wait_for(
-                    self.agent.llm_service.create_response(**self.create_response_kwargs),
-                    timeout=self.agent._llm_timeout,
-                )
-                self._schedule_context_usage_snapshot()
-                return stream
-            except Exception:
-                self._schedule_context_usage_snapshot()
-                raise
+        if self.context.conversation_id:
+            authority = admitted_citation_authority(
+                self.working_messages,
+                conversation_id=self.context.conversation_id,
+                call_id=self.context.call_id,
+            )
+            self.context.citation_invocation = await prepare_citation_invocation(authority, surface="live")
+        return await asyncio.wait_for(
+            self.agent.llm_service.create_response(**self.create_response_kwargs),
+            timeout=self.agent._llm_timeout,
+        )
 
     def _live_diagnostic_events(
         self,
