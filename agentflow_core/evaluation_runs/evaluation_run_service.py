@@ -1664,10 +1664,7 @@ class EvaluationRunService:
         execution_principal: AuthenticatedPrincipal,
         idempotency_key: str,
     ) -> list[str]:
-        """Queue a new attempt and judge for every current execution failure or answer judged wrong.
-
-        ``include_unknown`` also reruns slots whose latest attempt is ``unknown``. Returns the new attempt IDs.
-        """
+        """Retry failed executions and optionally unknowns. Include wrong answers unless errors_only is set."""
 
         def plan(
             run: EvaluationRun, sources: list[EvaluationCandidateAttempt], now: datetime
@@ -1724,11 +1721,7 @@ class EvaluationRunService:
         execution_principal: AuthenticatedPrincipal,
         idempotency_key: str,
     ) -> list[str]:
-        """Queue a new judge attempt for every completed latest slot attempt, or those with ``only_verdict``.
-
-        ``judge`` judges these attempts only; the run's own judge is unchanged. Each new judge attempt records the
-        model and reasoning it dispatches with. Returns the new judge attempt IDs.
-        """
+        """Rescore selected answers without changing the run’s judge. Use errors_only to preserve existing verdicts."""
 
         def plan(
             _run: EvaluationRun, attempts: list[EvaluationCandidateAttempt], now: datetime
