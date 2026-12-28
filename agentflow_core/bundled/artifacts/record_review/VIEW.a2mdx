@@ -2,5 +2,5 @@
 @root
 <Column id="content" gap="sm">
   <Row id="status" justify="start"><Badge id="state" tone="neutral">Proposed changes</Badge></Row>
-  <Table caption="Field changes" id="items" columns='[{"key":"record","label":"Record"},{"key":"field","label":"Field"},{"key":"before","label":"Current"},{"key":"after","label":"Proposed"}]' rows="{{/rows}}" searchable="true" sortable="true" />
+  <Table caption="Field changes" id="records" columns='[{"key":"record","label":"Record"},{"key":"field","label":"Field"},{"key":"before","label":"Current"},{"key":"after","label":"Proposed"}]' rows="{{/rows}}" searchable="true" sortable="true" />
 </Column>

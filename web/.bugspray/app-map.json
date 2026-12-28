@@ -12455,7 +12455,7 @@
     },
     {
       "id": "chat-record-list",
-      "name": "Record List",
+      "name": "Record List and Record Review",
       "kind": "table",
       "view": "/chat/conversations",
       "parent": "chat-conversation-timeline",

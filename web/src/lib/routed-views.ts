@@ -6071,7 +6071,7 @@ export const routedViews = {
           },
         },
         'chat-record-list': {
-          name: 'Record List', kind: 'table', parent: 'chat-conversation-timeline',
+          name: 'Record List and Record Review', kind: 'table', parent: 'chat-conversation-timeline',
           files: ['src/components/tables/responsive-columns.ts', 'src/components/tables/responsive-columns.css'],
           facts: { task: 'review-records', columns: 'all', scroll: 'table' },
           modes: {
