@@ -158,9 +158,16 @@ class ChartContent(RootModel[Annotated[DatasetChartContent | CombinedChartConten
 
 
 class SparklineContent(VisualModel):
+    variant: Literal["standalone", "inline"] = "standalone"
     values: list[Number] = Field(min_length=1)
     title: str | None = None
     theme: Literal["success", "warning", "error", "processing", "modern"] | None = None
+
+    @model_validator(mode="after")
+    def check_presentation(self) -> Self:
+        if self.variant == "inline" and (not self.title or not self.title.strip() or len(self.values) < 2):
+            raise ValueError("Inline sparklines need an accessible title and at least two readings")
+        return self
 
 
 class TimelineItem(VisualModel):

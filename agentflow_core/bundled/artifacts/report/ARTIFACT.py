@@ -112,7 +112,12 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     health thresholds, or trends. Distinguish proposed next steps from observed facts; label assumptions explicitly.
     The `content` field is full Markdown — use headings, lists, tables, bold/italic, code blocks, and images via `![alt](url)`.
     Do NOT repeat the title as the first heading inside `content` — the title is already displayed separately above the document body.
-    Do NOT use `<cite>`, `<mention>`, or any other XML tags inside report content — the report renderer only supports Markdown. For source references, use markdown links: `[Source Title](url)`.
+    Do NOT use `<cite>`, `<mention>`, or any other XML tags inside report content — the report renderer only supports Markdown.
+    Cite a claim immediately after it with `[Publisher](https://example.org/article "Article title")` using the real
+    publisher, URL and title. The reader collects titled citations under Sources. Leave ordinary links untitled.
+    To show a saved artifact from this conversation, write `[Descriptive label](#art_abc123)` as its own paragraph
+    with blank lines around it. Use its exact artifact ID, never a cache ID or the enclosing report's ID.
+    Exports show static views or summaries. Preserve references on edits and state the takeaway in prose.
     For charts, embed a fenced code block with language `chart` holding one JSON object: a chat chart tag written
     as JSON. `type` is line, bar, donut, scatter, bubble or heatmap (an area chart is `line`, which shades its
     area; a pie is `donut`; radar is not available, so use a grouped bar); add an optional `title` and exactly the

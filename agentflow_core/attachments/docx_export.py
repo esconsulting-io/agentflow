@@ -40,6 +40,7 @@ from agentflow_core.attachments.markdown_render import (
     fetch_image_bytes_concurrent,
     get_string_attr,
 )
+from agentflow_core.attachments.report_embeds import embed_saved_artifacts
 from agentflow_core.observability.enhanced_logger import get_logger
 from agentflow_core.utils.json_types import JsonObject
 
@@ -131,8 +132,10 @@ async def markdown_to_docx(
     # Resolve every referenced attachment up-front so the synchronous walker
     # below does not need to await per node. Fetches run concurrently —
     # duplicates are deduplicated by file_id.
-    file_ids = collect_referenced_file_ids(chart_specs, soup)
+    local_images = await embed_saved_artifacts(soup, conversation_id)
+    file_ids = collect_referenced_file_ids(chart_specs, soup) - local_images.keys()
     image_bytes_by_id = await fetch_image_bytes_concurrent(file_ids, tenant=tenant, conversation_id=conversation_id)
+    image_bytes_by_id.update(local_images)
     return render_report_docx(chart_specs, soup, title=title, image_bytes_by_id=image_bytes_by_id)
 
 
@@ -197,6 +200,10 @@ def _walk(
 
         elif tag == "p":
             paragraph = cast("Paragraph", doc.add_paragraph(style=paragraph_style))
+            if "report-quiz-prompt" in child.get_attribute_list("class"):
+                paragraph.paragraph_format.keep_with_next = True
+            if "after-report-table" in child.get_attribute_list("class"):
+                paragraph.paragraph_format.space_before = Pt(12)
             bookmarks.add(child, paragraph)
             _walk(
                 child, doc, paragraph, chart_specs=chart_specs, image_bytes_by_id=image_bytes_by_id, bookmarks=bookmarks
@@ -559,9 +566,14 @@ def _add_table(table_tag: Tag, doc: Document, *, bookmarks: _DocxBookmarks) -> N
         return
 
     table = doc.add_table(rows=len(rows_data), cols=max_cols)
-    table.style = "Table Grid"
+    embedded = "report-embed-table" in table_tag.get_attribute_list("class")
+    table.style = "Light Shading" if embedded else "Table Grid"
 
+    if rows_data[0] and rows_data[0][0].name == "th":
+        table.rows[0]._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
     for i, row_data in enumerate(rows_data):
         for j, cell_tag in enumerate(row_data):
             paragraph = table.rows[i].cells[j].paragraphs[0]
+            if embedded:
+                paragraph.paragraph_format.space_before = paragraph.paragraph_format.space_after = Pt(4)
             _append_inline(cell_tag, paragraph, bookmarks=bookmarks)
