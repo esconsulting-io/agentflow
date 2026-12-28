@@ -130,28 +130,24 @@ def _amount(value: object, unit: str) -> str:
     return " ".join(filter(None, (_text(value), unit)))
 
 
-def _snapshot(doc: BeautifulSoup, artifact: ArtifactData, images: dict[str, bytes]) -> Iterator[Tag]:
-    kind, data = artifact.artifact_type, artifact.content
-    if kind == "generated_image" and isinstance(data.get("image_file_id"), str):
-        yield doc.new_tag("img", src=ATTACHMENT_URI_PREFIX + data["image_file_id"])
-        return
-    if kind == "chart" and data.get("kind") == "combo":
-        spec = CombinedChartContent.model_validate(data)
-        columns = {"category": "Category", **{str(i): line.name for i, line in enumerate(spec.series)}}
-        rows = [
-            {"category": name, **{str(i): line.data[j] for i, line in enumerate(spec.series)}}
-            for j, name in enumerate(spec.categories)
-        ]
-        if spec.unit:
-            yield _block(doc, "p", spec.unit)
-        if (
-            any(line.type == "bar" for line in spec.series)
-            and all(stringWidth(name, "Helvetica", 10) < 410 / len(rows) for name in spec.categories)
-            and all(stringWidth(line.name, "Helvetica", 10) < 400 for line in spec.series)
-        ):
-            yield _chart_image(doc, images, _combo_png(spec))
-        yield _table(doc, columns, rows)
-        return
+def _combo_snapshot(doc: BeautifulSoup, spec: CombinedChartContent, images: dict[str, bytes]) -> Iterator[Tag]:
+    columns = {"category": "Category", **{str(i): line.name for i, line in enumerate(spec.series)}}
+    rows = [
+        {"category": name, **{str(i): line.data[j] for i, line in enumerate(spec.series)}}
+        for j, name in enumerate(spec.categories)
+    ]
+    if spec.unit:
+        yield _block(doc, "p", spec.unit)
+    if (
+        any(line.type == "bar" for line in spec.series)
+        and all(stringWidth(name, "Helvetica", 10) < 410 / len(rows) for name in spec.categories)
+        and all(stringWidth(line.name, "Helvetica", 10) < 400 for line in spec.series)
+    ):
+        yield _chart_image(doc, images, _combo_png(spec))
+    yield _table(doc, columns, rows)
+
+
+def _dataset_snapshot(doc: BeautifulSoup, data: dict[str, Any], images: dict[str, bytes]) -> Iterator[Tag]:
     dataset = data.get("dataset")
     if isinstance(dataset, dict) and (rows := _records(dataset.get("rows"))):
         columns = {
@@ -177,7 +173,19 @@ def _snapshot(doc: BeautifulSoup, artifact: ArtifactData, images: dict[str, byte
             columns = {c["name"]: c["name"] for c in _records(dataset.get("columns")) if isinstance(c.get("name"), str)}
         if columns:
             yield _table(doc, columns, rows)
-            return
+
+
+def _snapshot(doc: BeautifulSoup, artifact: ArtifactData, images: dict[str, bytes]) -> Iterator[Tag]:
+    kind, data = artifact.artifact_type, artifact.content
+    if kind == "generated_image" and isinstance(data.get("image_file_id"), str):
+        yield doc.new_tag("img", src=ATTACHMENT_URI_PREFIX + data["image_file_id"])
+        return
+    if kind == "chart" and data.get("kind") == "combo":
+        yield from _combo_snapshot(doc, CombinedChartContent.model_validate(data), images)
+        return
+    if exhibit := list(_dataset_snapshot(doc, data, images)):
+        yield from exhibit
+        return
     if kind == "timeline" and (events := _records(data.get("items"))):
         for event in events:
             line = " · ".join(filter(None, (_text(event.get(k)) for k in ("date", "title", "status"))))
