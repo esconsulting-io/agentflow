@@ -4,7 +4,12 @@
       "id": "1",
       "title": "New studio opens",
       "date": "12 March",
-      "description": "The team opened a second studio. Source: Company bulletin."
+      "description": "The team opened a second studio.",
+      "source": "Company bulletin",
+      "url": "https://studio.example/news/opening",
+      "favicon": "https://studio.example/icon-64.png",
+      "thumbnail": "https://studio.example/news/opening.jpg",
+      "thumbnail_alt": "Entrance to the new studio"
     }
   ]
 }

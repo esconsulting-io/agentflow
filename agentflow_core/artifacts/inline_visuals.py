@@ -182,11 +182,29 @@ class Coordinates(VisualModel):
     lng: Number = Field(ge=-180, le=180)
 
 
-class QuizQuestion(VisualModel):
-    question: Text
-    options: list[Text] = Field(min_length=2)
-    correct: int = Field(ge=0)
+QuizText = Annotated[str, Field(pattern=r"\S")]
+
+
+class QuizPrompt(VisualModel):
+    question: QuizText
     explanation: str | None = None
+
+
+class QuizOptions(QuizPrompt):
+    options: list[QuizText] = Field(min_length=2)
+
+    @field_validator("options")
+    @classmethod
+    def unique_options(cls, values: list[str]) -> list[str]:
+        if len(set(values)) != len(values):
+            raise ValueError("Answer options must be distinct")
+        return values
+
+
+class QuizQuestion(QuizOptions):
+    # Saved single-choice quizzes predate the type field.
+    type: Literal["single_choice"] = "single_choice"
+    correct: int = Field(ge=0)
 
     @model_validator(mode="after")
     def answer_exists(self) -> Self:
@@ -195,10 +213,45 @@ class QuizQuestion(VisualModel):
         return self
 
 
+class QuizSelection(QuizOptions):
+    type: Literal["multiple_select", "ordering", "matching"]
+    correct: list[int] = Field(min_length=1)
+    matches: list[QuizText] | None = None
+
+    @model_validator(mode="after")
+    def valid_key(self) -> Self:
+        count = len(self.options)
+        if len(set(self.correct)) != len(self.correct) or any(i < 0 or i >= count for i in self.correct):
+            raise ValueError("Supply distinct zero-based answer indices within the options")
+        if self.type != "multiple_select" and len(self.correct) != count:
+            raise ValueError("Every option must occur exactly once")
+        if self.type == "matching":
+            if not self.matches or len(self.matches) != count or len(set(self.matches)) != count:
+                raise ValueError("Supply one distinct match for each option")
+        elif self.matches is not None:
+            raise ValueError("Only matching questions have matches")
+        return self
+
+
+class QuizBoolean(QuizPrompt):
+    type: Literal["true_false"]
+    correct: bool
+
+
+class QuizTextAnswer(QuizPrompt):
+    type: Literal["short_answer", "fill_blank"]
+    correct: QuizText
+
+
+class QuizNumber(QuizPrompt):
+    type: Literal["numeric"]
+    correct: Number
+
+
 class QuizContent(VisualModel):
     title: str | None = None
     description: str | None = None
-    questions: list[QuizQuestion] = Field(min_length=1)
+    questions: list[QuizQuestion | QuizSelection | QuizBoolean | QuizTextAnswer | QuizNumber] = Field(min_length=1)
 
 
 class Kpi(VisualModel):
