@@ -82,7 +82,8 @@ async function open(context: BrowserContext, page: Page, options: { admin?: bool
       if (method === "POST" && route === endpoint + "/runs/run-one/configurations/0/adopt") {
         const id = "1b89b8ba-fda3-4a11-8385-989fac4894e5";
         api.configs[id] = config(body.name);
-        api.roots.push({ ...api.roots[0], id, name: body.name, display_name: body.name });
+        const created = { ...api.roots[0], id, name: body.name, display_name: body.name, role: "agent", can_be_chat_root: true };
+        api.roots.push(created);
         return Response.json({ agent_id: id });
       }
       if (route === endpoint + "/runs/run-one") {
@@ -149,7 +150,7 @@ test("reserved reviews keep their purpose separate from the original evaluation 
   await expect(page.getByRole("link", { name: title, exact: true })).toBeVisible();
 });
 
-test("a scored candidate opens validation and agent creation from its header menu", async ({ page, context }) => {
+test("a scored candidate opens validation and creates a new agent ready to chat", async ({ page, context }) => {
   const wire = fixture();
   const score = { status: "available", value: 100, unit: "percent" };
   wire.agentConfiguration = { name: "Support configuration" };
@@ -185,7 +186,8 @@ test("a scored candidate opens validation and agent creation from its header men
   await menu.getByRole("menuitem", { name: "Create agent from configuration" }).click();
   await dialog.getByRole("textbox", { name: "New agent name" }).fill("Returns desk");
   await dialog.getByRole("button", { name: "Create agent", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Returns desk", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Agent: Returns desk", exact: true })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Message" })).toBeEditable();
 });
 
 test("evaluation preflight requires reasoning and retries only the matching launch", async ({ page, context }, testInfo) => {
@@ -372,7 +374,7 @@ test("the evaluation question-set picker retries a failed page and searches the 
   expect(cursors).toEqual([null, "after-1", null, "after-1", "after-2"]);
 });
 
-test("candidate details resolve the saved agent and stack configuration and performance", async ({ page, context }, info) => {
+test("candidate details retain the selection and the matrix shows the recovered attempt", async ({ page, context }, info) => {
   const wire = fixture();
   const agentId = "a0b4e680-c12e-4da9-a4f6-4d41c78390f3";
   const missingAgentId = "793ce814-a70c-4b4a-b7a9-364db2662159";
@@ -386,6 +388,9 @@ test("candidate details resolve the saved agent and stack configuration and perf
     candidate_position, model_id: null, conditional_accuracy: score, planned_task_success: score,
     scoring_coverage: score, cost: metric, latency: metric, tokens: metric,
   }));
+  const recovered = wire.runAttempts[0]!;
+  wire.runAttempts.push({ ...recovered, id: "first-error", status: "failed", candidate_answer: null });
+  recovered.attempt_number = 2;
   await page.route("**/api/agentflow/api/v1/agent-lab/candidates", route => route.fulfill({ json: { candidates: [{
     id: "retired-catalog-entry", agent_id: agentId, kind: "agent",
     name: "SupportAgent", display_name: "Support assistant", tool_count: 0, is_available: false,
@@ -394,6 +399,7 @@ test("candidate details resolve the saved agent and stack configuration and perf
   await open(context, page, { wire });
   await page.getByRole("link", { name: "Shared support evaluation", exact: true }).click();
   const leaderboard = page.getByRole("table", { name: "Candidate comparison" });
+  await expect(page.getByRole("button", { name: /Candidate 1, question 1: not judged .*attempt 2/i })).toHaveCount(1);
   await leaderboard.getByRole("button", { name: "Candidate 1", exact: true }).click();
   const firstPanel = page.locator('acorn-panel[label="Candidate 1"]');
   const overview = firstPanel.getByRole("tabpanel", { name: "Overview" });
@@ -413,6 +419,8 @@ test("candidate details resolve the saved agent and stack configuration and perf
   const secondPanel = page.locator('acorn-panel[label="Candidate 2"]');
   await expect(secondPanel.locator('dl[aria-label="Candidate overview"] dd').first()).toHaveText("Name unavailable");
   await expect(secondPanel.getByText("Task success", { exact: true })).toBeVisible();
+  await secondPanel.getByRole("button", { name: "Close candidate details" }).click();
+  await expect(leaderboard.getByRole("row", { selected: true })).toContainText("Candidate 2");
 });
 
 test("question set detail anchors source exclusions and the current environment's tool settings", async ({ page, context }, info) => {

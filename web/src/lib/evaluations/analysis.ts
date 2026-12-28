@@ -313,8 +313,3 @@ function hash(value: string) {
 export function familyColor(family: string) {
   return `var(--acorn-chart-category-${familyCategories[hash(family) % familyCategories.length]})`;
 }
-
-const severity: Record<AttemptOutcome, number> = { error: 4, fail: 3, unjudged: 2, running: 1, pass: 0 };
-export function worstOutcome(outcomes: readonly AttemptOutcome[]): AttemptOutcome | null {
-  return outcomes.reduce<AttemptOutcome | null>((worst, outcome) => worst === null || severity[outcome] > severity[worst] ? outcome : worst, null);
-}

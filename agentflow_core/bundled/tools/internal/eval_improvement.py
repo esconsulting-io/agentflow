@@ -34,6 +34,7 @@ from agentflow_core.models.approval_models import RequiredApproval
 from agentflow_core.models.candidate_config_overrides import EvaluationCandidateOverrides, PromptBlockChange
 from agentflow_core.security.redaction import redact_text
 from agentflow_core.tool_catalog import LOCKED_ARGUMENTS_KEY
+from agentflow_core.tools.argument_locks import WorkspaceOnly
 from agentflow_core.tools.content_trust import untrusted_content_label
 from agentflow_core.tools.datasets import profile_dataset
 from agentflow_core.tools.result_summarizers import register_cached_tool
@@ -516,7 +517,7 @@ async def launch_eval_run(
     scoring_judge: EvaluationJudgeCreateRequest | None = None,
     trials_per_question: Annotated[int, Field(strict=True, ge=1, le=5)] = 1,
     name: Annotated[StrictStr, Field(min_length=1, max_length=160)] | None = None,
-    auto_approve_budget_usd: UsdAmount | None = None,
+    auto_approve_budget_usd: Annotated[UsdAmount | None, WorkspaceOnly] = None,
     *,
     runtime: ToolRuntimeContext,
 ) -> dict[str, JsonValue]:

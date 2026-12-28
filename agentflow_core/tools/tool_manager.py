@@ -14,7 +14,7 @@ from agentflow_core.execution.executable import Executable
 from agentflow_core.execution_contract import ExecutionType
 from agentflow_core.observability.enhanced_logger import get_logger
 from agentflow_core.security.redaction import exception_log_data
-from agentflow_core.tools.argument_locks import ArgumentOwner, configured_locked_arguments
+from agentflow_core.tools.argument_locks import ArgumentOwner, WorkspaceOnly, configured_locked_arguments
 
 if TYPE_CHECKING:
     from agentflow_core.approval_config import ApprovalConfig
@@ -396,12 +396,15 @@ class ToolManager:
         if not isinstance(function, dict):
             return dict(definition)
         function = {**function, "name": self._llm_tool_alias_for_tool(tool)}
-        locked_arguments = self._locked_arguments.get(tool.name)
-        if locked_arguments:
-            owner = _argument_owner(tool)
+        owner = _argument_owner(tool)
+        hidden = set(self._locked_arguments.get(tool.name, {}))
+        schema = getattr(owner, "args_schema", None)
+        if schema is not None:
+            hidden.update(name for name, field in schema.model_fields.items() if WorkspaceOnly in field.metadata)
+        if hidden:
             if owner is None:  # Locks are only ever configured on an argument owner (configured_locked_arguments).
                 raise TypeError(f"Tool '{tool.name}' carries locked arguments but has no parameter model")
-            function["parameters"] = owner.parameters_schema_without(frozenset(locked_arguments))
+            function["parameters"] = owner.parameters_schema_without(frozenset(hidden))
         return {**definition, "function": function}
 
     def _build_llm_tool_name_map(self) -> dict[str, str]:

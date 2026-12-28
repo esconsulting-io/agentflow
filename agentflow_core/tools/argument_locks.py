@@ -64,6 +64,10 @@ if TYPE_CHECKING:
     from agentflow_core.tools.tool import Tool
 
 
+class WorkspaceOnly:
+    """An optional argument an admin can lock but the model should never choose."""
+
+
 class ArgumentOwner(Protocol):
     """An executable whose tool-call arguments a workspace may fix or bind: a tool or a sub-agent.
 

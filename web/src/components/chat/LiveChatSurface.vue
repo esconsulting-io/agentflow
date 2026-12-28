@@ -50,7 +50,7 @@ const welcome = review && /^eval_[a-f0-9]{24}$/.test(review) ? {
   heading: 'Improve in chat',
   promptChips: [{ label: 'Review results', prompt: `Improve the agent in evaluation ${evaluation}.${attempt ? ' Start with attempt ' + attempt + '.' : ''} Review the results and choose what to test if there is room to improve. Use the workspace budget and launch a new development comparison using this run as the source. Wait for results. Leave the saved agent unchanged. ${reviewNextStep}` }],
 } : null;
-const evaluationChat = welcome ? { defaultAgentId, welcome } : {};
+const createdAgentId = !welcome && props.mode === 'focused' && !props.conversationId ? params.get('agent') : null;
 let replacement: string | undefined;
 let modelsReady: Promise<void> | undefined;
 function resolveImprover(signal: AbortSignal, model?: string) {
@@ -88,6 +88,11 @@ const evaluationRepository: ChatRepository = {
   watchBackground: follow(props.repository.watchBackground),
   async list(signal, cursor, options) {
     const page = await props.repository.list(signal, cursor, options);
+    if (createdAgentId) {
+      const agent = page.agents?.find(item => item.id === createdAgentId);
+      if (!agent) throw new Error('The new agent is unavailable for chat.');
+      return page;
+    }
     await resolveImprover(signal, page.agents?.find(agent => agent.id === defaultAgentId)?.defaultModel);
     if (!replacement) return page;
     const load = page.loadInitial;
@@ -129,8 +134,10 @@ defineExpose({
 <template>
   <AgentFlowConversation
     ref="surface"
-    v-bind="{ ...$props, ...evaluationChat }"
-    :repository="welcome ? evaluationRepository : repository"
+    v-bind="$props"
+    :default-agent-id="welcome ? defaultAgentId : createdAgentId ?? undefined"
+    :welcome="welcome ?? undefined"
+    :repository="welcome || createdAgentId ? evaluationRepository : repository"
     :mode="mode ?? (conversationId ? 'conversation' : 'workspace')"
     :question-set-renderer="ChatQuestionSetArtifact"
     :artifact-renderers="renderers"
