@@ -1,3 +1,4 @@
+import { expectFocusFill } from './focus-fill';
 import { expect, test, type Request } from '@playwright/test';
 import { sdkChatApi } from '../fixtures/sdk-chat-api';
 import { connectLiveChat } from './chat-live-fixture';
@@ -70,7 +71,7 @@ test('assistant web citations render inline while streaming and after history re
     await expect(page.getByRole('heading', { name: 'Regional outlook', level: 2, exact: true })).toBeVisible();
     await forecast.focus();
     await expect(forecast).toBeFocused();
-    await expect(forecast).toHaveCSS('outline-style', 'solid');
+    await expectFocusFill(forecast);
     const card = page.getByRole('region', { name: 'Source preview', exact: true });
     const excerpt = card.getByRole('region', { name: 'Source preview text' });
     await expect(card.getByRole('heading', { name: 'Boston & vicinity', level: 3, exact: true })).toHaveCSS('font-size', '13px');

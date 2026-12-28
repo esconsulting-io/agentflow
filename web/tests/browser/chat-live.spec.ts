@@ -1,3 +1,4 @@
+import { expectFocusFill } from './focus-fill';
 import { startupStatus } from './startup-status';
 import type { ModelPickerElement } from '@es-agentflow/acorn-ui-elements';
 import { openChatAttachmentFileChooser } from './upload-dialogs';
@@ -1187,7 +1188,7 @@ test('live Chat retains drafts and fits a narrow keyboard-accessible workspace',
  await activeConversation.press('Tab');
  await page.keyboard.press('Shift+Tab');
  await expect(activeConversation).toBeFocused();
- await expect(activeConversation).toHaveCSS('outline-style', 'solid');
+ await expectFocusFill(activeConversation);
 
  await page.setViewportSize({width:390,height:844});await expect(page.getByRole('button',{name:'Open navigation',exact:true})).toBeVisible();await expect(message(page)).toBeInViewport();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);await page.screenshot({path:testInfo.outputPath('live-chat-sdk-narrow.png')});expect(wire.calls.filter(x=>x.method==='POST'&&(x.path==='/api/v1/conversations'||x.path.endsWith('/chat')))).toHaveLength(0);
 });

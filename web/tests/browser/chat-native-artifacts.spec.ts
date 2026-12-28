@@ -93,7 +93,7 @@ test('a later reference opens the ready artifact after an earlier failed occurre
     await page.keyboard.press('Shift+Tab');
     await page.keyboard.press('Tab');
     await expect(ready).toBeFocused();
-    await expect(ready).toHaveCSS('outline-style', 'solid');
+    await expect(ready).toHaveCSS('outline-style', 'none');
     await ready.press('Enter');
     await expect(companion(page).getByText('Renewals are on track for the pilot.', { exact: true })).toBeVisible();
   } finally {
@@ -130,8 +130,7 @@ test('artifact rows open the canvas and a wide result can expand and collapse', 
     await page.keyboard.press('Shift+Tab');
     await page.keyboard.press('Tab');
     await expect(open).toBeFocused();
-    await expect(open).toHaveCSS('outline-style', 'solid');
-    await expect(open).toHaveCSS('outline-width', '2px');
+    await expect(open).toHaveCSS('outline-style', 'none');
     await expect(row).toHaveCSS('outline-style', 'none');
     await expect(row).not.toHaveCSS('background-color', restingFill);
     await open.hover();
@@ -192,7 +191,7 @@ test('artifact rows open the canvas and a wide result can expand and collapse', 
     await panel.getByRole('button', { name: 'Close artifact', exact: true }).press('Enter');
     await expect(open).toBeFocused();
     await expect(open).toHaveAttribute('aria-pressed', 'false');
-    await expect(open).toHaveCSS('outline-style', 'solid');
+    await expect(open).toHaveCSS('outline-style', 'none');
     expect((await row.boundingBox())!.width).toBeLessThanOrEqual(390);
     await page.emulateMedia({ forcedColors: 'active' });
     await expect(open).toHaveCSS('outline-style', 'solid');

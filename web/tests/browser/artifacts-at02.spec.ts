@@ -1,3 +1,4 @@
+import { expectFocusFill } from './focus-fill';
 import { viewportWidths } from './viewport-lanes';
 import {expect,test} from '@playwright/test';
 import {installArtifacts,openArtifacts,typesTable,artifactSearch} from './artifacts-fixture';
@@ -9,7 +10,7 @@ const detailsRail = (page: import('@playwright/test').Page) => panel(page).getBy
 const textSpec={version:1,sections:[{key:'summary',title:'Summary',fields:[{key:'title',label:'Title',kind:'text'}]}]};
 async function select(page:import('@playwright/test').Page,name='Quarterly brief'){await page.getByRole('button',{name:`View ${name} details`,exact:true}).click();}
 test('local/artifact-type.detail.open',async({page})=>{const api=await installArtifacts(page);await openArtifacts(page);await select(page);await expect(panel(page)).toBeVisible({timeout:2000});await expect(panel(page).getByRole('heading',{name:'Quarterly brief',exact:true})).toBeVisible();expect(api.calls.find(c=>c.view==='type')?.url.searchParams.get('id')).toBe('type-user');expect(api.calls.every(c=>c.method==='GET')).toBe(true);});
-test('artifact header titles keep programmatic focus while only actions show a focus ring',{ tag: '@viewport-matrix' }, async({page})=>{
+test('artifact header titles keep programmatic focus while actions show a keyboard focus fill',{ tag: '@viewport-matrix' }, async({page})=>{
  await installArtifacts(page);
  for(const width of viewportWidths([1440,390])){
   await page.setViewportSize({width,height:900});
@@ -24,8 +25,7 @@ test('artifact header titles keep programmatic focus while only actions show a f
   await expect(title).toHaveCSS('outline-style','none');
   await page.keyboard.press('Tab');
   await expect(close).toBeFocused();
-  await expect(close).toHaveCSS('outline-style','solid');
-  await expect(close).toHaveCSS('outline-width','2px');
+  await expectFocusFill(close);
   await page.keyboard.press('Enter');
   await expect(panel(page)).toHaveCount(0);
   await expect(page.getByRole('button',{name:'View Quarterly brief details',exact:true})).toBeFocused();

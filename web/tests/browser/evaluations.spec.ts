@@ -1,3 +1,4 @@
+import { expectFocusFill } from './focus-fill';
 import { readFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
 import type { Locator } from "@playwright/test";
@@ -959,7 +960,7 @@ test("local/lab.evals.results.compare", async ({ page }) => {
   await expect(frontierTooltip).toBeHidden();
   await candidatePanel.getByRole("button", { name: "View full details", exact: true }).press("Shift+Tab");
   await expect(frontierBadge).toBeFocused();
-  await expect(frontierBadge).toHaveCSS("outline-style", "solid");
+  await expectFocusFill(frontierBadge);
   await expect(frontierTooltip).toBeVisible();
   await frontierBadge.press("Escape");
   await expect(frontierTooltip).toBeHidden();

@@ -1,3 +1,4 @@
+import { expectFocusFill } from './focus-fill';
 import { agentModelPicker, chooseAgentModelSetting, modelSelectionLabel, openAgentModelMenu } from "./agent-create-edit/helpers";
 import { enterAgentEdit } from "./agent-edit-actions";
 import {readFile} from 'node:fs/promises';
@@ -58,7 +59,7 @@ test('long text scrolls at 200px and dropdown menus remain bounded at narrow wid
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });
 
-test('Config fields use inset focus outlines and gray dropdown interaction colors', async ({ page }) => {
+test('Config fields use focus fills and gray dropdown interaction colors', async ({ page }) => {
   await open(page);
   const name = page.getByRole('textbox', { name: 'Name', exact: true });
   const description = page.getByRole('textbox', { name: 'Description', exact: true });
@@ -73,21 +74,16 @@ test('Config fields use inset focus outlines and gray dropdown interaction color
     await page.locator('html').evaluate((node, value) => { node.dataset.theme = value; }, theme);
     await expect(help).toHaveCSS('color', secondary);
     await name.click();
-    await expect(name).toHaveCSS('outline-color', 'rgb(6, 125, 255)');
+    await expectFocusFill(name);
     await name.press('Tab');
     await expect(description).toBeFocused();
-    await expect(description).toHaveCSS('outline-width', '2px');
-    await expect(description).toHaveCSS('outline-offset', '-2px');
-    await expect(description).toHaveCSS('outline-color', 'rgb(6, 125, 255)');
+    await expectFocusFill(description);
     await description.press('Shift+Tab');
     await expect(name).toBeFocused();
-    await expect(name).toHaveCSS('outline-width', '2px');
-    await expect(name).toHaveCSS('outline-offset', '-2px');
     await expect(children).toHaveAttribute('readonly', '');
     await children.click();
     await expect(children).toBeFocused();
-    await expect(children).toHaveCSS('outline-offset', '-2px');
-    await expect(children).toHaveCSS('outline-color', 'rgb(6, 125, 255)');
+    await expectFocusFill(children);
     await model.hover();
     await page.mouse.down();
     try {
@@ -111,8 +107,7 @@ test('Config fields use inset focus outlines and gray dropdown interaction color
     await page.keyboard.press('Escape');
     if (await model.getAttribute('aria-expanded') === 'true') await page.keyboard.press('Escape');
     await expect(model).toBeFocused();
-    await expect(model).toHaveCSS('outline-offset', '-2px');
-    await expect(model).toHaveCSS('outline-color', 'rgb(6, 125, 255)');
+    await expectFocusFill(model);
   }
 });
 

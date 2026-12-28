@@ -91,8 +91,8 @@ for (const { type, sample } of cases) {
         await port.evaluate(el => { el.scrollLeft = (el.scrollWidth - el.clientWidth) / 2; });
         await expect(port).toHaveAttribute('data-acorn-table-scroll-fades', 'left right');
         await port.evaluate(el => { el.scrollLeft = el.scrollWidth; });
-        await expect(port.getByText('September 15')).toBeInViewport();
         await expect(port).toHaveAttribute('data-acorn-table-scroll-fades', 'left');
+        await expect(port.getByText('September 15')).toBeInViewport({ ratio: 1 });
         await page.setViewportSize({ width: 1440, height: 900 });
         await expect(port).not.toHaveAttribute('data-acorn-table-scroll-fades');
         return;
