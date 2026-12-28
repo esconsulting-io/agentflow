@@ -33,6 +33,41 @@ The first public release. It contains:
   includes Slack's own reasons (field and message). A bot with `im:history` gets the App Home Messages tab, so people
   can DM it and reply to its DMs.
 
+## [0.30.0rc1] - 2026-12-28
+
+> **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
+>
+> - From `0.15.0`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0516_agent_search_schema`, `0517_pdf_vision_default`, `0519_assignment_approval`; leaves fewer rows in `agent_tools`.
+>
+> - From `0.29.0.dev1`: applies migrations declared not backward compatible: `0519_assignment_approval`.
+>
+> - From `0.29.0rc1`: applies migrations declared not backward compatible: `0519_assignment_approval`.
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.30.0rc1 -->
+
+### What's Changed
+#### Other changes
+* Reject classic Slack bot scopes before provisioning and surface manifest validation errors by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/85
+* Unify artifact presentation, editing and assignment approvals with Acorn 0.87.151 by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/84
+* Align web browser checks with Acorn 0.87.151 by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/86
+* Release 0.29.0rc1 by @agentflow-release[bot] in https://github.com/esconsulting-io/agentflow/pull/83
+* Keep unavailable runtime prompt blocks out of saved configurations by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/87
+* Correct obsolete chart tags before they reach chat by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/88
+* Preserve source observations when authoring and correcting chart rows by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/89
+* Adopt Bugspray UI review 0.5.9 so the short-host probe shortens the window itself by @AndySwansburg in https://github.com/esconsulting-io/agentflow/pull/90
+* Validate attributed news stories and mixed quiz question types by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/91
+* Complete the evaluation workflow from comparison to a new agent in Chat by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/92
+* Keep Record List scrollable with edge fades and adopt Bugspray 0.5.10 by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/93
+* Adopt Acorn 0.87.153 for shared artifact readers and keyboard focus by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/94
+* Fix Record List scroll fades and verify Acorn 0.87.153 chat and keyboard behavior by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/95
+* Verify chat questions stay attached to the composer by @AndySwansburg in https://github.com/esconsulting-io/agentflow/pull/96
+* Verify the 500 ms clipped-text hover delay in the Agents table by @AndySwansburg in https://github.com/esconsulting-io/agentflow/pull/97
+
+### New Contributors
+* @AndySwansburg made their first contribution in https://github.com/esconsulting-io/agentflow/pull/90
+
+**Full Changelog**: https://github.com/esconsulting-io/agentflow/compare/v0.29.0rc1...v0.30.0rc1
+
 ## [0.29.0rc1] - 2026-12-27
 
 > **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
