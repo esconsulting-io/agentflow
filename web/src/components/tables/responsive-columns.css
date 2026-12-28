@@ -24,3 +24,5 @@ table[data-responsive-table-compact][data-acorn-workbook-grid] { inline-size: 10
 }
 
 [data-responsive-table-control][hidden] { display: none; }
+
+acorn-table[data-acorn-renderer-node-id="records"] { contain: inline-size; }
