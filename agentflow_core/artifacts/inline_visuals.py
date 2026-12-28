@@ -157,26 +157,16 @@ class ChartContent(RootModel[Annotated[DatasetChartContent | CombinedChartConten
     """One ``chart`` artifact: ``combo`` is the combined chart; every other ``kind`` is a dataset view."""
 
 
-TrendText = Annotated[str, Field(pattern=r"\S", max_length=120)]
-
-
 class SparklineContent(VisualModel):
     variant: Literal["standalone", "inline"] = "standalone"
-    label: Annotated[str, Field(pattern=r"\S", max_length=32)] | None = None
-    change: TrendText | None = None
-    period: TrendText | None = None
-    source: TrendText | None = None
     values: list[Number] = Field(min_length=1)
     title: str | None = None
     theme: Literal["success", "warning", "error", "processing", "modern"] | None = None
 
     @model_validator(mode="after")
     def check_presentation(self) -> Self:
-        if self.variant == "inline":
-            if not self.label or not self.title or not self.title.strip() or len(self.values) < 2:
-                raise ValueError("Inline sparklines need a title, a formatted value label and at least two readings")
-        elif any(field is not None for field in (self.label, self.change, self.period, self.source)):
-            raise ValueError("Sparkline label, change, period and source require the inline variant")
+        if self.variant == "inline" and (not self.title or not self.title.strip() or len(self.values) < 2):
+            raise ValueError("Inline sparklines need an accessible title and at least two readings")
         return self
 
 

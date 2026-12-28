@@ -13,7 +13,7 @@ from agentflow_core.artifacts.inline_visuals import SparklineContent, summarize_
     supports_streaming=False,
     display_mode="inline",
     content_schema=SparklineContent,
-    description="Show an ordered numeric trend as a standalone visual or an inline value with a tiny sparkline in a sentence.",
+    description="Show an ordered numeric trend as a standalone visual or a small line anywhere in prose.",
     agent=["MainAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

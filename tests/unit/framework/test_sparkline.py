@@ -1,4 +1,4 @@
-"""Only in-sentence trends need a formatted value and enough points to draw a line."""
+"""Only in-sentence trends need an accessible title and enough points to draw a line."""
 
 import json
 
@@ -11,11 +11,7 @@ from agentflow_core.streaming.artifact_parsers import parse_artifact_xml
 INLINE = {
     "variant": "inline",
     "title": "Daily orders",
-    "label": "0",
     "values": [8, 0],
-    "period": "Dec 1–2",
-    "change": "−100%",
-    "source": "Orders",
 }
 
 
@@ -31,10 +27,8 @@ def test_sparkline_authoring_preserves_snapshot_and_legacy_shape() -> None:
     "override",
     [
         {"variant": "panel"},
-        {"variant": "standalone"},
         {"title": " "},
-        {"label": None},
-        {"label": " "},
+        {"title": None},
         {"values": [1]},
         {"values": [True, 1]},
         {"values": ["2", 3]},

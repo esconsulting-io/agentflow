@@ -6,15 +6,17 @@ Use only when assigned. Emit a complete JSON object inside `<sparkline>...</spar
 
 <sparkline>{"title":"Orders shipped","values":[840,890,870,912]}</sparkline>
 
-- **Inline**: put the tag exactly where the formatted value belongs in a sentence, with no surrounding blank lines. The reader sees the label and a small trend. Leave punctuation outside. Do not repeat the value in the prose, wrap the tag in a link or code, group it in a layout, or request a sidebar.
+- **Inline** draws only a small line in the sentence. Write the words and any formatted values yourself. Place the tag after any name, phrase or number you want to illustrate, with a space before it. Keep punctuation outside. Use a descriptive accessible `title` for screen readers. The title is not printed. There is no hover preview. Keep important context in the prose. Avoid wrapping the tag in a link, code, layout or sidebar.
 
-Revenue reached <sparkline>{"variant":"inline","title":"Daily revenue","values":[24000,25800,25100,28800],"label":"$28,800","change":"+20%","period":"Dec 1–4","source":"Sales report"}</sparkline> on the final day.
+Daily revenue <sparkline>{"variant":"inline","title":"Revenue rose overall from $24,000 to $28,800","values":[24000,25800,25100,28800]}</sparkline> grew 20% over four days.
+
+Orders reached 84 <sparkline>{"variant":"inline","title":"Daily orders rose from 60 to 84","values":[60,65,62,72,68,75,84]}</sparkline>.
 
 ## Complete authoring contract
 
 Both variants require `values`, a nonempty ordered array of finite numbers, oldest first. The optional `theme` is one of `success|warning|error|processing|modern`. A standalone `title` is optional.
 
-For inline, supply at least two readings, a descriptive `title` and a short `label` (up to 32 characters) formatting the last reading with its units. The preview can also show `change` (include the comparison basis when needed), `period` and `source` as plain text, up to 120 characters each. Omit unknown fields. Use only supported facts and preserve dates and units. Never invent readings, zeros or comparisons. These are saved snapshots, with no live lookups. Use plain prose for a single value without a trend. Do not supply raw HTML, CSV, data references, axes or chart options.
+Inline requires at least two readings. Use only supported facts and preserve dates and units. Never invent readings, zeros or comparisons. These are saved snapshots, with no live lookups. Use plain prose for a single value without a trend. Do not supply raw HTML, CSV, data references, axes or chart options.
 
 ## JSON body quoting
 
