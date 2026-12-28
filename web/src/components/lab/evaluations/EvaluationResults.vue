@@ -331,7 +331,7 @@ const experimentPath = computed(() => props.run.source_evaluation
   ? `/lab/experiments/${encodeURIComponent(props.run.source_evaluation.session_id)}` : null);
 const originalPath = computed(() => {
   const source = props.run.source_evaluation;
-  const id = originalId.value;
+  const id = originalId.value ?? props.run.agent_configuration?.source_run_id;
   return id && id !== props.run.id ? evaluationHref(id, source?.attempt_id ?? undefined) : null;
 });
 function navigate(event: MouseEvent, path: string) {
@@ -373,7 +373,7 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
     <template #controls>
       <AcornViewResult v-if="resultFeedback.state !== 'ready'" :value="resultFeedback" @view-result-action-request="$emit('reload')" />
       <EvaluationRunActions :link="link" @blind="reviewBlind" :repository="repository" :run="run" :sets="sets" :admin="!!viewer?.admin" :position="position"
-        :busy="busy" :configuration-ready="configurationReady" :quality-warning="qualityWarning" :actions-target="actionsTarget"
+        :configuration-label="position === null ? '' : label(position)" :busy="busy" :configuration-ready="configurationReady" :quality-warning="qualityWarning" :actions-target="actionsTarget"
         :configuration-menu-target="configurationMenuTarget" :configuration-form-target="configurationFormTarget"
         @changed="$emit('changed', $event)" @repeat="(position, launcher) => $emit('repeat', position, launcher)" @working="busy = $event"
         @adopted="$emit('adopted', $event)" @open-source="openConfiguration" />

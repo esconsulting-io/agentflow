@@ -153,7 +153,7 @@ test("reserved reviews keep their purpose separate from the original evaluation 
 test("a scored candidate opens validation and creates a new agent ready to chat", async ({ page, context }) => {
   const wire = fixture();
   const score = { status: "available", value: 100, unit: "percent" };
-  wire.agentConfiguration = { name: "Support configuration" };
+  wire.agentConfiguration = { name: "Support configuration", source_run_id: "eval_0123456789abcdef01234567" };
   wire.reportCandidates = [{ candidate_position: 0, model_id: "openai/gpt-5.4", planned_attempts: 1, scored_attempts: 1,
     conditional_accuracy: score, planned_task_success: score, scoring_coverage: score,
     cost: { unit: "usd", status: "available", value: 0.02 }, latency: metric, tokens: metric }];
@@ -162,6 +162,9 @@ test("a scored candidate opens validation and creates a new agent ready to chat"
     candidate_answer: "In the help center.", status: "completed", judge_attempts: [] }];
   await open(context, page, { wire, admin: true });
   await page.getByRole("link", { name: "Shared support evaluation", exact: true }).click();
+  await page.getByRole("tab", { name: "Run details", exact: true }).click();
+  await expect(page.getByRole("link", { name: "View original evaluation" })).toHaveAttribute("href", /run=eval_0123456789abcdef01234567/);
+  await page.getByRole("tab", { name: "Overview", exact: true }).click();
   const quickView = page.getByRole("tabpanel", { name: "Overview" });
   const trigger = quickView.getByRole("button", { name: "Configuration actions", exact: true });
   const menu = page.getByRole("menu", { name: "Configuration actions", exact: true });
@@ -177,6 +180,7 @@ test("a scored candidate opens validation and creates a new agent ready to chat"
   await trigger.click();
   await menu.getByRole("menuitem", { name: "Create agent from configuration", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Create agent from configuration", exact: true });
+  await expect(dialog.getByText("GPT-5.4", { exact: true })).toBeVisible();
   await expect(dialog.getByRole("textbox", { name: "New agent name", exact: true })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();

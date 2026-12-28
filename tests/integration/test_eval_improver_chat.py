@@ -990,7 +990,7 @@ async def test_apply_preview_weighs_cost_and_time_against_the_baseline_and_score
         "trials_per_question": 1,
         "cost_multiple": None,
         "latency_multiple": 0.8,
-        "tuned_on_runs": [{"run_id": source_run, "name": None}, {"run_id": tuned, "name": None}],
+        "tuned_on_runs": [{"run_id": source_run, "name": None}, {"run_id": tuned, "name": "Improvement review"}],
         "unseen": {
             "status": "measured",
             "question_count": 1,
@@ -1298,6 +1298,8 @@ async def test_a_finished_run_is_shown_and_is_adopted_only_when_approved_and_unt
     current = await capture_configuration(agent_id, improver.user_id)
     assert run.agent_configuration["fingerprint"] == current.fingerprint
     assert run.agent_configuration["fingerprint"] != original.agent_configuration["fingerprint"]
+    assert run.agent_configuration["source_run_id"] == original.id
+    assert run.name == (f"Review of {original.name}" if original.name else "Improvement review")
 
 
 async def test_a_run_whose_agent_was_edited_or_whose_candidate_is_unproven_is_refused_before_asking(

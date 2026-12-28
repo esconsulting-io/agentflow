@@ -164,7 +164,7 @@ function comparisonValue(value: Metric, base: Metric | undefined) {
             <tbody>
               <tr v-for="{ item, match, name, modelLabel, effort } in rows" :key="item.id" :data-acorn-collection-row="item.id"
                 :aria-selected="item.id === selected ? 'true' : 'false'"
-                :aria-label="compact ? name : `${name}, ${rank.has(item.id) ? `rank ${rank.get(item.id)}` : 'unranked'}${item.id === selected ? ', selected' : ''}`">
+                :aria-label="compact ? name : `${name}, ${rank.has(item.id) ? `rank ${rank.get(item.id)}` : 'unranked'}`">
                 <td v-if="!compact && !narrow" data-acorn-table-numeric>{{ rank.get(item.id) ?? "—" }}</td>
                 <th scope="row">
                   <div class="evaluation-leaderboard-candidate" :class="{ 'candidate-wrap': narrow }">

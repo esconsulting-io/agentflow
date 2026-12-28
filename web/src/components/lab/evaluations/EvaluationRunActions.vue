@@ -14,7 +14,7 @@ import { canReviewAnswers, latestAttempts } from "../../../lib/evaluations/analy
 import { formatUsd, setTitle } from "./evaluation-format";
 import { latestJudge, makeReasoning, runActive, validCap } from "../../../lib/evaluations/state";
 
-const props = defineProps<{ link: (path: string) => string; repository: EvaluationsRepository; run: Run; sets: QuestionSet[]; admin: boolean; position: number | null; busy: boolean; configurationReady: boolean; qualityWarning: string;
+const props = defineProps<{ link: (path: string) => string; repository: EvaluationsRepository; run: Run; sets: QuestionSet[]; admin: boolean; position: number | null; configurationLabel: string; busy: boolean; configurationReady: boolean; qualityWarning: string;
   actionsTarget?: HTMLElement | null; configurationMenuTarget?: HTMLElement | null; configurationFormTarget?: HTMLElement | null }>();
 const emit = defineEmits<{ blind: []; changed: [run: Run]; repeat: [position: number | undefined, launcher: HTMLElement | null]; adopted: [agentId: string]; working: [value: boolean]; "open-source": [position: number] }>();
 const confirmCancel = ref(false), cancelSource = ref<HTMLElement | null>(null);
@@ -291,6 +291,7 @@ function saveConfiguration() {
     :initial-focus="adoptName" :return-focus="configurationMenu" @close="configMode = null">
     <AcornForm v-if="configMode === 'adopt'" layout="vertical"><form :id="adoptFormId" @submit.prevent="saveConfiguration">
       <AcornStack gap="--acorn-space-md">
+        <AcornText size="sm"><p>{{ configurationLabel }}</p></AcornText>
         <AcornInput><AcornFormField label="New agent name"><input ref="adoptName" v-model="name" required :disabled="busy"></AcornFormField></AcornInput>
         <AcornStack v-if="qualityWarning">
           <AcornText size="sm" role="status"><p>{{ qualityWarning }}</p></AcornText>

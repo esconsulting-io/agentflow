@@ -1509,6 +1509,7 @@ async def queue_evaluation_run(
             question_set_ids=question_set_ids,
             snapshot_questions=snapshot_questions,
             source_evaluation=lineage,
+            source_run_id=request.source_run_id if request.source_reuse == "questions_and_judge" else None,
             record_agent_configuration=True,
             agent_configuration=saved_configuration,
             agent_id=request.agent_id,

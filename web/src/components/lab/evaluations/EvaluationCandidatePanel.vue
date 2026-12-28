@@ -40,7 +40,7 @@ function dismissOnEscape(event: KeyboardEvent) {
         <div class="candidate-quick-identity">
           <AcornHeading size="md">
             <h4 :id="headingId" ref="heading" tabindex="-1">
-              <AcornModelChip v-if="stats.modelId" :model="stats.modelId" :label="formatModelName(stats.modelId)"
+              <AcornModelChip v-if="stats.modelId" :key="stats.position" :model="stats.modelId" :label="formatModelName(stats.modelId)"
                 :reasoning-effort="reasoning" presentation="inline" overflow="wrap" />
               <template v-else>{{ label(stats.position) }}</template>
             </h4>

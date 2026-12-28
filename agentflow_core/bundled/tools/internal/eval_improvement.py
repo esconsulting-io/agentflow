@@ -24,7 +24,7 @@ from agentflow_core.evals.improvement import (
     require_inspection,
     run_progress,
 )
-from agentflow_core.evals.run_requests import EvaluationJudgeCreateRequest, EvaluationRunCreateRequest
+from agentflow_core.evals.run_requests import RUN_NAME_LIMIT, EvaluationJudgeCreateRequest, EvaluationRunCreateRequest
 from agentflow_core.exceptions import ToolError
 from agentflow_core.execution.request_lock import RequestLockUnavailable, try_acquire_request_lock
 from agentflow_core.identity.principal import AuthenticatedPrincipal
@@ -428,7 +428,9 @@ async def _launch_request(arguments: dict[str, Any], principal: AuthenticatedPri
                 "source_run_id": source,
                 "use_current_question_sets": True,
                 "question_set_ids": [arguments["holdout_set_id"]],
-                "name": arguments.get("name"),
+                "name": arguments.get("name")
+                if arguments.get("name") is not None
+                else (f"Validation of {run['name']}"[:RUN_NAME_LIMIT] if run.get("name") else "Validation"),
                 "max_cost_usd": cap,
                 "trials_per_question": arguments.get("trials_per_question", 3),
                 "candidates": [
