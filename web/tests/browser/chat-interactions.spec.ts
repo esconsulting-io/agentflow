@@ -114,7 +114,6 @@ test('tool approval and question stay accessible when nested activity is closed'
       const button = await deny.boundingBox();
       return Boolean(card && button && button.y + button.height <= card.y + card.height);
     }).toBe(true);
-    // Keep the approval tall enough to scroll the transcript on desktop.
     await page.setViewportSize({ width: 1280, height: 720 });
     await approval.getByText('View parameters', { exact: true }).click();
     await expect(approval.getByLabel('Complete tool parameters')).toContainText('[REDACTED]');
