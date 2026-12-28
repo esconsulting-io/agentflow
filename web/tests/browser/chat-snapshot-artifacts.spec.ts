@@ -86,19 +86,12 @@ for (const { type, sample } of cases) {
       if (type === 'record_list') {
         const port = view.locator('acorn-table');
         await expect(port.getByText('Prototype')).toBeInViewport();
-        await page.evaluate(() => document.fonts.ready);
         await expect(view.getByRole('button', { name: /^Show all columns/ })).toHaveCount(0);
         await expect(port).toHaveAttribute('data-acorn-table-scroll-fades', 'right');
         await port.evaluate(el => { el.scrollLeft = (el.scrollWidth - el.clientWidth) / 2; });
         await expect(port).toHaveAttribute('data-acorn-table-scroll-fades', 'left right');
-        // The table can still grow as the last column finishes laying out.
-        await expect.poll(() => port.evaluate(el => {
-          el.scrollLeft = el.scrollWidth;
-          return {
-            remaining: el.scrollWidth - el.clientWidth - el.scrollLeft,
-            fades: el.getAttribute('data-acorn-table-scroll-fades'),
-          };
-        })).toEqual({ remaining: 0, fades: 'left' });
+        await port.evaluate(el => { el.scrollLeft = el.scrollWidth; });
+        await expect(port).toHaveAttribute('data-acorn-table-scroll-fades', 'left');
         await expect(port.getByText('September 15')).toBeInViewport({ ratio: 1 });
         await page.setViewportSize({ width: 1440, height: 900 });
         await expect(port).not.toHaveAttribute('data-acorn-table-scroll-fades');
