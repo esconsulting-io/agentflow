@@ -21,7 +21,6 @@ const props = defineProps<{
   params?: URLSearchParams; label: (position: number) => string;
   attemptFilters: readonly FilterField[]; questionGroupFilters?: readonly FilterField[];
   admin: boolean; busy: boolean; error: string;
-  answerLinkNotice: { id: string; message: string } | null;
 }>();
 const emit = defineEmits<{
   params: [changes: EvaluationParamChanges, replace?: boolean];
@@ -85,7 +84,7 @@ const rows = computed(() => props.run.questions.flatMap(question => question.can
 type AnswerRow = (typeof rows.value)[number];
 function attemptLabel(row: AnswerRow) {
   if (!repeated.value) return "Attempt " + row.attempt.attempt_number;
-  return "Trial " + row.question.trial_number + (row.attempt.attempt_number > 1 ? " · Retry " + (row.attempt.attempt_number - 1) : "");
+  return "Trial " + row.question.trial_number + (row.attempt.attempt_number > 1 ? ", retry " + (row.attempt.attempt_number - 1) : "");
 }
 const questionText = (row: AnswerRow) => questionLabel(row.question.turns[0]);
 const outcomeLabel = (outcome: RunAttemptOutcome) => matchingVerdicts.value && outcome === "pass" ? "Agree" :
@@ -145,7 +144,6 @@ const review = computed(() => selected.value ? {
   repository: props.repository, run: props.run, attempt: selected.value.attempt, question: selected.value.question,
   label: props.label(selected.value.attempt.candidate_position),
   admin: props.admin, busy: props.busy, outsideFilters: index.value < 0,
-  copyLinkNotice: props.answerLinkNotice?.id === selected.value.attempt.id ? props.answerLinkNotice.message : "",
 } : null);
 function returnToCollection() {
   const selectedControl = lastAnswer && collectionHost.value?.element?.querySelector<HTMLElement>(
@@ -289,7 +287,7 @@ function closeAnswer() {
                         </template>
                       </TableRecordIdentity>
                       <AcornText v-if="narrow" size="sm" tone="secondary">
-                        <span v-if="comparison && group.scores">{{ group.change }} · {{ group.scores.before }}/{{ comparison.trials }} → {{ group.scores.after }}/{{ comparison.trials }}</span>
+                        <span v-if="comparison && group.scores">{{ group.change }} from {{ group.scores.before }}/{{ comparison.trials }} to {{ group.scores.after }}/{{ comparison.trials }}</span>
                         <span v-else data-acorn-table-numeric>{{ group.passed }}/{{ group.attempts.filter(row => row.outcome === 'pass' || row.outcome === 'fail').length }} {{ matchingVerdicts ? 'matched' : 'passed' }}</span>
                       </AcornText>
                     </th>
@@ -360,7 +358,7 @@ function closeAnswer() {
                             <AcornButton :variant="answer === row.attempt.id ? 'primary' : 'secondary'" size="sm">
                               <button type="button" :data-evaluation-answer="row.attempt.id" :aria-current="answer === row.attempt.id ? 'true' : undefined"
                                 @click="select(row.attempt.id, $event.currentTarget as HTMLElement)">
-                                {{ row.candidateLabel }} · {{ attemptLabel(row) }}
+                                {{ row.candidateLabel }}, {{ attemptLabel(row) }}
                               </button>
                             </AcornButton>
                             <AcornBadge size="sm" :tone="row.outcome === 'pass' ? 'success' : ['fail', 'error'].includes(row.outcome) ? 'danger' : 'neutral'">
@@ -386,7 +384,7 @@ function closeAnswer() {
                       <template #label><AcornText><span class="question-text">{{ questionText(row) }}</span></AcornText></template>
                     </TableRecordIdentity>
                     <AcornText v-if="narrow" size="sm" tone="secondary">
-                      <span class="question-text"><template v-if="position === undefined">{{ row.candidateLabel }} · </template>{{ attemptLabel(row) }}<template v-if="row.attempt.status !== 'completed' && readable(row.attempt.status) !== outcomeLabel(row.outcome)"> · {{ readable(row.attempt.status) }}</template></span>
+                      <span class="question-text"><template v-if="position === undefined">{{ row.candidateLabel }}, </template>{{ attemptLabel(row) }}<template v-if="row.attempt.status !== 'completed' && readable(row.attempt.status) !== outcomeLabel(row.outcome)"> ({{ readable(row.attempt.status) }})</template></span>
                     </AcornText>
                   </th>
                   <td v-if="!narrow && position === undefined">

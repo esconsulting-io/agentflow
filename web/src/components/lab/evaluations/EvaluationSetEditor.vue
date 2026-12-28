@@ -857,40 +857,42 @@ async function accept() {
     </AcornStack>
   </Teleport>
   <Teleport v-if="set && actionsTarget" :to="actionsTarget">
-    <AcornMenu label="Question set actions" placement="bottom-end" @menu-select="selectRecordAction">
-      <AcornButton variant="secondary" size="sm">
-        <button ref="actionsButton" type="button" data-acorn-menu-trigger aria-label="More actions" :aria-description="deleteDisabledReason">
-          <AppIcon name="action.more" data-acorn-button-icon="start" />
-        </button>
-      </AcornButton>
-      <div data-acorn-menu-content hidden>
-        <AcornMenuItem value="info"><AppIcon name="status.info" /><span>See info</span></AcornMenuItem>
-        <AcornMenuItem v-if="editable" value="rename" aria-label="Rename question set" :disabled="fieldsLocked"
-          :aria-describedby="deleteDisabledReason ? mutationReasonId : undefined">
-          <AppIcon name="action.edit" />
-          <span data-acorn-row-copy>
-            <span data-acorn-row-label>Rename question set</span>
-            <span v-if="deleteDisabledReason" :id="mutationReasonId" data-acorn-row-reason>{{ deleteDisabledReason }}</span>
-          </span>
-        </AcornMenuItem>
-        <AcornMenuItem value="json"><AppIcon name="action.download" /><span>Export JSON</span></AcornMenuItem>
-        <AcornMenuItem v-if="canExportSetCsv" value="csv"><AppIcon name="action.download" /><span>Export CSV</span></AcornMenuItem>
-        <template v-if="editable">
-          <hr>
-          <AcornMenuItem value="delete" destructive aria-label="Delete question set" :disabled="fieldsLocked"
-            :aria-describedby="deleteDisabledReason ? mutationReasonId + '-delete' : undefined">
-            <AppIcon name="action.remove" />
+    <AcornStack direction="inline" gap="--acorn-space-sm">
+      <AcornMenu label="Question set actions" placement="bottom-end" @menu-select="selectRecordAction">
+        <AcornButton variant="secondary" size="sm">
+          <button ref="actionsButton" type="button" data-acorn-menu-trigger aria-label="More actions" :aria-description="deleteDisabledReason">
+            <AppIcon name="action.more" data-acorn-button-icon="start" />
+          </button>
+        </AcornButton>
+        <div data-acorn-menu-content hidden>
+          <AcornMenuItem value="info"><AppIcon name="status.info" /><span>See info</span></AcornMenuItem>
+          <AcornMenuItem v-if="editable" value="rename" aria-label="Rename question set" :disabled="fieldsLocked"
+            :aria-describedby="deleteDisabledReason ? mutationReasonId : undefined">
+            <AppIcon name="action.edit" />
             <span data-acorn-row-copy>
-              <span data-acorn-row-label>Delete question set</span>
-              <span v-if="deleteDisabledReason" :id="mutationReasonId + '-delete'" data-acorn-row-reason>{{ deleteDisabledReason }}</span>
+              <span data-acorn-row-label>Rename question set</span>
+              <span v-if="deleteDisabledReason" :id="mutationReasonId" data-acorn-row-reason>{{ deleteDisabledReason }}</span>
             </span>
           </AcornMenuItem>
-        </template>
-      </div>
-    </AcornMenu>
-    <AcornButton variant="primary" size="sm">
-      <button type="button" :disabled="fieldsLocked || hasEdits || !set.questions.length" @click="emit('run', $event.currentTarget as HTMLElement)">Run evaluation</button>
-    </AcornButton>
+          <AcornMenuItem value="json"><AppIcon name="action.download" /><span>Export JSON</span></AcornMenuItem>
+          <AcornMenuItem v-if="canExportSetCsv" value="csv"><AppIcon name="action.download" /><span>Export CSV</span></AcornMenuItem>
+          <template v-if="editable">
+            <hr>
+            <AcornMenuItem value="delete" destructive aria-label="Delete question set" :disabled="fieldsLocked"
+              :aria-describedby="deleteDisabledReason ? mutationReasonId + '-delete' : undefined">
+              <AppIcon name="action.remove" />
+              <span data-acorn-row-copy>
+                <span data-acorn-row-label>Delete question set</span>
+                <span v-if="deleteDisabledReason" :id="mutationReasonId + '-delete'" data-acorn-row-reason>{{ deleteDisabledReason }}</span>
+              </span>
+            </AcornMenuItem>
+          </template>
+        </div>
+      </AcornMenu>
+      <AcornButton variant="primary" size="sm">
+        <button type="button" :disabled="fieldsLocked || hasEdits || !set.questions.length" @click="emit('run', $event.currentTarget as HTMLElement)">Run evaluation</button>
+      </AcornButton>
+    </AcornStack>
   </Teleport>
   <CollectionDetailDrawer v-if="recordDialog === 'info'" label="Question set info" dismiss-label="Close question set info"
     size="sm" :return-focus="actionsButton" @close="recordDialog = null">

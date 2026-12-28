@@ -11,7 +11,7 @@ import ModelReasoningPicker from "../../ModelReasoningPicker.vue";
 import CreateDialog from "../../CreateDialog.vue";
 import type { BulkInput, BulkKind, BulkPreflight, EvaluationsRepository, QuestionSet, Run } from "../../../lib/evaluations/contracts";
 import { canReviewAnswers, latestAttempts } from "../../../lib/evaluations/analysis";
-import { formatUsd } from "./evaluation-format";
+import { formatUsd, setTitle } from "./evaluation-format";
 import { latestJudge, makeReasoning, runActive, validCap } from "../../../lib/evaluations/state";
 
 const props = defineProps<{ link: (path: string) => string; repository: EvaluationsRepository; run: Run; sets: QuestionSet[]; admin: boolean; position: number | null; busy: boolean; configurationReady: boolean; qualityWarning: string;
@@ -251,7 +251,7 @@ function saveConfiguration() {
       </template>
       <AcornCheckbox v-else><label><input v-model="includeUnknown" type="checkbox" :disabled="busy">Include attempts with unknown outcomes</label></AcornCheckbox>
       <AcornText v-if="loading" size="sm" role="status"><p>Checking retry eligibility…</p></AcornText>
-      <AcornText v-if="preflight" size="sm"><p>{{ eligibleCount }} eligible · Judge <AcornModelChip :model="preflight.judge.model_id" :label="formatModelName(preflight.judge.model_id)" presentation="inline" /><span v-if="preflight.projected_cost_usd"> · Projected cost {{ formatUsd(Number(preflight.projected_cost_usd)) }}</span></p></AcornText>
+      <AcornText v-if="preflight" size="sm"><p>{{ eligibleCount }} eligible<br>Judge <AcornModelChip :model="preflight.judge.model_id" :label="formatModelName(preflight.judge.model_id)" presentation="inline" /><span v-if="preflight.projected_cost_usd"><br>Projected cost {{ formatUsd(Number(preflight.projected_cost_usd)) }}</span></p></AcornText>
       <AcornText v-if="preflight?.budget_status === 'unavailable'" size="sm" role="alert"><p>{{ preflight.budget_unavailable_reason || "Budget is unavailable." }}</p></AcornText>
       <div class="run-actions">
         <AcornButton v-if="error && !preflight" variant="secondary" size="sm"><button type="button" :disabled="busy" @click="check++">Retry preflight</button></AcornButton>
@@ -300,7 +300,7 @@ function saveConfiguration() {
       <form aria-label="Validate configuration" @submit.prevent="saveConfiguration">
         <AcornStack>
           <AcornHeading size="sm"><h3 ref="validationHeading" tabindex="-1">Validation question sets</h3></AcornHeading>
-          <AcornCheckbox v-for="set in sets" :key="set.id"><label><input v-model="selectedSets" type="checkbox" :value="set.id" :disabled="busy">{{ set.name }}</label></AcornCheckbox>
+          <AcornCheckbox v-for="set in sets" :key="set.id"><label><input v-model="selectedSets" type="checkbox" :value="set.id" :disabled="busy">{{ setTitle(set) }}</label></AcornCheckbox>
           <AcornInput><AcornFormField label="Validation cost cap (USD)"><input v-model="maxCost" inputmode="decimal" required :disabled="busy"></AcornFormField></AcornInput>
           <AcornText v-if="configurationError" size="sm" role="alert"><p>{{ configurationError }}</p></AcornText>
           <div class="run-actions">

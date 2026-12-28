@@ -1423,7 +1423,6 @@ export const routedViews = {
                 selection: 'attempt-id',
                 splitPurpose: 'compare-while-browsing-matrix',
                 actions: 'surface-header-rerun-menu',
-                copyLink: 'title-icon-on-hover-and-focus',
                 dismissal: 'returns-to-matrix-cell',
               },
               modes: {
@@ -1544,7 +1543,7 @@ export const routedViews = {
               files: ['src/components/lab/evaluations/EvaluationResults.vue', 'src/components/lab/evaluations/EvaluationWorkspaceLayout.vue',
                 'src/components/lab/evaluations/EvaluationWorkspaceCompanion.vue', 'src/components/lab/evaluations/EvaluationAnswerWorkspace.vue', 'src/components/lab/evaluations/EvaluationAnswer.vue'],
               facts: { placement: 'root-workspace-companion', scope: 'selected-candidate', keeps: 'filtered-attempts',
-                grade: 'candidate-badge', actions: 'surface-header-rerun-menu', copyLink: 'title-icon-on-hover-and-focus' },
+                grade: 'candidate-badge', actions: 'surface-header-rerun-menu' },
               modes: {
                 split: { name: 'Review evidence beside the candidate’s questions in the main work area', facts: { layout: 'full-work-area-siblings', primary: 'candidate-details' } },
                 compact: { name: 'Review evidence and return to the selected question', facts: { layout: 'companion-only' } },
@@ -1823,7 +1822,7 @@ export const routedViews = {
               files: ['src/components/lab/evaluations/EvaluationResults.vue', 'src/components/lab/evaluations/EvaluationWorkspaceLayout.vue',
                 'src/components/lab/evaluations/EvaluationWorkspaceCompanion.vue', 'src/components/lab/evaluations/EvaluationAnswerWorkspace.vue', 'src/components/lab/evaluations/EvaluationAnswer.vue'],
               facts: { placement: 'root-workspace-companion', selection: 'url', keeps: 'filtered-attempts',
-                grade: 'candidate-badge', actions: 'surface-header-rerun-menu', copyLink: 'title-icon-on-hover-and-focus' },
+                grade: 'candidate-badge', actions: 'surface-header-rerun-menu' },
               modes: {
                 split: { name: 'Review an answer alongside the filtered results', facts: { layout: 'responsive-split', defaultCompanionWidth: '40-percent' } },
                 'review-conversations': { name: 'Read evidence and its conversation in the expanded workspace', facts: { layout: 'full-work-area-siblings' } },
@@ -1907,7 +1906,7 @@ export const routedViews = {
               name: 'Run details',
               kind: 'information-list',
               files: ['src/components/lab/evaluations/EvaluationResults.vue', 'src/components/lab/evaluations/EvaluationCalibration.vue', 'src/components/chat/ChatEvaluationResults.vue'],
-              facts: { calibration: 'standard-judge-candidates', improvement: 'focused-chat', scope: 'run-metadata', access: 'read-only', presentation: 'settings-tab' },
+              facts: { validation: 'optional-reserved-reviews', calibration: 'standard-judge-candidates', improvement: 'focused-chat', scope: 'run-metadata', access: 'read-only', presentation: 'settings-tab' },
               modes: {
                 read: {
                   name: 'Read run progress, launch, configuration and budget details',

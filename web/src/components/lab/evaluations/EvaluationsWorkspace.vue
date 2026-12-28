@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useNarrowCollection } from "./useNarrowCollection";
-import { setPurpose } from "./evaluation-format";
+import { evaluationTitle, setPurpose, setTitle } from "./evaluation-format";
 import CollectionLoadingState from "../../tables/CollectionLoadingState.vue";
 import { holdStartupWhile } from "../../../composables/startup-readiness";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
@@ -217,7 +217,7 @@ function catalog<T extends { id: string }>(read: (cursor: string | null, signal:
 
 const runsCatalog = catalog(props.repository.runs, "Couldn’t load evaluation runs.");
 const setsCatalog = catalog(props.repository.sets, "Couldn’t load question sets.");
-const setNames = computed(() => new Map([...setsCatalog.known.value].map(([id, set]) => [id, set.name])));
+const setNames = computed(() => new Map([...setsCatalog.known.value].map(([id, set]) => [id, setTitle(set)])));
 const { rows: runs, loading: runsLoading, loaded: runsLoaded, message: runsError, unavailable: runsUnavailable, load: loadRuns } = runsCatalog;
 const { rows: sets, loading: setsLoading, loaded: setsLoaded, message: setsError, unavailable: setsUnavailable, load: loadSets, update: updateSet } = setsCatalog;
 const runSearch = computed(() => route.value.params.get("runSearch") ?? "");
@@ -230,9 +230,9 @@ function creatorName(set: QuestionSet) {
   return profile?.principal_id === set.owner_user_id && typeof profile.display_name === "string"
     ? profile.display_name.trim() || "Creator unavailable" : "Creator unavailable";
 }
-const filteredRuns = computed(() => runs.value.filter(row => [row.name, row.first_question, row.status, row.owner_user_id,
+const filteredRuns = computed(() => runs.value.filter(row => [row.name, row.name && evaluationTitle(row.name), row.first_question, row.status, row.owner_user_id,
   ...row.question_set_ids.map(id => setsCatalog.known.value.get(id)?.name ?? id)].some(value => value?.toLowerCase().includes(runSearch.value.trim().toLowerCase()))));
-const filteredSets = computed(() => sets.value.filter(set => [set.name, creatorName(set)].some(value => value.toLowerCase().includes(setSearch.value.trim().toLowerCase()))));
+const filteredSets = computed(() => sets.value.filter(set => [set.name, setTitle(set), setPurpose(set), creatorName(set)].some(value => value.toLowerCase().includes(setSearch.value.trim().toLowerCase()))));
 const setReturnFocus = computed(() => {
   const opener = setOpener.value;
   return opener && filteredSets.value.some(set => set.id === opener.id) ? opener.element : newSetButton.value;
@@ -289,7 +289,7 @@ const runTable = computed<DataTableValue<RunSummary>>(() => ({
   result: runsLoaded.value ? { status: "ready" } : { status: "loading", message: "Loading runs…" },
   emptyMessage: runSearch.value ? "No matching runs" : "No evaluation runs yet",
   columns: [
-    { id: "run", label: "Evaluation", value: row => row.name ?? row.first_question ?? row.id, identity: true, responsivePriority: "primary", minWidth: "13rem" },
+    { id: "run", label: "Evaluation", value: row => row.name ? evaluationTitle(row.name) : row.first_question ?? row.id, identity: true, responsivePriority: "primary", minWidth: "13rem" },
     { id: "created", label: "Created", value: row => new Date(row.created_at).toLocaleDateString(), responsivePriority: "secondary" },
     { id: "owner", label: "Launched by", value: row => owner(row.owner_user_id), responsivePriority: "secondary" },
     { id: "progress", label: "Attempts completed", value: row => `${row.completed_candidate_attempt_count} / ${row.candidate_attempt_count}`, alignment: "end", responsivePriority: "secondary" },
@@ -310,7 +310,7 @@ const setTable = computed<DataTableValue<QuestionSet>>(() => ({
   emptyMessage: setSearch.value ? "No matching question sets" : "No question sets yet",
   columns: [
     { id: "select", label: "Select", value: row => row.id, responsivePriority: "primary", width: "1%" },
-    { id: "name", label: "Name", value: row => row.name, identity: true, responsivePriority: "primary", minWidth: "11rem" },
+    { id: "name", label: "Name", value: row => setTitle(row), identity: true, responsivePriority: "primary", minWidth: "11rem" },
     ...narrow.value ? [] : [{ id: "purpose", label: "Evaluates", value: setPurpose, responsivePriority: "primary" as const }],
     { id: "owner", label: "Creator", value: creatorName, responsivePriority: "secondary" },
     { id: "questions", label: "Questions", value: row => row.questions.length, alignment: "end", responsivePriority: "secondary" },
@@ -321,10 +321,10 @@ const resultName = computed(() => {
   if (!result.value) return "";
   const summary = runsCatalog.known.value.get(result.value.id);
   const name = result.value.name ?? summary?.name;
-  if (name) return name;
+  if (name) return evaluationTitle(name);
   const existing = summary?.first_question;
   if (props.demo && result.value.id === "demo-onboarding") return existing ?? "Support onboarding";
-  const names = result.value.question_set_ids.flatMap(id => setsCatalog.known.value.get(id)?.name ?? []);
+  const names = result.value.question_set_ids.flatMap(id => setNames.value.get(id) ?? []);
   return names.length ? names.join(", ") : existing ?? result.value.questions[0]?.turns[0]?.question ?? "Evaluation";
 });
 const recordHeader = computed(() => {
@@ -336,18 +336,20 @@ const recordHeader = computed(() => {
     parentPath: runsPath(),
     titleInPage: true,
   };
-  return route.value.set ? {
+  if (!route.value.set) return null;
+  const set = detail.value ?? setsCatalog.known.value.get(route.value.set);
+  return {
     headingId: setHeadingId,
-    title: (detail.value && setEditor.value?.draftName) || detail.value?.name || setsCatalog.known.value.get(route.value.set)?.name || "Question set",
+    title: set ? setTitle(set, setEditor.value?.draftName || set.name) : "Question set",
     parentLabel: "Question sets",
     parentPath: href({ set: null, tab: "sets" }),
     titleInPage: true,
     actionsInHeader: true,
-  } : null;
+  };
 });
 function catalogRunName(id: string) {
   const row = runsCatalog.known.value.get(id);
-  return row?.name ?? row?.first_question ?? "Evaluation run";
+  return row?.name ? evaluationTitle(row.name) : row?.first_question ?? "Evaluation run";
 }
 const headingId = computed(() => creatingSet.value ? newSetHeadingId : setup.value ? setupHeadingId
   : recordHeader.value?.headingId ?? pageContent.headingId);
@@ -606,7 +608,7 @@ holdStartupWhile(() => runsLoading.value || setsLoading.value
                       @collection-clear-request="change({ setSearch: null }, true)" @pagination-page-request="loadSets($event.detail.page)">
                       <SetTable :value="setTable" @data-table-row-activate-request.prevent="activateSet">
                       <template #cell="{row,columnId,value}">
-                        <AcornCheckbox v-if="columnId === 'select'" size="sm"><label><input v-model="selection" type="checkbox" :disabled="!!selectionPurpose && selectionPurpose !== setPurpose(row)" :value="row.id" :aria-label="`Select ${row.name}`"></label></AcornCheckbox>
+                        <AcornCheckbox v-if="columnId === 'select'" size="sm"><label><input v-model="selection" type="checkbox" :disabled="!!selectionPurpose && selectionPurpose !== setPurpose(row)" :value="row.id" :aria-label="`Select ${setTitle(row)}`"></label></AcornCheckbox>
                         <template v-else-if="columnId === 'name'">
                           <TableRecordIdentity :name="String(value)" :icon="narrow ? undefined : 'page.knowledge-bases'"
                           :href="link(href({ set: row.id, tab: 'sets' }))" @activate="followSet($event, row.id)">
@@ -644,6 +646,7 @@ holdStartupWhile(() => runsLoading.value || setsLoading.value
         <AcornStack>
           <AcornContentSection layout="stacked" body-surface="plain">
             <AcornHeading slot="heading" size="xl"><h1 :id="setHeadingId" ref="setHeading" tabindex="-1">{{ recordHeader.title }}</h1></AcornHeading>
+            <AcornText v-if="detail?.questions[0]?.turns[0]?.review_split" size="sm" tone="secondary"><p>{{ setPurpose(detail) }}</p></AcornText>
             <AcornText v-if="detailNotice" size="sm" role="status"><p>{{ detailNotice }}</p></AcornText>
           </AcornContentSection>
           <EvaluationSetEditor v-if="detail" ref="setEditor" :key="`${detail.id}:${editorRevision}`" :repository="repository" :set="detail"

@@ -76,7 +76,7 @@ const ariaSort = (key: SortKey) => sort.value.key === key ? sort.value.descendin
 const columns = [
   { key: "candidate", label: "Candidate" },
   { key: "accuracy", label: "Judged accuracy" }, { key: "cost", label: "Cost per attempt" },
-  { key: "latency", label: "Latency p50 · p90" }, { key: "tokens", label: "Tokens per attempt" },
+  { key: "latency", label: "Latency p50 / p90" }, { key: "tokens", label: "Tokens per attempt" },
 ] as const;
 const collection = computed<CollectionValue>(() => ({
   title: "Leaderboard",
@@ -136,7 +136,7 @@ function comparisonValue(value: Metric, base: Metric | undefined) {
       </AcornMenu>
     </div>
     <AcornStack gap="sm">
-      <AcornText v-if="compact && !queued" size="sm" tone="secondary"><p>{{ questions }} {{ questions === 1 ? 'question' : 'questions' }}<template v-if="summary"> · {{ summary.trials_per_question }} trials each</template></p></AcornText>
+      <AcornText v-if="compact && !queued" size="sm" tone="secondary"><p>{{ questions }} {{ questions === 1 ? 'question' : 'questions' }}<template v-if="summary"> with {{ summary.trials_per_question }} trials each</template></p></AcornText>
       <AcornText v-if="paired && !stats.some(item => item.changes?.significant)" size="sm"><p>No statistically significant improvement over baseline.</p></AcornText>
       <AcornCollection ref="collectionHost" :value="collection" @collection-filter-change-request="updateFilters"
         @collection-clear-request="filters = emptyFilters" @collection-row-activate-request="openRow">
@@ -186,11 +186,11 @@ function comparisonValue(value: Metric, base: Metric | undefined) {
                       False passes {{ match.false_passes ?? '—' }}<br>
                       False failures {{ match.false_failures ?? '—' }}
                     </template>
-                    <template v-else-if="!agreement && item.judged">{{ item.counts.pass }}/{{ item.judged }} passed<template v-if="showInterval && item.interval"> · 95% interval {{ formatRatio(item.interval.low) }} – {{ formatRatio(item.interval.high) }}</template></template>
+                    <template v-else-if="!agreement && item.judged">{{ item.counts.pass }}/{{ item.judged }} passed<template v-if="showInterval && item.interval"><br>95% interval {{ formatRatio(item.interval.low) }} – {{ formatRatio(item.interval.high) }}</template></template>
                     <template v-else>No scores yet</template>
                     <template v-if="!compact && (item.costPerAttempt !== null || item.latencyP90 !== null)">
                       <br><span v-if="item.costPerAttempt !== null" data-acorn-table-numeric>{{ formatUsd(item.costPerAttempt) }} per attempt</span>
-                      <template v-if="item.costPerAttempt !== null && item.latencyP90 !== null"> · </template>
+                      <template v-if="item.costPerAttempt !== null && item.latencyP90 !== null">, </template>
                       <span v-if="item.latencyP90 !== null" data-acorn-table-numeric>p90 {{ formatSeconds(item.latencyP90) }}</span>
                     </template>
                   </p></AcornText>
@@ -227,7 +227,7 @@ function comparisonValue(value: Metric, base: Metric | undefined) {
                   </AcornText>
                 </td>
                 <td data-acorn-table-numeric>
-                  <div>{{ formatSeconds(item.latencyP50) }} · {{ formatSeconds(item.latencyP90) }}</div>
+                  <div>{{ formatSeconds(item.latencyP50) }} / {{ formatSeconds(item.latencyP90) }}</div>
                   <AcornText v-if="baselineStats && item !== baselineStats && comparisonValue(item.report.latency, baselineStats.report.latency)" size="sm" tone="secondary">
                     <span>mean {{ comparisonValue(item.report.latency, baselineStats.report.latency) }}</span>
                   </AcornText>

@@ -19,7 +19,7 @@ const tokenUsage = computed(() => {
   return {
     total,
     attempts: tokens.attempts,
-    breakdown: parts.filter(part => part.value > 0).map(part => `${part.label} ${formatCount(part.value)}`).join(" · "),
+    breakdown: parts.filter(part => part.value > 0).map(part => `${part.label} ${formatCount(part.value)}`).join(", "),
   };
 });
 </script>
@@ -30,7 +30,7 @@ const tokenUsage = computed(() => {
     <dl v-if="summary" aria-label="Candidate performance">
       <div>
         <dt>{{ comparison ? 'Agreement' : 'Judged accuracy' }}</dt>
-        <dd>{{ formatRatio(stats.accuracy) }}<span v-if="stats.scored !== null && stats.planned !== null"> · {{ stats.scored }} of {{ stats.planned }} scored</span></dd>
+        <dd>{{ formatRatio(stats.accuracy) }}<span v-if="stats.scored !== null && stats.planned !== null"> ({{ stats.scored }} of {{ stats.planned }} scored)</span></dd>
       </div>
       <div><dt>Cost per attempt</dt><dd>{{ formatUsd(stats.costPerAttempt) }}</dd></div>
       <div><dt>Average latency</dt><dd>{{ formatSeconds(stats.latencyMean) }}</dd></div>
@@ -42,14 +42,14 @@ const tokenUsage = computed(() => {
       <template v-if="comparison">
         <div><dt>False passes</dt><dd>{{ comparison.false_passes }}</dd></div>
         <div><dt>False failures</dt><dd>{{ comparison.false_failures }}</dd></div>
-        <div v-if="comparison.paired"><dt>Against baseline</dt><dd>{{ comparison.improved }} improved · {{ comparison.regressed }} regressed across {{ comparison.paired }} paired attempts</dd></div>
+        <div v-if="comparison.paired"><dt>Against baseline</dt><dd>{{ comparison.improved }} improved and {{ comparison.regressed }} regressed across {{ comparison.paired }} paired attempts</dd></div>
         <div v-if="comparison.repeated"><dt>Verdict changed between trials</dt><dd>{{ comparison.inconsistent }} of {{ comparison.repeated }} questions</dd></div>
       </template>
       <div v-if="stats.skillUsage"><dt>Attempts that loaded a skill</dt><dd>{{ stats.skillUsage.loaded }} of {{ stats.skillUsage.recorded }}</dd></div>
       <div v-if="!comparison && stats.taskSuccess !== null"><dt>Task success</dt><dd>{{ formatRatio(stats.taskSuccess) }}</dd></div>
-      <div><dt>Cost per attempt</dt><dd>{{ formatUsd(stats.costPerAttempt) }} · {{ formatUsd(stats.totalCost) }} so far</dd></div>
-      <div><dt>Latency</dt><dd>p50 {{ formatSeconds(stats.latencyP50) }} · p90 {{ formatSeconds(stats.latencyP90) }}</dd></div>
-      <div><dt>Calls per attempt</dt><dd>{{ formatCount(stats.llmCallsPerAttempt, 1) }} model · {{ formatCount(stats.toolCallsPerAttempt, 1) }} tool</dd></div>
+      <div><dt>Cost per attempt</dt><dd>{{ formatUsd(stats.costPerAttempt) }} ({{ formatUsd(stats.totalCost) }} so far)</dd></div>
+      <div><dt>Latency</dt><dd>p50 {{ formatSeconds(stats.latencyP50) }}, p90 {{ formatSeconds(stats.latencyP90) }}</dd></div>
+      <div><dt>Calls per attempt</dt><dd>{{ formatCount(stats.llmCallsPerAttempt, 1) }} model and {{ formatCount(stats.toolCallsPerAttempt, 1) }} tool</dd></div>
       <div v-if="stats.scored !== null"><dt>Scored</dt><dd>{{ stats.scored }} of {{ stats.planned ?? "—" }}</dd></div>
       <div v-if="tokenUsage || stats.tokensPerAttempt !== null">
         <dt>Tokens per attempt</dt>
@@ -64,7 +64,7 @@ const tokenUsage = computed(() => {
   <template v-if="!summary && stats.errorsByCategory.length">
     <AcornHeading size="sm"><h5>Errors by category</h5></AcornHeading>
     <ul class="evaluation-candidate-errors">
-      <li v-for="item in stats.errorsByCategory" :key="item.category"><AcornText size="sm"><span>{{ readable(item.category) }} · {{ item.count }}</span></AcornText></li>
+      <li v-for="item in stats.errorsByCategory" :key="item.category"><AcornText size="sm"><span>{{ readable(item.category) }} ({{ item.count }})</span></AcornText></li>
     </ul>
   </template>
   </AcornStack>

@@ -127,6 +127,21 @@ async function open(context: BrowserContext, page: Page, options: { admin?: bool
   return wire;
 }
 
+test("reserved reviews keep their purpose separate from the original evaluation title", async ({ page, context }) => {
+  const wire = fixture();
+  const set = wire.sets.get(creator.id)!;
+  set.name = "Judge holdout · Parcel desk · Independent review";
+  Object.assign(set.questions[0]!.turns[0]!, { reviewed_turn_count: 1, reviewer_type: "human", review_split: "holdout",
+    expected_answer: "fail" });
+  await open(context, page, { wire, query: "provider=standalone&scopeType=tenant&tab=sets&set=creator" });
+  const title = "Parcel desk (Independent review)";
+  await expect(setHeading(page, title)).toBeVisible();
+  await expect(setActionsHost(page)).toContainText(title);
+  await expect(page.getByRole("paragraph").filter({ hasText: "Judge validation" })).toBeVisible();
+  await backToSets(page).click();
+  await expect(page.getByRole("link", { name: title, exact: true })).toBeVisible();
+});
+
 test("a scored candidate opens validation and agent creation from its header menu", async ({ page, context }) => {
   const wire = fixture();
   const score = { status: "available", value: 100, unit: "percent" };
@@ -1153,7 +1168,7 @@ test("partial cost shows how many attempts settled instead of reporting final sp
   const wire = fixture();
   wire.runCost = { unit: "usd_total", status: "partial", value: 0.259834695, covered_attempts: 34, total_attempts: 36 };
   await open(context, page, { wire, query: "provider=standalone&scopeType=tenant&run=run-one&runTab=settings" });
-  await expect(page.getByText("$0.26 · 34 of 36 settled", { exact: true })).toBeVisible();
+  await expect(page.getByText("$0.26 (34 of 36 settled)", { exact: true })).toBeVisible();
 });
 
 test("an uncertain judge charge leaves the saved answer available for judge-only recovery", async ({ page, context }) => {

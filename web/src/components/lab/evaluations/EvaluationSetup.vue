@@ -88,7 +88,7 @@ const candidateWarning = computed(() => {
     if (questions.some(q => Boolean(q.turns[0]?.reviewed_turn_count) !== reviewRun.value)) {
       return "Run reviewed answers separately from agent questions.";
     }
-    if (new Set(questions.map(q => q.turns[0]?.review_split)).size > 1) return "Run development and holdout sets separately.";
+    if (new Set(questions.map(q => q.turns[0]?.review_split)).size > 1) return "Run improvement sets separately from reviews reserved for testing.";
   }
   if (!runCandidates.value.length) return "Add at least one candidate to run the evaluation.";
   if (!savedQuestions.value && configs.value.some(item => item.model && !candidate.value.some(option => option.value === item.model))) {
@@ -193,7 +193,7 @@ const candidateItems = computed(() => configs.value.map(item => {
   if (!item.model) return { id: item.id, label: "Model not selected" };
   const model = candidate.value.find(option => option.value === item.model)?.label ?? formatModelName(item.model);
   const reasoning = reasoningOptions(item.model, item.reasoning).find(option => option.value === item.reasoning)?.label;
-  const prefix = item.original?.label && reuse.value === "replay" ? item.original.label + " · " : "";
+  const prefix = item.original?.label && reuse.value === "replay" ? item.original.label + " — " : "";
   return { id: item.id, label: `${prefix}${model} · ${reasoning ?? "Choose reasoning"}` };
 }));
 async function load() {
@@ -253,7 +253,7 @@ const volume = computed(() => {
   const attempts = accepted.value.candidate_slots * repetitions.value;
   const judgments = accepted.value.judge_slots * repetitions.value;
   return `${attempts} ${attempts === 1 ? "attempt" : "attempts"}` +
-    (reviewRun.value ? "" : ` · ${judgments} ${judgments === 1 ? "judgment" : "judgments"}`);
+    (reviewRun.value ? "" : ` and ${judgments} ${judgments === 1 ? "judgment" : "judgments"}`);
 });
 const replayCost = computed(() => {
   const { source, sourceReport } = props;
@@ -281,7 +281,7 @@ const judgeChoices = computed(() => {
   const resolved = judgeModel.value ? undefined : accepted.value?.judge.model_id;
   const name = resolved && (candidate.value.find(choice => choice.value === resolved)?.label ?? formatModelName(resolved));
   return withSavedModel(judgeSelection.value, [
-    { value: configuredJudge, label: name ? `Use configured judge · ${name}` : "Use configured judge" },
+    { value: configuredJudge, label: name ? `Use configured judge (${name})` : "Use configured judge" },
     ...candidate.value.filter(option => option.judge),
   ]);
 });
@@ -415,7 +415,7 @@ async function launch() {
           <template v-if="savedQuestions">
             <AcornText size="sm"><p>Saved questions from this run ({{ savedRows.length }})</p></AcornText>
             <AcornCheckbox v-for="(question,index) in savedRows" :key="question.id"><label>
-              <input v-model="selectedRows" type="checkbox" :value="question.id" :disabled="busy"><template v-if="reviewRun">Answer {{ index + 1 }} · </template>{{ questionLabel(question.turns[0]) }}
+              <input v-model="selectedRows" type="checkbox" :value="question.id" :disabled="busy"><template v-if="reviewRun">Answer {{ index + 1 }} — </template>{{ questionLabel(question.turns[0]) }}
             </label></AcornCheckbox>
             <AcornText v-if="!selectedRows.length" role="alert"><p>Select at least one question.</p></AcornText>
           </template>
@@ -424,7 +424,7 @@ async function launch() {
           <EvaluationSelect v-model="trials" label="Trials per question" :disabled="busy"
             :choices="['1','2','3','4','5'].map(value => ({value,label:value}))" />
           <AcornTooltip v-if="estimate !== null">
-            <span tabindex="0"><AcornText size="sm" tone="secondary"><span>{{ volume }} · Estimated {{ formatUsd(estimate) }}</span></AcornText></span>
+            <span tabindex="0"><AcornText size="sm" tone="secondary"><span>{{ volume }} (estimated {{ formatUsd(estimate) }})</span></AcornText></span>
             <template #content><span v-if="replayCost !== null">Based on the original run’s cost per trial. Actual usage varies.</span><span v-else>Assumes {{ reviewRun ? '5k input tokens per review' : '20k input tokens per agent turn and 5k per judgment' }} and 500 output tokens per call at uncached rates. Actual usage varies.</span></template>
           </AcornTooltip>
           <AcornText v-else-if="accepted" size="sm" tone="secondary"><p>{{ volume }}</p></AcornText>

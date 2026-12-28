@@ -5,10 +5,9 @@ import LoadingStatus from "../../LoadingStatus.vue";
 import { computed, inject, nextTick, onBeforeUnmount, provide, ref, shallowRef, useId, watch } from "vue";
 import { AcornModelChip, AcornBadge, AcornBox, AcornButton, AcornContentSection, AcornDisclosure, AcornInformationList,
   AcornPageContent, AcornStack,
-  AcornTabs, AcornTooltip, AcornViewResult } from "@es-agentflow/acorn-ui-vue";
+  AcornTabs, AcornViewResult } from "@es-agentflow/acorn-ui-vue";
 import type { PageContentValue, SplitLayoutElement, ViewResultValue } from "@es-agentflow/acorn-ui-vue";
 import { AcornText } from "../../AcornTypography";
-import AppIcon from "../../AppIcon.vue";
 import EvaluationBlindReview from "./EvaluationBlindReview.vue";
 import EvaluationCalibration from "./EvaluationCalibration.vue";
 import EvaluationAnswer from "./EvaluationAnswer.vue";
@@ -146,8 +145,7 @@ const stage = computed(() => props.run.source_evaluation?.validation_question_se
   ? "Separate question-set validation" : props.run.source_evaluation?.scope === "attempt" ? "Example comparison" :
     props.run.source_evaluation?.scope === "question_set" ? "Question-set check" : props.run.source_evaluation?.stage ? readable(props.run.source_evaluation.stage) : "");
 
-const busy = ref(false), error = ref(""), notice = ref(""), originalError = ref(false);
-const answerLinkNotice = ref<{ id: string; message: string } | null>(null);
+const busy = ref(false), error = ref(""), originalError = ref(false);
 const original = ref<Run | null>(null);
 const lifetime = new AbortController();
 const keys = new Map<string, string>();
@@ -222,7 +220,7 @@ const questionGroupFilters = computed(() => [candidateFilter.value, choiceFilter
   { id: "attention", label: "Needs review" },
   { id: "passed", label: "All attempts passed" },
   ...stats.value.flatMap(item => item.changes ? ["Regressed","Improved"].map(change => ({
-    id: change + "-" + item.position, label: change + " · " + label(item.position),
+    id: change + "-" + item.position, label: change + " for " + label(item.position),
   })) : []),
 ])]);
 function reviewBlind() {
@@ -252,7 +250,6 @@ const answerReview = computed(() => {
   return {
     repository: props.repository, run: props.run, attempt: row.attempt, question: row.question,
     label: label(row.attempt.candidate_position), admin: !!props.viewer?.admin, busy: busy.value, outsideFilters: false,
-    copyLinkNotice: answerLinkNotice.value?.id === row.attempt.id ? answerLinkNotice.value.message : "",
   };
 });
 const answerTitle = computed(() => answerReview.value ? questionLabel(answerReview.value.question.turns[0]) : undefined);
@@ -310,7 +307,7 @@ const spending = computed(() => {
   const spent = cost?.value ?? null;
   const cap = props.run.max_cost_usd === null ? null : Number(props.run.max_cost_usd);
   const partial = cost && partialCost(cost);
-  if (partial) return cap === null ? partial : `${partial} · ${formatBudgetUsd(cap)} budget`;
+  if (partial) return cap === null ? partial : `${partial} of ${formatBudgetUsd(cap)} budget`;
   if (spent === null) return cap === null ? null : `${formatBudgetUsd(cap)} budget`;
   return cap === null ? `${formatBudgetUsd(spent)} spent` : `${formatBudgetUsd(spent)} of ${formatBudgetUsd(cap)} budget`;
 });
@@ -347,27 +344,6 @@ function openConfiguration(candidatePosition: number) {
   const query = new URLSearchParams({ evaluation_run_id: props.run.id, candidate_position: String(candidatePosition) });
   emit("navigate", experimentPath.value + "?" + query);
 }
-async function copyLink(answerId?: string) {
-  if (answerId) answerLinkNotice.value = null;
-  else notice.value = "";
-  let message = answerId ? "Answer link copied." : "Run link copied.";
-  try {
-    const url = new URL(props.link(evaluationHref(props.run.id, answerId)), window.location.origin);
-    if (answerId && answerReview.value?.attempt.id === answerId) {
-      if (activeTab.value === "questions") {
-        if (props.params.get("questionView") === "checks") url.searchParams.set("questionView", "checks");
-        else for (const verdict of props.params.getAll("verdict")) url.searchParams.append("verdict", verdict);
-      }
-      if (answerLayout.value !== "question-browser") url.searchParams.set("answerLayout", answerLayout.value);
-    }
-    await navigator.clipboard.writeText(url.href);
-  } catch {
-    message = answerId ? "Couldn’t copy the answer link." : "Couldn’t copy the run link.";
-  }
-  if (lifetime.signal.aborted) return;
-  if (answerId) answerLinkNotice.value = { id: answerId, message };
-  else notice.value = message;
-}
 async function retry(kind: RetryKind, id: string) {
   if (busy.value || !canRetry(props.run, kind, id)) return;
   const fingerprint = JSON.stringify([kind, id]);
@@ -383,7 +359,7 @@ async function retry(kind: RetryKind, id: string) {
 const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
   const turn = q.turns[0];
   if (!turn?.reviewer_type || !turn.review_split) return "Unspecified";
-  return ({ ai: "AI", human: "Human", programmatic: "Exact check" })[turn.reviewer_type] + " · " + readable(turn.review_split);
+  return ({ ai: "AI", human: "Human", programmatic: "Exact check" })[turn.reviewer_type] + (turn.review_split === "holdout" ? " (reserved for testing)" : " (development)");
 }))].join(", "));
 </script>
 <template>
@@ -393,16 +369,6 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
   <AcornPageContent v-show="!covered" :value="pageContent" :tabs="runTabs" :active-tab="activeTab" tabs-label="Evaluation run sections"
     activation-mode="manual" class="evaluation-results-page" :data-composition-type="routedViews.evaluationRun.type"
     @tabs-change-request="changeTab($event.detail.value)">
-    <template #title-accessories>
-      <AcornTooltip>
-        <AcornButton variant="ghost" size="icon-sm">
-          <button type="button" aria-label="Copy run link" @click="copyLink()">
-            <AppIcon name="action.copy-link" data-acorn-button-icon="start" />
-          </button>
-        </AcornButton>
-        <template #content><span>Copy run link</span></template>
-      </AcornTooltip>
-    </template>
     <template #title-actions><div ref="actionsTarget" class="run-title-actions"></div></template>
     <template #controls>
       <AcornViewResult v-if="resultFeedback.state !== 'ready'" :value="resultFeedback" @view-result-action-request="$emit('reload')" />
@@ -411,7 +377,6 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
         :configuration-menu-target="configurationMenuTarget" :configuration-form-target="configurationFormTarget"
         @changed="$emit('changed', $event)" @repeat="(position, launcher) => $emit('repeat', position, launcher)" @working="busy = $event"
         @adopted="id => $emit('navigate', `/configuration/agents/${encodeURIComponent(id)}`)" @open-source="openConfiguration" />
-      <AcornText v-if="notice" size="sm" role="status"><p>{{ notice }}</p></AcornText>
       <AcornText v-if="error && activeTab === 'overview' && !answerReview" size="sm" role="alert"><p>{{ error }}</p></AcornText>
     </template>
     <template #default="{ tab }">
@@ -419,7 +384,7 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
         <AcornStack>
           <AcornContentSection v-if="run.status !== 'completed' || !stats.length || (!matchesReviews && stats.length > 1 && !run.repetition_summary) || progress.counts.error || progress.counts.unjudged || progress.counts.running" role="region" aria-label="Run summary">
             <EvaluationRunProgress :run="run" :progress="progress"
-              :activity="run.activity ? `${readable(run.activity.kind)} · ${run.activity.done} of ${run.activity.enqueued}` : undefined" @outcome="openMetric" />
+              :activity="run.activity ? `${readable(run.activity.kind)} (${run.activity.done} of ${run.activity.enqueued})` : undefined" @outcome="openMetric" />
           </AcornContentSection>
 
           <EvaluationComparison v-if="report" :run="run" :report="report" :stats="stats" :difficulty="difficulty" :selected-attempt-id="matrixAttempt?.attempt.id" :label="label"
@@ -439,7 +404,7 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
       <section v-else-if="tab === 'questions'" data-composition-type="collection">
         <EvaluationQuestionResults v-if="activeTab === 'questions'" ref="questions" :repository="repository" :run="run" :params="params"
           :attempt-filters="runAttemptFilters" :question-group-filters="questionGroupFilters"
-          :label="label" :admin="!!viewer?.admin" :busy="busy" :error="error" :answer-link-notice="answerLinkNotice"
+          :label="label" :admin="!!viewer?.admin" :busy="busy" :error="error"
           @params="updateQuestions" />
       </section>
       <section v-else-if="tab === 'settings'" data-composition-type="other">
@@ -557,14 +522,14 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
           <section data-acorn-tabs-panel="questions">
             <EvaluationQuestionResults ref="candidateQuestions" :repository="repository" :run="run" :position="detailsCandidate.position"
               :attempt-filters="candidateAttemptFilters"
-              :label="label" :admin="!!viewer?.admin" :busy="busy" :error="error" :answer-link-notice="answerLinkNotice" />
+              :label="label" :admin="!!viewer?.admin" :busy="busy" :error="error" />
           </section>
         </div>
       </AcornBox>
       <div v-else-if="answerReview" class="answer-review-body">
         <AcornBox v-if="error" inset="md"><AcornText size="sm" role="alert"><p>{{ error }}</p></AcornText></AcornBox>
         <EvaluationAnswer :link="link" v-bind="answerReview" :layout="answerLayout"
-          @retry="retry" @copy-link="copyLink(answerReview.attempt.id)">
+          @retry="retry">
           <template v-if="matrixFailure" #context>
             <AcornButton variant="secondary" size="sm">
               <button type="button" @click="openMatrixFailure">Open attempt in Questions</button>
@@ -577,7 +542,7 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
           <div v-if="candidateAnswer" class="answer-review-body">
             <AcornBox v-if="error" inset="md"><AcornText size="sm" role="alert"><p>{{ error }}</p></AcornText></AcornBox>
             <EvaluationAnswer :link="link" v-bind="candidateAnswer" :header-targets="candidateConversation ? undefined : headerTargets"
-              @retry="retry" @copy-link="copyLink(candidateAnswer.attempt.id)" />
+              @retry="retry" />
           </div>
         </Teleport>
       </template>
