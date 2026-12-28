@@ -309,6 +309,7 @@ function generatedPolicy(table: HTMLTableElement) {
     if (policy.matches?.(table) !== false) return policy;
   }
   if (table.matches('[data-acorn-workbook-grid]')) return tableColumns.workbook;
+  if (table.closest('acorn-table-reader[data-acorn-renderer-node-id="records"]')) return;
   if (table.closest('acorn-records-table-reader, acorn-table-reader')) return tableColumns.fields;
   if (table.matches('[aria-label="Tasks preview"]')) return tableColumns.tasksPreview;
   if (table.closest('[data-acorn-tasks-table-workflow]')) return tableColumns.tasks;
