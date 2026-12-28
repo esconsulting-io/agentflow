@@ -88,6 +88,7 @@ from agentflow_core.budget.provider_dispatch_attempt import (
     observe_provider_dispatch_attempts,
     provider_charge_outstanding,
 )
+from agentflow_core.budget.run_budget import run_admission_scope
 from agentflow_core.catalog.evaluation_config_integrity import require_configuration_fingerprint
 from agentflow_core.config.settings import (
     AGENTFLOW_EVALUATION_CHAT_TIMEOUT_SECONDS,
@@ -1429,7 +1430,7 @@ async def process_evaluation_run_job(
             return await EvaluationRunService.close_cancelled_run(run_id=run_id, ownership=ownership)
 
         await set_request_tool_context(current_user=principal, credentials=None)
-        with runtime_model_policy_overlay_scope(model_policy_overlay):
+        with run_admission_scope(run_id), runtime_model_policy_overlay_scope(model_policy_overlay):
             cancelled = await run_with_processing_lease(process_pending_work(), ownership)
         if not cancelled and not await mark_completed(ownership):
             raise BatchJobClaimLost(f"Evaluation worker lost ownership before completing batch job {job_id!r}")
@@ -1714,7 +1715,9 @@ async def preflight_evaluation_rerun_failed(
     """Count the slots a rerun-failed would rerun now and show the headroom they would be admitted in."""
     run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
     current_user = await get_execution_principal(http_request, current_user)
-    sources = failed_candidate_attempts(run.questions, include_unknown=request.include_unknown)
+    sources = failed_candidate_attempts(
+        run.questions, include_unknown=request.include_unknown, errors_only=request.errors_only
+    )
     return await bulk_action_preflight(run, current_user, kind="rerun_failed", count=len(sources), judge=run_judge(run))
 
 
@@ -1750,6 +1753,7 @@ async def rerun_failed_evaluation_attempts(
         attempt_ids = await EvaluationRunService.rerun_failed(
             run_id=run_id,
             include_unknown=request.include_unknown,
+            errors_only=request.errors_only,
             admit=admit,
             execution_principal=current_user,
             idempotency_key=idempotency_key,
@@ -1771,7 +1775,9 @@ async def preflight_evaluation_rejudge(
     """Count the attempts a re-judge would judge again now and show the headroom they would be admitted in."""
     run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
     current_user = await get_execution_principal(http_request, current_user)
-    targets = rejudge_candidate_attempts(run.questions, only_verdict=request.only_verdict)
+    targets = rejudge_candidate_attempts(
+        run.questions, only_verdict=request.only_verdict, errors_only=request.errors_only
+    )
     judge = _rejudge_config(run, request)
     return await bulk_action_preflight(run, current_user, kind="rejudge", count=len(targets), judge=judge)
 
@@ -1810,6 +1816,7 @@ async def rejudge_evaluation_attempts(
             run_id=run_id,
             judge=judge,
             only_verdict=request.only_verdict,
+            errors_only=request.errors_only,
             admit=admit,
             execution_principal=current_user,
             idempotency_key=idempotency_key,

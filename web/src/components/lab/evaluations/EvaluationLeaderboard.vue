@@ -44,7 +44,7 @@ const filterFields = computed(() => [
 const frontierOnly = computed(() => filterChoices(filters.value, "frontier").includes("yes"));
 const meetsTarget = computed(() => filterChoices(filters.value, "target").includes("yes"));
 const onFrontier = computed(() => new Set(props.frontier));
-const rank = computed(() => new Map([...props.stats].sort((a, b) => (b.accuracy ?? -1) - (a.accuracy ?? -1) || a.position - b.position)
+const rank = computed(() => new Map(props.stats.filter(item => item.accuracy !== null).sort((a, b) => (b.accuracy ?? -1) - (a.accuracy ?? -1) || a.position - b.position)
   .map((item, index) => [item.id, index + 1])));
 const baselineStats = computed(() => props.stats.find(item => item.id === baseline.value));
 function selectBaseline({ detail }: CustomEvent<MenuSelectDetail>) {
@@ -164,8 +164,8 @@ function comparisonValue(value: Metric, base: Metric | undefined) {
             <tbody>
               <tr v-for="{ item, match, name, modelLabel, effort } in rows" :key="item.id" :data-acorn-collection-row="item.id"
                 :aria-selected="item.id === selected ? 'true' : 'false'"
-                :aria-label="compact ? name : `${name}, rank ${rank.get(item.id)}${item.id === selected ? ', selected' : ''}`">
-                <td v-if="!compact && !narrow" data-acorn-table-numeric>{{ rank.get(item.id) }}</td>
+                :aria-label="compact ? name : `${name}, ${rank.has(item.id) ? `rank ${rank.get(item.id)}` : 'unranked'}${item.id === selected ? ', selected' : ''}`">
+                <td v-if="!compact && !narrow" data-acorn-table-numeric>{{ rank.get(item.id) ?? "—" }}</td>
                 <th scope="row">
                   <div class="evaluation-leaderboard-candidate" :class="{ 'candidate-wrap': narrow }">
                     <TableRecordIdentity :name="name" :action-label="name" :aria-expanded="item.id === selected"
@@ -197,7 +197,7 @@ function comparisonValue(value: Metric, base: Metric | undefined) {
                 </th>
                 <td v-if="!narrow" data-acorn-table-numeric>
                   {{ match ? (match.scored ? match.passed + '/' + match.scored : "—")
-                    : running || stats.length === 1 ? (item.judged ? item.counts.pass + '/' + item.judged : "—") : formatRatio(item.accuracy) }}
+                    : running || stats.length === 1 || item.accuracy === null ? (item.judged ? item.counts.pass + '/' + item.judged : "—") : formatRatio(item.accuracy) }}
                   <AcornText v-if="match && item.planned !== null && match.scored < item.planned" size="sm" tone="secondary">
                     <span>{{ match.scored }}/{{ item.planned }} scored</span>
                   </AcornText>

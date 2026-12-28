@@ -145,7 +145,7 @@ export function candidateStats(run: Run, report: Report): CandidateStats[] {
     const bounds = comparison ?? (attempts.some(a => a.attempt_number > 1) ? undefined :
       run.repetition_summary?.candidates.find(c => c.candidate_position === candidate.candidate_position));
     const questionCount = summary?.question_count ?? run.repetition_summary?.question_count;
-    const accuracy = ratio(candidate.conditional_accuracy);
+    const accuracy = candidate.planned_attempts != null && (candidate.scored_attempts ?? judged) < candidate.planned_attempts ? null : ratio(candidate.conditional_accuracy);
     const partial = [candidate.conditional_accuracy, candidate.cost, candidate.latency, candidate.tokens].some(metric => metric.status === "partial");
     return {
       id: String(candidate.candidate_position),

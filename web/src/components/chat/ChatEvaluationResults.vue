@@ -48,7 +48,7 @@ watch(() => [props.runId, props.context.repository.key, retry.value], async (_, 
     for (const question of run.questions) {
       for (const attempt of question.candidate_attempts) {
         if (labels.has(attempt.candidate_position)) continue;
-        labels.set(attempt.candidate_position, attempt.label ? readable(attempt.label) : attempt.agent_id);
+        labels.set(attempt.candidate_position, attempt.label ? readable(attempt.label) : `Configuration ${attempt.candidate_position + 1}`);
       }
     }
     if (!request.signal.aborted) result.value = {
@@ -63,7 +63,9 @@ function comparison(item: CandidateStats, agreement: boolean) {
   const matched = item.report.matched;
   let score = '—';
   if (matched?.scored) {
-    score = `${formatRatio(matched.passed / matched.scored)} (${matched.passed}/${matched.scored})`;
+    score = item.planned !== null && matched.scored < item.planned
+      ? `${matched.passed}/${matched.scored} passed (${matched.scored}/${item.planned} scored)`
+      : `${formatRatio(matched.passed / matched.scored)} (${matched.passed}/${matched.scored})`;
   } else if (!matched && !agreement) {
     score = formatRatio(item.accuracy);
   }

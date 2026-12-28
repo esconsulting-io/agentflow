@@ -189,6 +189,10 @@ test("the Pareto chart colours frontier and extreme points, keys reasoning by sh
       model_id: model_id as string, candidate_position, planned_task_success: rate(accuracy as number), conditional_accuracy: rate(accuracy as number),
       scoring_coverage: rate(1), cost: usd(cost as number), latency: usd(1), tokens: usd(10) })) };
   const run = { id: "r", owner_user_id: "me", status: "completed" as const, created_at: "", updated_at: "", question_set_ids: [], max_cost_usd: null, judge, questions: [] };
+  const interrupted = candidateStats(run, { ...report, candidates: report.candidates.map(candidate => ({
+    ...candidate, planned_attempts: 5, scored_attempts: 1, conditional_accuracy: rate(1),
+  })) });
+  assert.deepEqual(paretoFrontier(interrupted, "cost"), [], "partial 100% results cannot win");
   const reasoning = [{ mode: "effort", effort: "low" }, null, { mode: "effort", effort: "high" }, { mode: "omitted" }];
   const stats = candidateStats(run, report).map((item, index) => ({ ...item, reasoning: reasoning[index] ?? null, partial: index === 2 }));
   const frontier = paretoFrontier(stats, "cost");

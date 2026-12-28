@@ -60,7 +60,9 @@ Judge each turn against the user's request in context. Use the reference for fac
 answers, including equal quantities written with different precision. Apply corrections from the turn where \
 they occur. Require particular formatting, wording, labels, or procedures only when explicitly requested. \
 The reference alone does not impose an output format. Use context to assess suitability without requiring \
-the answer to repeat it. \
+the answer to repeat it. Distinguish a required statement from a prohibition: silence can avoid a forbidden \
+claim but cannot communicate a required fact. Check affirmative requirements in the reference even when \
+the question leaves them implicit. Verify length limits by counting the delivered words before citing a count. \
 Only infer a choice or action from evidence that distinguishes it from the alternatives.
 
 Use the evidence for each turn:

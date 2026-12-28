@@ -472,7 +472,7 @@ export function createSdkEvaluationsRepository(options: {
       const model = improvementModel(setup, run);
       if (!model) throw new EvaluationUnavailable();
       const origin = { origin_type: "user_chat" as const, origin_metadata: { surface: "evaluations", run_id: id } };
-      const prompt = `Review evaluation ${id} and test a better configuration if warranted. Use the workspace budget and the source run’s questions and judge. Available workspace models: ${setup.models.map(item => item.id).join(", ")}. Compare against the strongest setup already tested as well as the saved agent. Base your recommendation on matched results, coverage and uncertainty. Leave the saved agent unchanged. ${reviewNextStep}`;
+      const prompt = `Run an autonomous improvement experiment for evaluation ${id}. Inspect the source. Compare the saved agent with the strongest tested configuration on the same questions and judge. launch_eval_run adds the saved agent automatically. If it differs from the source winner, include that winner’s launch_candidate to test the change. Otherwise choose a change supported by the failures. Use the workspace budget and wait_for_eval_run until finished. If a comparison is blocked, try a feasible alternative within budget or explain the blocker. Recommend only tested changes supported by matched scores. Leave the saved agent unchanged. ${reviewNextStep}`;
       for await (const event of authoringEvents(request, evalImproverId, null, prompt, crypto.randomUUID(), origin, model as import("@es-agentflow/sdk").BaseAgentRequest["model"])) {
         if (event.type === "stream_run_started" && event.run_id && event.conversation_id) {
           // Storage can be blocked even after the server has started a paid review.
@@ -768,6 +768,6 @@ export function createSdkEvaluationsRepository(options: {
 export function improvementModel(setup: import("./contracts.ts").SetupOptions, run: Run) {
   const configured = setup.agents.find(agent => agent.id === evalImproverId)?.model;
   const eligible = setup.models.filter(model => model.tools);
-  const preferences = [configured, run.judge.model_id, ...attempts(run).map(attempt => attempt.model_id)];
+  const preferences = [configured, ...attempts(run).map(attempt => attempt.model_id), run.judge.model_id];
   return preferences.find(id => eligible.some(model => model.id === id)) ?? eligible[0]?.id;
 }

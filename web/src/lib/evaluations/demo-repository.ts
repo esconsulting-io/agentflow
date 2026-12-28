@@ -1,5 +1,5 @@
 import type {
-  Attempt, BulkKind, CandidateReport, CaseInput, EvaluationsRepository, Judge, Metric, ModelConfig, MonthlyBudget,
+  Attempt, BulkInput, BulkKind, CandidateReport, CaseInput, EvaluationsRepository, Judge, Metric, ModelConfig, MonthlyBudget,
   QuestionAnswers, QuestionSet, Run, RunInput, RunQuestion,
 } from "./contracts.ts";
 import { EvaluationQuestionSetError } from "./contracts.ts";
@@ -151,11 +151,14 @@ export function createDemoEvaluationsRepository(): EvaluationsRepository {
   function latest(run: Run) {
     return attempts(run).filter(item => canRetry(run, "candidate-attempts", item.id));
   }
-  function eligible(run: Run, kind: BulkKind, only: "fail" | undefined) {
+  function eligible(run: Run, kind: BulkKind, input: BulkInput) {
     return latest(run).filter(attempt => {
-      const verdict = attempt.judge_attempts.at(-1)?.verdict?.verdict;
-      return kind === "rerun-failed" ? attempt.status !== "completed" || verdict !== "pass" :
-        attempt.status === "completed" && (!only || verdict === only);
+      const judge = attempt.judge_attempts.at(-1);
+      if (kind === "rerun-failed") return attempt.status === "failed" ||
+        (attempt.status === "unknown" && !!input.include_unknown) ||
+        (!input.errors_only && judge?.verdict?.verdict === "fail");
+      return attempt.status === "completed" && (input.errors_only ? judge?.status === "failed" :
+        !input.only_verdict || judge?.verdict?.verdict === input.only_verdict);
     });
   }
   return {
@@ -263,7 +266,7 @@ export function createDemoEvaluationsRepository(): EvaluationsRepository {
       return done(signal, saved);
     },
     bulkPreflight: (run, kind, input, signal) => done(signal, {
-      count: eligible(find(runs, run.id), kind, input.only_verdict).length,
+      count: eligible(find(runs, run.id), kind, input).length,
       budget_status: "available", budget_unavailable_reason: null,
       max_cost_usd: run.max_cost_usd, judge: input.judge ?? run.judge, projected_cost_usd: null,
     }),
@@ -271,7 +274,7 @@ export function createDemoEvaluationsRepository(): EvaluationsRepository {
       signal.throwIfAborted();
       const saved = find(runs, run.id);
       if (requests.has(key)) return done(signal, saved);
-      for (const attempt of eligible(saved, kind, input.only_verdict)) {
+      for (const attempt of eligible(saved, kind, input)) {
         if (kind === "rejudge") rejudge(saved, attempt, input.judge ?? saved.judge);
         else requeue(saved, saved.questions.find(question => question.id === attempt.question_id)!, attempt);
       }

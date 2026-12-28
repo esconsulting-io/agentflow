@@ -448,6 +448,7 @@ watch(() => route.value.run, (id, previous) => {
   setup.value = null; creatingSet.value = false;
   if (id) void loadResult(id);
   else if (previous && route.value.tab === "runs") {
+    void loadRuns();
     void nextTick(() => {
       const opener = runOpener.value;
       const row = opener?.id === previous && page.value?.element?.querySelector<HTMLElement>(`[data-acorn-data-table-row="${CSS.escape(previous)}"]`);
