@@ -107,7 +107,6 @@ test('tool approval and question stay accessible when nested activity is closed'
     await expect(approvalSurface).toHaveCSS('padding', '16px');
     await expect(approval.getByLabel('Complete tool parameters')).toBeHidden();
     await approvalSurface.screenshot({ path: testInfo.outputPath('tool-approval-summary.png') });
-    const viewport = page.viewportSize()!;
     const deny = approval.getByRole('button', { name: 'Deny', exact: true });
     await page.setViewportSize({ width: 390, height: 844 });
     await expect.poll(async () => {
@@ -115,7 +114,8 @@ test('tool approval and question stay accessible when nested activity is closed'
       const button = await deny.boundingBox();
       return Boolean(card && button && button.y + button.height <= card.y + card.height);
     }).toBe(true);
-    await page.setViewportSize(viewport);
+    // Keep the approval tall enough to scroll the transcript on desktop.
+    await page.setViewportSize({ width: 1280, height: 720 });
     await approval.getByText('View parameters', { exact: true }).click();
     await expect(approval.getByLabel('Complete tool parameters')).toContainText('[REDACTED]');
     await expect(turn).not.toContainText('fixture-credential-string');
@@ -131,7 +131,24 @@ test('tool approval and question stay accessible when nested activity is closed'
     await expect(question.getByRole('heading', { name: prompt, exact: true })).toBeVisible();
     await expect(question.getByRole('button', { name: 'Send answer', exact: true })).toBeHidden();
     await expect(question.locator('[data-question-form]')).toHaveCSS('padding', '8px');
-    await question.screenshot({ path: testInfo.outputPath('compact-question.png') });
+    await expect(turn.locator('acorn-question-interaction')).toHaveCount(0);
+    const pending = page.getByRole('region', { name: 'Pending questions' });
+    await expect(pending.getByRole('heading', { name: prompt, exact: true })).toBeVisible();
+    const composer = page.locator('acorn-composer').filter({ has: editor });
+    const box = await question.boundingBox();
+    const input = await composer.boundingBox();
+    expect(box!.x).toBeCloseTo(input!.x, 0);
+    expect(box!.width).toBeCloseTo(input!.width, 0);
+    expect(input!.y - box!.y - box!.height).toBeCloseTo(8, 0);
+    const messages = page.getByRole('region', { name: 'Conversation messages', exact: true });
+    const previous = await messages.evaluate(node => {
+      const before = node.scrollTop;
+      node.scrollTo({ top: before > 0 ? 0 : node.scrollHeight, behavior: 'instant' });
+      return before;
+    });
+    await expect.poll(() => messages.evaluate(node => node.scrollTop)).not.toBe(previous);
+    expect((await question.boundingBox())!.y).toBeCloseTo(box!.y, 0);
+    await page.screenshot({ path: testInfo.outputPath('compact-question.png') });
     await expect(details).not.toHaveAttribute('open', '');
 
     const run = wire.runs.get(savedChatId)![0]!;
@@ -148,7 +165,7 @@ test('tool approval and question stay accessible when nested activity is closed'
       await route.fulfill({ json: { success: true, question_id: 'question-1', status: 'answered', responder: null } });
     });
     await page.reload();
-    await expect(question.getByRole('heading', { name: prompt, exact: true })).toBeVisible();
+    await expect(pending.getByRole('heading', { name: prompt, exact: true })).toBeVisible();
     await expect(details).not.toHaveAttribute('open', '');
     await question.getByRole('button', { name: 'Tuesday', exact: true }).press('Enter');
     const answered = turn.locator('[data-question-history]').getByText('Question answered', { exact: true });
@@ -313,7 +330,8 @@ for (const mode of ['preset', 'custom', 'steps'] as const) {
       { ...root, type: 'end', seq: 4, content: { role: 'agent', result: intro } },
     ]);
     wire.hold(true);
-    const { close } = await connectLiveChat(context, page, wire);
+    const path = mode === 'custom' ? '/chat/conversations?layout=focused&conversation=' + savedChatId : undefined;
+    const { close } = await connectLiveChat(context, page, wire, path);
     let releaseFirstTry = () => {};
     try {
       const responses: unknown[] = [];
@@ -388,14 +406,21 @@ for (const mode of ['preset', 'custom', 'steps'] as const) {
         await expect.poll(() => responses).toEqual([{ answers: { venue: 'northside', arrival: 'Use the east entrance after 6 pm.' } }]);
       } else if (mode === 'custom') {
         await expect(next).toBeHidden();
+        await expect(page.getByRole('list', { name: 'Conversations', exact: true })).toHaveCount(0);
+        await expect(page.getByRole('region', { name: 'Pending questions' })).toBeInViewport();
+        await page.screenshot({ path: testInfo.outputPath('focused-question.png') });
         await custom.fill('  The library meeting room  ');
+        await card.getByRole('button', { name: 'Dismiss questions' }).click();
+        await page.getByRole('button', { name: 'Show question', exact: true }).click();
+        await expect(custom).toHaveValue('  The library meeting room  ');
         expect(responses).toHaveLength(0);
         await custom.press('Enter');
         await expect.poll(() => responses).toEqual([{ answers: { venue: 'The library meeting room' } }]);
       } else {
         await page.setViewportSize({ width: 390, height: 844 });
         await expect(card.getByRole('heading', { name: prompt })).toBeVisible();
-        await card.screenshot({ path: testInfo.outputPath('compact-question-phone.png') });
+        await expect(page.getByRole('region', { name: 'Pending questions' })).toBeInViewport();
+        await page.screenshot({ path: testInfo.outputPath('compact-question-phone.png') });
         await expect.poll(() => card.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
         const option = card.getByRole('button', { name: longChoice });
         await option.focus();
