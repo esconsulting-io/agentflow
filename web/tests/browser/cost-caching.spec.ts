@@ -8,6 +8,7 @@ const caching = (page: Page) => page.getByRole('tabpanel', { name: 'Caching', ex
 const hitRate = (page: Page) => caching(page).getByRole('region', { name: 'Cache hit rate', exact: true });
 
 test('Cost Caching opens directly, splits daily tokens and keeps the shared range across keyboard tab changes', async ({ page }) => {
+  await page.setViewportSize({ width: 1800, height: 1000 });
   const api = await installCost(page);
   Object.assign(api.records.summary, cachingSummary(api.records.summary));
   await page.goto('/configuration/cost#caching');
