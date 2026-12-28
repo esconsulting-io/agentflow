@@ -1153,3 +1153,16 @@ def test_tenant_copies_share_the_definition_built_for_the_registered_tool() -> N
     assert first.get_tool_definition() is second.get_tool_definition() is registered.get_tool_definition()
     locked = frozenset({"missing"})
     assert first.parameters_schema_without(locked) is second.parameters_schema_without(locked)
+
+
+def test_launch_budget_remains_configurable_but_is_never_a_model_argument():
+    from agentflow_core.bundled.tools.internal.eval_improvement import launch_eval_run
+
+    launch = launch_eval_run.get()
+    manager = ToolManager("EvalImproverAgent")
+    manager.register_tool(launch)
+    [definition] = manager.get_openai_tools()
+    properties = definition["function"]["parameters"]["properties"]
+    assert "auto_approve_budget_usd" not in properties
+    assert "max_cost_usd" in properties
+    assert launch.validate_argument_value("auto_approve_budget_usd", "0.50") == "0.50"

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   bestAtTarget, canReviewAnswers, candidateStats, dominatedBy, estimateRunCost, familyColor, judgeAgreement, modelFamily, nearestRank, paretoFrontier, questionDifficulty,
-  runProgress, wilsonInterval, worstOutcome,
+  runProgress, wilsonInterval,
 } from "../src/lib/evaluations/analysis.ts";
 import type { CandidateStats } from "../src/lib/evaluations/analysis.ts";
 import { answerDiff, maxDiffLength } from "../src/lib/evaluations/answer-diff.ts";
@@ -207,13 +207,6 @@ test("model family ignores the routing prefix and colours stay stable", () => {
   assert.equal(modelFamily("anthropic/claude-sonnet-5", () => "Claude Sonnet 5").family, "claude");
   assert.equal(familyColor("gpt"), familyColor("gpt"));
   assert.match(familyColor("gemini"), /^var\(--acorn-chart-category-[a-z]+\)$/);
-});
-
-test("worst outcome orders error, fail, not judged, running, pass", () => {
-  assert.equal(worstOutcome(["pass", "running"]), "running");
-  assert.equal(worstOutcome(["pass", "fail", "unjudged"]), "fail");
-  assert.equal(worstOutcome(["fail", "error"]), "error");
-  assert.equal(worstOutcome([]), null);
 });
 
 test("answer diff marks only candidate tokens missing from the expected answer", () => {

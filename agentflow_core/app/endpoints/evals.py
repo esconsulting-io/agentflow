@@ -14,8 +14,10 @@ from fastapi import APIRouter, Body, Depends, Header, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict
 from starlette.requests import Request as StarletteRequest
+from tenacity import AsyncRetrying, retry_if_exception_type, stop_before_delay, wait_fixed
 
 from agentflow_core.agent_chat_error_classifier import STREAM_FAILURE_REASONS, classify_agent_chat_error
+from agentflow_core.agent_registry_errors import TenantRegistryUnavailable
 from agentflow_core.app import candidate_config
 from agentflow_core.app.agent_chat_execution import execute_agent_chat
 from agentflow_core.app.api_errors import ApiError, legacy_detail_message
@@ -83,6 +85,7 @@ from agentflow_core.batch.job_store import (
     run_with_processing_lease,
     save_results,
 )
+from agentflow_core.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
 from agentflow_core.budget.provider_dispatch_attempt import (
     ProviderDispatchAttempt,
     observe_provider_dispatch_attempts,
@@ -1362,6 +1365,17 @@ async def process_evaluation_run_job(
 
         async def process_pending_work() -> bool:
             """Bound candidate and scoring stages independently, with a bounded handoff and owned writes."""
+            # Resolve a cold tenant once under the job lease, before claiming or billing any attempt.
+            async for attempt in AsyncRetrying(
+                retry=retry_if_exception_type((TenantBootstrapDeferred, TenantRegistryUnavailable)),
+                wait=wait_fixed(TenantBootstrapDeferred.retry_after_seconds),
+                stop=stop_before_delay(AGENTFLOW_EVALUATION_CHAT_TIMEOUT_SECONDS),
+                reraise=True,
+            ):
+                with attempt:
+                    if await EvaluationRunService.run_cancelled(run_id=run_id):
+                        return await EvaluationRunService.close_cancelled_run(run_id=run_id, ownership=ownership)
+                    await get_agent_registry().ensure_tenant_ready()
             setup = await load_evaluation_run_setup(run_id)
             judge_queue: asyncio.Queue[Callable[[], Awaitable[None]]] = asyncio.Queue(
                 maxsize=EVALUATION_JUDGE_CONCURRENCY_LIMIT

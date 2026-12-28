@@ -124,6 +124,12 @@ pytestmark = [
 ]
 
 
+@pytest.fixture
+def seeded_worker_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These workers use test-owned catalogs without application startup or system agent sync."""
+    monkeypatch.setattr(shared_registry.agent_registry_slot, "value", SimpleNamespace(ensure_tenant_ready=AsyncMock()))
+
+
 @pytest.fixture(autouse=True)
 def platform_keys_for_evaluated_providers(monkeypatch: pytest.MonkeyPatch) -> None:
     """The installation holds platform keys for every provider these runs evaluate; no provider is called."""
@@ -1477,6 +1483,7 @@ async def test_recovered_run_marks_interrupted_judge_unknown_without_redispatch(
                 )
 
 
+@pytest.mark.usefixtures("seeded_worker_registry")
 async def test_controlled_failures_stay_distinct_through_api_worker_report_and_reruns(
     processing_tenant: str,
     funded_processing_tenant,
@@ -2001,6 +2008,7 @@ async def test_run_preflight_reports_planned_slots_and_live_admission_headroom(
         )
 
 
+@pytest.mark.usefixtures("seeded_worker_registry")
 async def test_evaluation_survives_database_admission_timeout_without_replaying_model_calls(
     processing_tenant: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2124,7 +2132,7 @@ async def test_evaluation_survives_database_admission_timeout_without_replaying_
 
 
 # Both jobs share the session database through real service paths; bind its tenant as the batch worker would.
-@pytest.mark.usefixtures("requires_database")
+@pytest.mark.usefixtures("requires_database", "seeded_worker_registry")
 async def test_concurrent_runs_for_two_tenants_progress_together_within_the_fan_out_bound(monkeypatch) -> None:
     """Fails when one process lets an eval job exceed its fan-out bound or serializes another tenant behind it.
 
@@ -2299,7 +2307,7 @@ async def test_concurrent_runs_for_two_tenants_progress_together_within_the_fan_
 
 
 # Both jobs share the session database through real service paths; bind its tenant as the batch worker would.
-@pytest.mark.usefixtures("requires_database")
+@pytest.mark.usefixtures("requires_database", "seeded_worker_registry")
 async def test_slow_attempt_does_not_idle_the_other_slots_and_each_item_saves_as_it_finishes(monkeypatch) -> None:
     """Fails when one slow attempt holds back the rest of its job, or a finished item's result waits for others.
 
@@ -2466,6 +2474,7 @@ async def test_slow_attempt_does_not_idle_the_other_slots_and_each_item_saves_as
         await database.close()
 
 
+@pytest.mark.usefixtures("seeded_worker_registry")
 async def test_capped_run_counts_every_candidate_judge_recovery_and_rerun_call_on_one_counter(
     funded_processing_tenant, monkeypatch
 ) -> None:
@@ -2730,6 +2739,7 @@ async def test_capped_run_checks_candidate_and_judge_reservations(
     monkeypatch.setattr(evals_endpoint, "get_conversation_trace", AsyncMock(return_value={"calls": []}))
     monkeypatch.setattr(evals_endpoint, "validate_run_agent", AsyncMock())
     monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False))
+    await shared_registry.get_agent_registry().ensure_tenant_ready()
     monkeypatch.setattr(evals_endpoint, "evaluation_judge_config", AsyncMock(return_value=("judge-agent", _JUDGE)))
     monkeypatch.setattr(litellm_transport.litellm, "token_counter", lambda **_: 1000)
     owner_user_id = canonical_test_user_id(f"eval-run-headroom-{uuid4().hex}")
@@ -2908,6 +2918,7 @@ async def test_capped_run_checks_candidate_and_judge_reservations(
     assert (await runs.read(RunCounter(fence.shard, run_id)))[1:] == (settled, 0)
 
 
+@pytest.mark.usefixtures("seeded_worker_registry")
 async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_and_report(
     processing_tenant: str,
     funded_processing_tenant,

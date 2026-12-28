@@ -61,7 +61,12 @@ const agreement = computed(() => props.run.questions.every(q => q.turns[0]?.revi
 const showChart = computed(() => !agreement.value && props.stats.length > 1 && props.stats.some(item => item.accuracy !== null));
 const quickVisible = computed(() => quickOpen.value && selected.value !== undefined && props.detailsPosition === undefined);
 watch(() => props.detailsPosition, (position, previous) => {
-  if (position !== undefined || previous === undefined) return;
+  if (position !== undefined) {
+    chosen.value = props.stats.find(item => item.position === position)?.id ?? null;
+    quickOpen.value = true;
+    return;
+  }
+  if (previous === undefined) return;
   const opener = quickPanel.value?.detailsButton;
   void settleToolsFocus(opener, true, () => quickVisible.value && selected.value?.position === previous,
     [opener?.closest("acorn-card")?.querySelector<HTMLElement>("acorn-chart")]);

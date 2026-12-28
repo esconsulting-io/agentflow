@@ -1955,7 +1955,15 @@ async def test_terminal_candidate_chat_outcome_is_not_recorded_as_success(
     judge_start_mock.assert_not_awaited()
 
 
-async def test_eval_worker_surfaces_lost_claim_when_mark_completed_fails(monkeypatch) -> None:
+async def test_eval_worker_waits_for_cold_registry_before_dispatch_and_surfaces_lost_completion(monkeypatch) -> None:
+    registry = AsyncMock()
+    registry.ensure_tenant_ready.side_effect = [
+        evals.TenantRegistryUnavailable("guardrails unavailable"),
+        evals.TenantRegistryUnavailable("agent names unavailable"),
+        None,
+    ]
+    monkeypatch.setattr(evals.TenantBootstrapDeferred, "retry_after_seconds", 0)
+    monkeypatch.setattr(evals, "get_agent_registry", lambda: registry)
     principal = _user_principal()
     ownership = make_batch_job_ownership("job-1")
     monkeypatch.setattr(evals, "mark_processing", AsyncMock(return_value=ownership))
@@ -1989,6 +1997,9 @@ async def test_eval_worker_surfaces_lost_claim_when_mark_completed_fails(monkeyp
             tenant_id=principal.tenant_name,
             user_id=principal.user_id,
         )
+
+    assert registry.ensure_tenant_ready.await_count == 3
+    evals.execute_evaluation_run.assert_awaited_once()
 
 
 async def test_eval_worker_does_not_separately_fail_job_if_atomic_run_failure_raises(monkeypatch) -> None:

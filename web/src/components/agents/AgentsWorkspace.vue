@@ -491,7 +491,7 @@ const explorerWorkspace = ref<InstanceType<typeof AdminExplorerWorkspaceType> | 
 const labRoute = computed(() => parseLabRoute(route.value.pathname, route.value.search));
 function openAdoptedAgent(id: string) {
   void loadCatalog();
-  navigateTo(`/configuration/agents/${encodeURIComponent(id)}`);
+  navigateTo(`${chatPath}?layout=focused&agent=${encodeURIComponent(id)}`, false);
 }
 const evaluationsWorkspace = ref<InstanceType<typeof EvaluationsWorkspaceType> | null>(null);
 const evaluationSetActions = ref<HTMLElement | null>(null);

@@ -3,9 +3,9 @@ import { computed, nextTick, ref } from "vue";
 import { AcornCard, AcornModelChip, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import type { CandidateStats, QuestionDifficulty } from "../../../lib/evaluations/analysis";
-import { worstOutcome } from "../../../lib/evaluations/analysis";
+import { latestAttempts } from "../../../lib/evaluations/analysis";
 import type { Attempt, Run } from "../../../lib/evaluations/contracts";
-import { attemptOutcome, runAttemptOutcome } from "../../../lib/evaluations/state";
+import { runAttemptOutcome } from "../../../lib/evaluations/state";
 import type { RunAttemptOutcome } from "../../../lib/evaluations/state";
 import { candidateIdentity, formatRatio, outcomeLabels, outcomeOrder } from "./evaluation-format";
 import "./evaluation-visuals.css";
@@ -31,20 +31,12 @@ const columns = computed(() => props.difficulty.flatMap(item => {
 function judgedAccuracyLabel(rate: number | null) {
   return rate === null ? "Judged accuracy unavailable" : `${formatRatio(rate)} judged accuracy`;
 }
-interface Cell { outcome: RunAttemptOutcome; attempts: Attempt[]; latest: Attempt }
+interface Cell { outcome: RunAttemptOutcome; latest: Attempt }
 const cells = computed(() => {
   const map = new Map<string, Cell>();
   for (const question of props.run.questions) {
-    const grouped = new Map<number, Attempt[]>();
-    for (const attempt of question.candidate_attempts) {
-      const list = grouped.get(attempt.candidate_position);
-      if (list) list.push(attempt); else grouped.set(attempt.candidate_position, [attempt]);
-    }
-    for (const [position, attempts] of grouped) {
-      const latest = attempts.reduce((best, item) => item.attempt_number > best.attempt_number ? item : best);
-      const outcome = worstOutcome(attempts.map(item => attemptOutcome(item)))!;
-      const marker = outcome === "running" && attempts.every(item => runAttemptOutcome(item) === "pending") ? "pending" : outcome;
-      map.set(`${position}:${question.id}`, { outcome: marker, attempts, latest });
+    for (const latest of latestAttempts(question.candidate_attempts)) {
+      map.set(`${latest.candidate_position}:${question.id}`, { outcome: runAttemptOutcome(latest), latest });
     }
   }
   return map;
@@ -63,7 +55,7 @@ const keyItems = computed(() => {
 function cellLabel(row: number, column: number) {
   const candidate = rows.value[row]!, question = columns.value[column]!, cell = cellFor(row, column);
   if (!cell) return `${props.label(candidate.position)}, question ${question.number}: no attempt`;
-  const count = cell.attempts.length > 1 ? ` (${cell.attempts.length} attempts, worst shown)` : "";
+  const count = cell.latest.attempt_number > 1 ? ` (attempt ${cell.latest.attempt_number})` : "";
   return `${props.label(candidate.position)}, question ${question.number}: ${outcomeLabels[cell.outcome].toLowerCase()}${count}`;
 }
 
@@ -95,7 +87,7 @@ function open(row: number, column: number, opener: HTMLElement) {
   if (cell) emit("open-attempt", cell.latest.id, opener);
 }
 function isSelected(row: number, column: number) {
-  return cellFor(row, column)?.attempts.some(attempt => attempt.id === props.selectedAttemptId) ?? false;
+  return props.selectedAttemptId !== undefined && cellFor(row, column)?.latest.id === props.selectedAttemptId;
 }
 </script>
 <template>
@@ -128,7 +120,7 @@ function isSelected(row: number, column: number) {
                 @keydown="keydown($event, row, columnIndex)" @focus="focus = { row, column: columnIndex }"
                 @click="open(row, columnIndex, $event.currentTarget as HTMLElement)">
                 <span class="evaluation-matrix-mark evaluation-outcome-mark" :data-outcome="cellFor(row, columnIndex)?.outcome ?? 'none'"
-                  :data-multiple="(cellFor(row, columnIndex)?.attempts.length ?? 0) > 1 ? '' : undefined" aria-hidden="true"></span>
+                  :data-multiple="(cellFor(row, columnIndex)?.latest.attempt_number ?? 0) > 1 ? '' : undefined" aria-hidden="true"></span>
               </button>
             </div>
             <div role="gridcell" class="evaluation-matrix-candidate-rate" :aria-colindex="columns.length + 2" :aria-label="judgedAccuracyLabel(candidate.accuracy)">
