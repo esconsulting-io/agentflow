@@ -206,6 +206,7 @@ test("catalog reveals only the truncated field on hover or focus", async ({ page
   await page.clock.runFor(499);
   await expect(tooltip).toBeHidden();
   await page.clock.runFor(1);
+  await expect(tooltip).toBeVisible();
   await expect(tooltip).toHaveText(description);
   await page.clock.resume();
   await page.keyboard.press("Escape");
@@ -223,8 +224,11 @@ test("catalog reveals only the truncated field on hover or focus", async ({ page
   await page.setViewportSize({ width: 2400, height: 1000 });
   const wide = await page.addStyleTag({ content: ".agent-table-description-text { max-inline-size: none !important; }" });
   await expect(field).not.toHaveAttribute("tabindex", "0");
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
   await field.hover();
+  await page.clock.runFor(600);
   await expect(tooltip).toBeHidden();
+  await page.clock.resume();
   await wide.evaluate(node => { node.parentNode?.removeChild(node); });
   await expect(field).toHaveAttribute("tabindex", "0");
   await expect(page.locator("acorn-tooltip[data-acorn-tooltip-invalid]")).toHaveCount(0);
