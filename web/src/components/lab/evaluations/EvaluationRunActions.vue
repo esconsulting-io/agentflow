@@ -46,7 +46,9 @@ const canRerun = computed(() => props.run.questions.some(q => latestAttempts(q.c
 })));
 const bulkLabels = { "rerun-failed": "Rerun failed attempts", rejudge: "Score saved answers again" } as const;
 const reviewChat = ref("");
-watch(() => props.run.id, () => { reviewChat.value = ""; });
+watch(() => props.run.id, id => {
+  reviewChat.value = props.repository.reviewConversation?.(id) ?? "";
+}, { immediate: true });
 const menuItems = computed(() => [
   ...(props.repository.reviews && canReviewAnswers(props.run) ? [
     { value: "blind", label: "Review answers blind", icon: "page.evaluations", reason: busyReason.value },

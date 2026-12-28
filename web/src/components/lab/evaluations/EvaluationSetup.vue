@@ -20,7 +20,7 @@ import { attempts, evaluationRunNameLimit, hasDistinctCandidates, makeReasoning,
 import type { Attempt, EvaluationsRepository, MonthlyBudget, Preflight, QuestionSet, Reasoning, Report, Run, RunInput, SetupOptions } from "../../../lib/evaluations/contracts";
 
 const props = defineProps<{ headingId: string; repository: EvaluationsRepository; selected: string[]; source: Run | null; sourceReport?: Report | null; position?: number }>();
-const emit = defineEmits<{ close: []; launched: [run: Run]; "sets-loaded": [sets: QuestionSet[]] }>();
+const emit = defineEmits<{ "create-set": []; close: []; launched: [run: Run]; "sets-loaded": [sets: QuestionSet[]] }>();
 const available = ref<SetupOptions | null>(null);
 const name = ref(props.source?.name ?? "");
 const runName = computed(() => name.value.trim());
@@ -143,7 +143,12 @@ function discard() {
   dismissDiscard();
   proceed?.();
 }
-defineExpose({ focusHeading: () => wizard.value?.focusHeading(), requiresLeaveGuard, requestLeave });
+const addedSet = ref("");
+function addSet(id: string) {
+  selected.value.push(id);
+  addedSet.value = id;
+}
+defineExpose({ addSet, focusHeading: () => wizard.value?.focusHeading(), requiresLeaveGuard, requestLeave });
 const lifetime = new AbortController();
 const unconfirmedLaunches = ref(new Map<string, string>());
 const choose = (value: string, choices: { value: string; label: string }[], savedLabel = value) =>
@@ -373,7 +378,7 @@ async function launch() {
     </AcornInlineAlert>
     <AcornStack v-if="available" class="settings-card-stack">
       <AcornInput>
-        <AcornFormField label="Evaluation name"
+        <AcornFormField label="Evaluation name" layout="vertical"
           :error-message="nameOverLimit ? `Use ${evaluationRunNameLimit} characters or fewer.` : undefined">
           <input v-model="name" name="name" type="text" placeholder="Optional" :disabled="busy">
         </AcornFormField>
@@ -419,8 +424,11 @@ async function launch() {
             </label></AcornCheckbox>
             <AcornText v-if="!selectedRows.length" role="alert"><p>Select at least one question.</p></AcornText>
           </template>
-          <EvaluationQuestionSetPicker v-else v-model="selected" :reviews="source ? reviewRun : undefined" :repository="repository" :disabled="busy"
+          <EvaluationQuestionSetPicker v-else :key="addedSet" v-model="selected" :reviews="source ? reviewRun : undefined" :repository="repository" :disabled="busy"
             @loaded="loaded" />
+          <AcornButton v-if="!source && !reviewRun" variant="secondary" size="sm">
+            <button type="button" :disabled="busy" @click="emit('create-set')">New question set</button>
+          </AcornButton>
           <EvaluationSelect v-model="trials" label="Trials per question" :disabled="busy"
             :choices="['1','2','3','4','5'].map(value => ({value,label:value}))" />
           <AcornTooltip v-if="estimate !== null">

@@ -15,7 +15,7 @@ import { candidateIdentity, formatCount, formatRatio, formatSeconds, formatUsd, 
 
 const props = defineProps<{
   agreement?: boolean;
-  queued: boolean;
+  queued: boolean; running: boolean;
   questions: number;
   summary?: Run["repetition_summary"];
   stats: readonly CandidateStats[]; frontier: readonly string[]; bestValue: string | null; target: number | null;
@@ -114,7 +114,7 @@ function comparisonValue(value: Metric, base: Metric | undefined) {
 <template>
   <AcornCard role="region" aria-labelledby="evaluation-leaderboard-heading">
     <div slot="header" class="evaluation-leaderboard-header">
-      <AcornHeading size="lg"><h3 id="evaluation-leaderboard-heading">{{ agreement ? "Agreement with reference verdicts" : stats.length === 1 ? "Result" : queued ? "Candidates" : "Leaderboard" }}</h3></AcornHeading>
+      <AcornHeading size="lg"><h3 id="evaluation-leaderboard-heading">{{ agreement ? "Agreement with reference verdicts" : stats.length === 1 ? "Result" : queued ? "Candidates" : running ? "Results so far" : "Leaderboard" }}</h3></AcornHeading>
       <slot name="actions" />
       <AcornMenu v-if="stats.length && !compact" label="Leaderboard options" placement="bottom-end" @menu-select="selectBaseline">
         <AcornButton variant="secondary" size="icon-sm">
@@ -197,7 +197,7 @@ function comparisonValue(value: Metric, base: Metric | undefined) {
                 </th>
                 <td v-if="!narrow" data-acorn-table-numeric>
                   {{ match ? (match.scored ? match.passed + '/' + match.scored : "—")
-                    : stats.length === 1 ? (item.judged ? item.counts.pass + '/' + item.judged : "—") : formatRatio(item.accuracy) }}
+                    : running || stats.length === 1 ? (item.judged ? item.counts.pass + '/' + item.judged : "—") : formatRatio(item.accuracy) }}
                   <AcornText v-if="match && item.planned !== null && match.scored < item.planned" size="sm" tone="secondary">
                     <span>{{ match.scored }}/{{ item.planned }} scored</span>
                   </AcornText>

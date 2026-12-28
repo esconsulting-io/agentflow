@@ -489,6 +489,10 @@ const activeExplorerRepository = computed<ExplorerRepository | null>(() => {
 const explorerRoute = computed(() => parseExplorerRoute(route.value.pathname, route.value.search));
 const explorerWorkspace = ref<InstanceType<typeof AdminExplorerWorkspaceType> | null>(null);
 const labRoute = computed(() => parseLabRoute(route.value.pathname, route.value.search));
+function openAdoptedAgent(id: string) {
+  void loadCatalog();
+  navigateTo(`/configuration/agents/${encodeURIComponent(id)}`);
+}
 const evaluationsWorkspace = ref<InstanceType<typeof EvaluationsWorkspaceType> | null>(null);
 const evaluationSetActions = ref<HTMLElement | null>(null);
 const evaluationCreationTarget = ref<HTMLElement | null>(null);
@@ -1394,7 +1398,7 @@ holdStartupWhile(() => ((isList.value || isDetail.value) && (catalogState.value 
             <template #record-actions><div ref="evaluationSetActions"></div></template>
             <EvaluationsWorkspace :key="evaluationsRepository.key" ref="evaluationsWorkspace" :repository="evaluationsRepository"
               :search="route.search" :hash="evaluationHash" :demo="isDemo" :link="navigationPath" :set-actions-target="evaluationSetActions"
-              :creation-target="evaluationCreationTarget" @navigate="(path, replace) => navigateTo(path, false, replace)" />
+              :creation-target="evaluationCreationTarget" @adopted="openAdoptedAgent" @navigate="(path, replace) => navigateTo(path, false, replace)" />
           </AgentLabLayout>
           <div ref="evaluationCreationTarget" class="evaluation-creation-target"></div>
         </EvaluationWorkspaceLayout>

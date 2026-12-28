@@ -1276,6 +1276,7 @@
       ],
       "facts": {
         "task": "name-run",
+        "fieldLayout": "vertical",
         "saves": "parent-draft",
         "required": "no"
       },
@@ -1381,7 +1382,7 @@
           "facts": {
             "control": "multi-combobox",
             "search": "catalog",
-            "allowsCreate": "false",
+            "allowsCreate": "new-agent-evaluation",
             "fieldLayout": "horizontal",
             "selectionLayout": "truncate",
             "emptySelection": "field-help"

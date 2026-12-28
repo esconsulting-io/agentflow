@@ -1,3 +1,4 @@
+import { config } from "../fixtures/sdk/state";
 import { savedChatId, sdkChatApi } from "../fixtures/sdk-chat-api";
 import { connectLiveChat } from "./chat-live-fixture";
 import { evalImproverId, reviewNextStep } from "../../src/lib/evaluations/contracts";
@@ -77,6 +78,12 @@ async function open(context: BrowserContext, page: Page, options: { admin?: bool
         url.searchParams.set("limit", "1");
         const { json, status } = evaluationPage(url, "runs", [summary, { ...summary, id: "run-two", first_question: "Earlier support evaluation" }]);
         return Response.json(json, { status });
+      }
+      if (method === "POST" && route === endpoint + "/runs/run-one/configurations/0/adopt") {
+        const id = "1b89b8ba-fda3-4a11-8385-989fac4894e5";
+        api.configs[id] = config(body.name);
+        api.roots.push({ ...api.roots[0], id, name: body.name, display_name: body.name });
+        return Response.json({ agent_id: id });
       }
       if (route === endpoint + "/runs/run-one") {
         const isHeldRead = ++wire.runReads === 1 && wire.holdRun;
@@ -174,6 +181,11 @@ test("a scored candidate opens validation and agent creation from its header men
   await expect(dialog).toBeHidden();
   await expect(trigger).toBeFocused();
   expect(wire.requests.every(request => request.method === "GET")).toBe(true);
+  await trigger.click();
+  await menu.getByRole("menuitem", { name: "Create agent from configuration" }).click();
+  await dialog.getByRole("textbox", { name: "New agent name" }).fill("Returns desk");
+  await dialog.getByRole("button", { name: "Create agent", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Returns desk", exact: true })).toBeVisible();
 });
 
 test("evaluation preflight requires reasoning and retries only the matching launch", async ({ page, context }, testInfo) => {

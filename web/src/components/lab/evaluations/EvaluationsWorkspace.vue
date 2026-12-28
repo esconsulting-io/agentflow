@@ -26,7 +26,7 @@ import { createVisibilityAwarePoller } from "../../../lib/query-cache";
 
 const props = defineProps<{ repository: EvaluationsRepository; search: string; hash?: string; demo?: boolean;
   link: (path: string) => string; setActionsTarget?: HTMLElement | null; creationTarget?: HTMLElement | null }>();
-const emit = defineEmits<{ navigate: [path: string, replace?: boolean] }>();
+const emit = defineEmits<{ adopted: [id: string]; navigate: [path: string, replace?: boolean] }>();
 const route = computed(() => evaluationLocation(props.search, props.hash));
 const pageContent = { title: "Evaluations", headingId: "evaluations-heading" } as const;
 const tabs = Object.entries(routedViews.evaluations.tabs).map(([id, { label }]) => ({ id, label }));
@@ -496,7 +496,7 @@ function createSet() {
 function closeSet() {
   if (creatingSet.value) {
     creatingSet.value = false;
-    restoreFocus(newSetButton.value);
+    restoreFocus(setup.value ? null : newSetButton.value);
     return;
   }
   if (route.value.set) {
@@ -529,7 +529,10 @@ function questionSaved(set: QuestionSet) {
   updateSet(set);
 }
 function savedSet(set: QuestionSet) {
-  if (route.value.set === set.id) {
+  if (creatingSet.value && setupEditor.value) {
+    setupEditor.value.addSet(set.id);
+    closeSet();
+  } else if (route.value.set === set.id) {
     detailNotice.value = "Question set saved.";
     reloadSavedSet(set);
   } else {
@@ -630,7 +633,7 @@ holdStartupWhile(() => runsLoading.value || setsLoading.value
     <EvaluationResults v-else-if="result" :key="result.id" :covered="!!setup" :repository="repository" :run="result"
       :report="report" :report-error="reportError" :params="route.params" :sets="sets" :set-names="setNames" :viewer="viewer" :link="link"
       :page-content="{ title: resultName, headingId: runHeadingId }" :result-feedback="resultFeedback"
-      @reload="reloadResult" @params="change" @navigate="$emit('navigate', $event)"
+      @adopted="$emit('adopted', $event)" @reload="reloadResult" @params="change" @navigate="$emit('navigate', $event)"
       @refresh="loadReport(result)" @repeat="repeatRun" @changed="changed" />
     <AcornPageContent v-else-if="recordHeader" :value="{ title: recordHeader.title, headingId: runHeadingId }"
       class="evaluation-results-page" :data-composition-type="routedViews.evaluationRun.type">
@@ -639,7 +642,7 @@ holdStartupWhile(() => runsLoading.value || setsLoading.value
     <div v-if="setup" class="evaluation-setup-page">
       <EvaluationSetup ref="setupEditor" :heading-id="setupHeadingId" :repository="repository"
         :selected="detail && route.set ? [detail.id] : selection" :source="setup.source" :source-report="report" :position="setup.position"
-        @close="closeSetup" @launched="launched" @sets-loaded="setsCatalog.remember" />
+        @create-set="createSet" @close="closeSetup" @launched="launched" @sets-loaded="setsCatalog.remember" />
     </div>
     <div v-if="route.set && recordHeader" class="question-set-page" :data-composition-type="routedViews.evaluationQuestionSet.type">
       <AcornMainContent variant="constrained">

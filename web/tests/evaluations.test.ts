@@ -1,3 +1,4 @@
+import { followReview } from "../src/lib/evaluations/follow-review.ts";
 import { IncompleteStreamError } from "@es-agentflow/sdk";
 import { chartProblem, snapshotChartValue } from "../node_modules/@es-agentflow/acorn-ui-elements/dist/internal/chart-data.js";
 import assert from "node:assert/strict";
@@ -40,7 +41,35 @@ function settings(user = "creator", tenant = "verified-tenant") {
 }
 function route(input: URL | Request | string) { return new URL(input instanceof Request ? input.url : input).pathname; }
 
-test("an improvement review opens the saved chat only after the backend starts its run", async () => {
+test("an idle review stream recovers the saved result without launching another review", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const conversation = { id: savedChatId, title: "Review", agentId: "judge", agentName: "Judge", canSend: true };
+  const saved = { conversation: { ...conversation, active: false }, entries: [] };
+  const updates = followReview({
+    async *followSaved(_id, signal) {
+      yield { conversation: { ...conversation, active: true }, entries: [] };
+      await new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+    },
+    async load(id) { assert.equal(id, savedChatId); return saved; },
+  }, savedChatId, signal);
+  assert.equal((await updates.next()).value?.conversation.active, true);
+  const next = updates.next();
+  t.mock.timers.tick(30_000);
+  assert.deepEqual((await next).value, saved);
+  assert.equal((await updates.next()).done, true);
+});
+
+test("an improvement review reopens only for the same user and run after a confirmed start", async t => {
+  const storage = new Map<string, string>();
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+  } });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  });
   const id = "eval_0123456789abcdef01234567";
   const accepted = { type: "stream_accepted", call_id: "root", content: { conversation_id: "conv_review" } };
   const started = { type: "stream_run_started", call_id: "root", content: { conversation_id: "conv_review", conversation_run_id: "run_review" } };
@@ -65,9 +94,18 @@ test("an improvement review opens the saved chat only after the backend starts i
       { id: "judge", name: "Judge", tools: true, judge: true, reasoning: [] },
     ],
   });
-  assert.equal(await repository.startImprovement!(run, signal), "conv_review");
   frames = [accepted];
   await assert.rejects(repository.startImprovement!(run, signal), IncompleteStreamError);
+  assert.equal(repository.reviewConversation!(id), null);
+  frames = [accepted, started];
+  assert.equal(await repository.startImprovement!(run, signal), "conv_review");
+  const reopened = adapter(async () => settings(), true);
+  await reopened.viewer(signal);
+  assert.equal(reopened.reviewConversation!(id), "conv_review");
+  assert.equal(reopened.reviewConversation!("another-run"), null);
+  const colleague = adapter(async () => settings("another-reviewer"), true);
+  await colleague.viewer(signal);
+  assert.equal(colleague.reviewConversation!(id), null);
 });
 
 test("recorded evaluation conversations preserve visible tool activity and fence unrelated conversations and artifacts", async () => {

@@ -234,6 +234,7 @@ export interface ReviewApi {
 }
 
 export interface EvaluationsRepository {
+  reviewConversation?(id: string): string | null;
   startImprovement?(run: Run, signal: AbortSignal): Promise<string>;
   readonly reviews?: ReviewApi;
   readonly key: string;

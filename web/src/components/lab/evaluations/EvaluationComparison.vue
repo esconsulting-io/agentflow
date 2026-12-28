@@ -128,7 +128,7 @@ watch([configurationPosition, configurationWarning], ([position, qualityWarning]
         </template>
       </AcornSplitLayout>
     </AcornCard>
-    <EvaluationLeaderboard :queued="run.status === 'queued'" :agreement="agreement" :questions="run.questions.length / (run.trials_per_question ?? 1)" :summary="run.repetition_summary" @changes="(change, position) => emit('changes', change, position)" v-model:baseline="baseline" :axis="axis" :stats="stats" :frontier="frontier" :best-value="best?.id ?? null" :target="effectiveTarget"
+    <EvaluationLeaderboard :running="run.status === 'running'" :queued="run.status === 'queued'" :agreement="agreement" :questions="run.questions.length / (run.trials_per_question ?? 1)" :summary="run.repetition_summary" @changes="(change, position) => emit('changes', change, position)" v-model:baseline="baseline" :axis="axis" :stats="stats" :frontier="frontier" :best-value="best?.id ?? null" :target="effectiveTarget"
       :selected="rowSelection" :label="label" :reasoning="reasoning"
       @candidate="(position, opener) => emit('candidate', position, opener)">
       <template v-if="stats.length === 1 && !agreement && run.agent_configuration" #actions><slot name="configuration-menu" /></template>

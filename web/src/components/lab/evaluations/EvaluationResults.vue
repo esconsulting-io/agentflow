@@ -31,7 +31,7 @@ const props = defineProps<{ repository: EvaluationsRepository; run: Run; report:
   params: URLSearchParams; sets: QuestionSet[]; setNames: ReadonlyMap<string, string>; viewer: Viewer | null; link: (path: string) => string;
   pageContent: PageContentValue; resultFeedback: ViewResultValue; covered?: boolean }>();
 const emit = defineEmits<{ params: [changes: EvaluationParamChanges, replace?: boolean]; navigate: [path: string];
-  reload: []; refresh: []; repeat: [position: number | undefined, launcher: HTMLElement | null]; changed: [run: Run] }>();
+  adopted: [id: string]; reload: []; refresh: []; repeat: [position: number | undefined, launcher: HTMLElement | null]; changed: [run: Run] }>();
 const runTabs = Object.entries(routedViews.evaluationRun.tabs).map(([id, tab]) => ({ id, label: tab.label }));
 const activeTab = computed(() => evaluationRunTab(props.params));
 const actionsTarget = ref<HTMLElement | null>(null);
@@ -376,7 +376,7 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
         :busy="busy" :configuration-ready="configurationReady" :quality-warning="qualityWarning" :actions-target="actionsTarget"
         :configuration-menu-target="configurationMenuTarget" :configuration-form-target="configurationFormTarget"
         @changed="$emit('changed', $event)" @repeat="(position, launcher) => $emit('repeat', position, launcher)" @working="busy = $event"
-        @adopted="id => $emit('navigate', `/configuration/agents/${encodeURIComponent(id)}`)" @open-source="openConfiguration" />
+        @adopted="$emit('adopted', $event)" @open-source="openConfiguration" />
       <AcornText v-if="error && activeTab === 'overview' && !answerReview" size="sm" role="alert"><p>{{ error }}</p></AcornText>
     </template>
     <template #default="{ tab }">

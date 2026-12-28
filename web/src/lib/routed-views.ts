@@ -788,7 +788,7 @@ export const routedViews = {
         'evaluation-run-name': {
           name: 'Evaluation name', kind: 'field', parent: 'evaluation-create',
           files: ['src/components/lab/evaluations/EvaluationSetup.vue'],
-          facts: { task: 'name-run', saves: 'parent-draft', required: 'no' },
+          facts: { task: 'name-run', fieldLayout: 'vertical', saves: 'parent-draft', required: 'no' },
           modes: {
             new: { name: 'Name a new run', facts: { initialValue: 'blank' } },
             repeat: { name: 'Name a repeat run', facts: { initialValue: 'saved-name-if-present' } },
@@ -821,7 +821,7 @@ export const routedViews = {
           files: ['src/components/lab/evaluations/EvaluationSetup.vue', 'src/components/lab/evaluations/EvaluationQuestionSetPicker.vue'],
           facts: { task: 'configure-question-sets', trials: 'one-to-five-with-cost-limit-for-repeats', estimate: 'model-rates-and-token-assumptions', saves: 'parent-draft' },
           modes: {
-            current: { name: 'Search and select existing question sets', facts: { control: 'multi-combobox', search: 'catalog', allowsCreate: 'false', fieldLayout: 'horizontal', selectionLayout: 'truncate', emptySelection: 'field-help' } },
+            current: { name: 'Search and select existing question sets', facts: { control: 'multi-combobox', search: 'catalog', allowsCreate: 'new-agent-evaluation', fieldLayout: 'horizontal', selectionLayout: 'truncate', emptySelection: 'field-help' } },
             frozen: { name: 'Use questions recorded in a previous run', facts: { source: 'saved-run', selection: 'all-or-subset', configuration: 'saved-or-current' } },
           },
         },

@@ -317,6 +317,7 @@ export function createSdkEvaluationsRepository(options: {
   const extra_headers = unscoped(options.client.transport.extra_headers);
   const tenant = options.expectedTenant ?? new Headers(extra_headers).get("x-agentflow-tenant");
   let binding: string | undefined;
+  const reviewKey = (id: string) => `evaluation-review:${binding}:${id}`;
   const setupCache = createSwrCache<Awaited<ReturnType<EvaluationsRepository["setup"]>>>({ ttlMs: 60_000, maxEntries: 2 });
   const agentCatalogCache = createSwrCache<AgentLabCandidate[]>({ ttlMs: 60_000, maxEntries: 1 });
   const environmentsCache = createSwrCache<Environment[]>({ ttlMs: 60_000, maxEntries: 2 });
@@ -459,6 +460,11 @@ export function createSdkEvaluationsRepository(options: {
       if (!runActive(parsed) && (runEpochs.get(id) ?? 0) === startEpoch) terminalRunCache.set(id, parsed);
       return parsed;
     }),
+    reviewConversation(id) {
+      if (!binding || !options.admin) return null;
+      try { return localStorage.getItem(reviewKey(id)); }
+      catch { return null; }
+    },
     startImprovement: (run, signal) => withClient(signal, async ({ request }, viewer) => {
       const id = run.id;
       if (!viewer.admin || !/^eval_[a-f0-9]{24}$/.test(id)) throw new EvaluationUnavailable();
@@ -466,9 +472,14 @@ export function createSdkEvaluationsRepository(options: {
       const model = improvementModel(setup, run);
       if (!model) throw new EvaluationUnavailable();
       const origin = { origin_type: "user_chat" as const, origin_metadata: { surface: "evaluations", run_id: id } };
-      const prompt = `Review evaluation ${id} and test a better configuration if warranted. Use the workspace budget and the source run’s questions and judge. Available workspace models: ${setup.models.map(item => item.id).join(", ")}. Base your recommendation on matched results, coverage and uncertainty. Leave the saved agent unchanged. ${reviewNextStep}`;
+      const prompt = `Review evaluation ${id} and test a better configuration if warranted. Use the workspace budget and the source run’s questions and judge. Available workspace models: ${setup.models.map(item => item.id).join(", ")}. Compare against the strongest setup already tested as well as the saved agent. Base your recommendation on matched results, coverage and uncertainty. Leave the saved agent unchanged. ${reviewNextStep}`;
       for await (const event of authoringEvents(request, evalImproverId, null, prompt, crypto.randomUUID(), origin, model as import("@es-agentflow/sdk").BaseAgentRequest["model"])) {
-        if (event.type === "stream_run_started" && event.run_id && event.conversation_id) return event.conversation_id;
+        if (event.type === "stream_run_started" && event.run_id && event.conversation_id) {
+          // Storage can be blocked even after the server has started a paid review.
+          try { localStorage.setItem(reviewKey(id), event.conversation_id); }
+          catch { /* Keep the live link available. */ }
+          return event.conversation_id;
+        }
         if (event.type === "error") break;
       }
       throw new EvaluationUnavailable();
