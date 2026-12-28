@@ -3796,6 +3796,11 @@ class EvaluationRerunFailedRequest(BaseModel):
         max_length=200,
         title='Acknowledged Tool Effects',
     )
+    errors_only: bool | None = Field(
+        False,
+        description='Skip answers with a completed fail verdict.',
+        title='Errors Only',
+    )
     include_unknown: bool | None = Field(
         True,
         description='Also rerun slots whose latest attempt is unknown: it may have reached its provider and spent.',
@@ -20545,6 +20550,11 @@ class EvaluationQuestionReportResponse(BaseModel):
 class EvaluationRejudgeRequest(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
+    )
+    errors_only: bool | None = Field(
+        False,
+        description='Retry only failed judge executions on saved answers.',
+        title='Errors Only',
     )
     judge: EvaluationJudgeCreateRequest | None = Field(
         None,

@@ -24804,6 +24804,12 @@
       "EvaluationRejudgeRequest": {
         "additionalProperties": false,
         "properties": {
+          "errors_only": {
+            "default": false,
+            "description": "Retry only failed judge executions on saved answers.",
+            "title": "Errors Only",
+            "type": "boolean"
+          },
           "judge": {
             "anyOf": [
               {
@@ -24991,6 +24997,12 @@
             "maxItems": 200,
             "title": "Acknowledged Tool Effects",
             "type": "array"
+          },
+          "errors_only": {
+            "default": false,
+            "description": "Skip answers with a completed fail verdict.",
+            "title": "Errors Only",
+            "type": "boolean"
           },
           "include_unknown": {
             "default": true,

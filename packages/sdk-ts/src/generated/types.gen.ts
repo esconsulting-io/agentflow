@@ -13084,6 +13084,12 @@ export type EvaluationQuestionTurn = {
  */
 export type EvaluationRejudgeRequest = {
     /**
+     * Errors Only
+     *
+     * Retry only failed judge executions on saved answers.
+     */
+    errors_only?: boolean;
+    /**
      * The judge for these judge attempts only; omit to use the run's judge. The run's judge is kept.
      */
     judge?: EvaluationJudgeCreateRequest | null;
@@ -13183,6 +13189,12 @@ export type EvaluationRerunFailedRequest = {
      * Exactly the tools with effects the rerun candidates' setups add, when a rerun question runs tools live; a refused rerun names them. Otherwise none.
      */
     acknowledged_tool_effects?: Array<string>;
+    /**
+     * Errors Only
+     *
+     * Skip answers with a completed fail verdict.
+     */
+    errors_only?: boolean;
     /**
      * Include Unknown
      *

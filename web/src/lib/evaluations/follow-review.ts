@@ -1,6 +1,5 @@
 import type { ChatRepository } from "../live-chat.ts";
 
-// A quiet stream can outlive the review. Re-read the saved chat without resending the request.
 export async function* followReview(repository: Pick<ChatRepository, "load" | "followSaved">, id: string, signal: AbortSignal) {
   if (!repository.followSaved) return;
   while (!signal.aborted) {

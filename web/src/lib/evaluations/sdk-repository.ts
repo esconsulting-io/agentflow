@@ -475,9 +475,8 @@ export function createSdkEvaluationsRepository(options: {
       const prompt = `Run an autonomous improvement experiment for evaluation ${id}. Inspect the source. Compare the saved agent with the strongest tested configuration on the same questions and judge. launch_eval_run adds the saved agent automatically. If it differs from the source winner, include that winner’s launch_candidate to test the change. Otherwise choose a change supported by the failures. Use the workspace budget and wait_for_eval_run until finished. If a comparison is blocked, try a feasible alternative within budget or explain the blocker. Recommend only tested changes supported by matched scores. Leave the saved agent unchanged. ${reviewNextStep}`;
       for await (const event of authoringEvents(request, evalImproverId, null, prompt, crypto.randomUUID(), origin, model as import("@es-agentflow/sdk").BaseAgentRequest["model"])) {
         if (event.type === "stream_run_started" && event.run_id && event.conversation_id) {
-          // Storage can be blocked even after the server has started a paid review.
           try { localStorage.setItem(reviewKey(id), event.conversation_id); }
-          catch { /* Keep the live link available. */ }
+          catch {}
           return event.conversation_id;
         }
         if (event.type === "error") break;
