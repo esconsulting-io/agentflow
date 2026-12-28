@@ -24,9 +24,9 @@ function submit(){if(!props.canEdit||!props.template||busy.value||unresolved.val
    <template v-if="mutation.phase.value==='conflict'"><AcornText size="sm" role="alert"><p>Account default changed. Reload the saved default before saving.</p></AcornText><AcornButton variant="secondary" size="sm"><button type="button" @click="emit('reconcile')">Reload saved default</button></AcornButton></template>
    <template v-if="mutation.phase.value==='unknown'"><AcornText size="sm" role="alert"><p>We couldn’t confirm the change. Check the saved default before editing again.</p></AcornText><AcornButton variant="secondary" size="sm"><button type="button" @click="emit('check')">Check saved default</button></AcornButton></template>
    <AcornText v-if="message" size="sm" role="status"><p>{{message}}</p></AcornText>
-   <AcornText v-if="busy" size="sm" role="status"><p>{{mutation.phase.value==='writing'?'Saving account default…':'Checking saved account default…'}}</p></AcornText>
+   <span v-if="busy" class="sr-only" role="status">{{mutation.phase.value==='writing'?'Saving account default…':'Checking saved account default…'}}</span>
    <AcornForm layout="vertical" control-size="sm"><form @submit.prevent="submit"><AcornStack>
-    <AcornInput><AcornFormField label="Default monthly budget for each account in USD" :error-message="validation||''"><input ref="input" v-model="draft" type="text" inputmode="decimal" placeholder="e.g. 100.00" :aria-invalid="validation?'true':undefined" :disabled="!canEdit||busy||unresolved" @input="dirty=true;validation=null"></AcornFormField></AcornInput>
+    <AcornInput><AcornFormField label="Default monthly budget for each account in USD (required)" :error-message="validation||''"><input ref="input" v-model="draft" type="text" inputmode="decimal" placeholder="e.g. 100.00" aria-required="true" :aria-invalid="validation?'true':undefined" :disabled="!canEdit||busy||unresolved" @input="dirty=true;validation=null"></AcornFormField></AcornInput>
     <AcornTooltip><AcornButton variant="primary" size="sm" :loading="busy"><button type="submit" :disabled="busy||unresolved" :aria-disabled="!canEdit ? 'true' : undefined">Save account default</button></AcornButton><template #content><span>{{!canEdit ? 'This account default is read-only.' : ''}}</span></template></AcornTooltip>
    </AcornStack></form></AcornForm>
   </template>

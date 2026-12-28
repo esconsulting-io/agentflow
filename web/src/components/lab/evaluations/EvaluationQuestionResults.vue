@@ -317,7 +317,7 @@ function closeAnswer() {
                           :data-evaluation-answer="row.attempt.id" :aria-current="answer === row.attempt.id ? 'true' : undefined"
                           @activate="select(row.attempt.id, $event.currentTarget as HTMLElement)">
                           <template #label>
-                            <AcornStack gap="xs">
+                            <AcornStack>
                               <span><AcornText v-if="narrow" size="sm" tone="secondary"><span>{{ row.candidateLabel }} </span></AcornText><AcornBadge size="sm" :tone="row.outcome === 'pass' ? 'success' : ['fail', 'error'].includes(row.outcome) ? 'danger' : 'neutral'">{{ outcomeLabel(row.outcome) }}</AcornBadge></span>
                               <AcornText><span class="question-text">{{ answerText(row) }}</span></AcornText>
                             </AcornStack>
@@ -352,8 +352,8 @@ function closeAnswer() {
                           </tbody>
                         </table>
                       </AcornTable>
-                      <AcornStack v-else gap="xs">
-                        <AcornStack v-for="row in group.attempts" :key="row.attempt.id" gap="xs">
+                      <AcornStack v-else>
+                        <AcornStack v-for="row in group.attempts" :key="row.attempt.id">
                           <div class="group-attempt">
                             <AcornButton :variant="answer === row.attempt.id ? 'primary' : 'secondary'" size="sm">
                               <button type="button" :data-evaluation-answer="row.attempt.id" :aria-current="answer === row.attempt.id ? 'true' : undefined"

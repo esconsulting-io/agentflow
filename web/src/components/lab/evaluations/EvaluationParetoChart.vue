@@ -108,7 +108,7 @@ function selectWithKeyboard(event: KeyboardEvent) {
         </button>
       </AcornButton>
       <div data-acorn-popover-content aria-label="Accuracy target" hidden>
-        <AcornStack gap="sm">
+        <AcornStack>
           <label :for="sliderId"><AcornText size="sm"><span>Accuracy target {{ draftTarget }}%</span></AcornText></label>
           <!-- eslint-disable-next-line acorn/no-raw-controls -- Acorn does not yet provide a range control. -->
           <input :id="sliderId" v-model.number="draftTarget" class="evaluation-slider" type="range" min="0" max="100" step="1">
@@ -118,7 +118,7 @@ function selectWithKeyboard(event: KeyboardEvent) {
     </AcornPopover>
     <div data-acorn-tabs-panels class="evaluation-pareto-panels">
       <section v-for="[id] in axisChoices" :key="id" :data-acorn-tabs-panel="id">
-        <AcornStack v-if="axis === id" gap="md">
+        <AcornStack v-if="axis === id">
           <AcornText v-if="effectiveTarget !== null && !plottedWinner && bestCandidate" size="sm" tone="secondary" role="status">
             <p>Best at target: {{ label(bestCandidate.position) }}.</p>
           </AcornText>

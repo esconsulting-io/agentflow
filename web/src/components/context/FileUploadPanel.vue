@@ -4,6 +4,7 @@ import {AcornButton,AcornFileUpload,AcornInlineAlert,AcornStack} from '@es-agent
 import type {FileUploadEntry,FileUploadItem,FileUploadActionDetail} from '@es-agentflow/acorn-ui-vue';
 import {AcornText} from '../AcornTypography';
 import CreateDrawer from '../CreateDrawer.vue';
+import LoadingStatus from '../LoadingStatus.vue';
 import {workspaceFileTypes,workspaceFileSize} from '../../lib/workspace-files';
 import {localFileThumbnail} from '../../lib/local-file-thumbnails';
 import type {WorkspaceFileMutations} from '../../lib/workspace-file-mutations';
@@ -64,7 +65,7 @@ defineExpose({focusHeading:()=>panel.value?.focusHeading()});
    @close="emit('close')">
   <form id="files-upload-form" @submit.prevent="emit('start')">
   <AcornStack>
-   <AcornText v-if="view.policyLoading" role="status"><p>Loading upload limits…</p></AcornText>
+   <LoadingStatus v-if="view.policyLoading" message="Loading upload limits…" />
    <AcornInlineAlert v-if="view.policyError" tone="critical" announcement="assertive">
     <div data-acorn-inline-alert-message><p>{{ view.policyError }}</p></div>
     <div data-acorn-inline-alert-actions>
@@ -85,7 +86,7 @@ defineExpose({focusHeading:()=>panel.value?.focusHeading()});
      <input id="workspace-upload-files" type="file" multiple data-acorn-file-upload-input aria-label="Choose files"
       :accept="workspaceFileTypes.join(',')" :disabled="view.busy||view.uncertain||view.policyLoading" />
     </AcornFileUpload>
-    <AcornText v-if="view.selecting" role="status"><p>Checking selected files…</p></AcornText>
+    <LoadingStatus v-if="view.selecting" message="Checking selected files…" />
     <template v-for="item in view.items" :key="item.id"><AcornButton v-if="item.phase==='uncertain'&&item.saved" variant="secondary"><button type="button" :disabled="view.busy" :aria-label="`Check saved state for ${item.file.name}`" @click="check(item.id)">Check saved state</button></AcornButton></template>
    </template>
   </AcornStack>

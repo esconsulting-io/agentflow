@@ -18,7 +18,7 @@ async function open(page: Page, empty = false) {
 async function add(page: Page) {
   await bundle(page).getByRole('button', { name: 'Add file', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Create blank file', exact: true }).click();
-  return bundle(page).getByRole('textbox', { name: 'File path', exact: true });
+  return bundle(page).getByRole('textbox', { name: 'File path (required)', exact: true });
 }
 async function remove(page: Page, path = 'references/guide.md') {
   const trigger = bundle(page).getByRole('button', { name: `More actions for ${path}`, exact: true });

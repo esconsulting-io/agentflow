@@ -3,6 +3,7 @@ import { computed } from 'vue';
 import { AcornButton, AcornForm, AcornFormField, AcornInput, AcornList, AcornResourceReference, AcornSearchInput, AcornStack } from '@es-agentflow/acorn-ui-vue';
 import { AcornHeading, AcornText } from '../AcornTypography';
 import AppIcon from '../AppIcon.vue';
+import LoadingStatus from '../LoadingStatus.vue';
 import type { MentionSearch } from '../../lib/mentions-search';
 const props = defineProps<{ controller: MentionSearch }>();
 const state = computed(() => props.controller.view);
@@ -22,10 +23,10 @@ function enter(event: KeyboardEvent) {
     <AcornText size="sm" tone="secondary"><p>Search results appear beside the mention definition.</p></AcornText>
     <AcornForm layout="vertical" control-size="sm"><form @submit.prevent="controller.run"><div class="mention-search-controls">
       <AcornFormField label="Search mention options" class="mention-search-query"><AcornSearchInput clear-label="Clear test query"><AcornInput><input type="text" role="searchbox" name="mention-test-query" :value="state.query" @input="controller.setQuery(($event.target as HTMLInputElement).value)" @keydown="enter" /></AcornInput></AcornSearchInput></AcornFormField>
-      <AcornButton variant="secondary" size="sm" :loading="state.phase==='loading'"><button type="submit">{{ state.phase==='loading'?'Searching':'Search' }}</button></AcornButton>
+      <AcornButton variant="secondary" size="sm" :loading="state.phase==='loading'"><button type="submit">Search</button></AcornButton>
     </div></form></AcornForm>
     <AcornText v-if="state.submitted" size="sm" tone="secondary"><p>{{ caption }}</p></AcornText>
-    <AcornText v-if="state.phase==='loading'" size="sm" role="status"><p>Searching…</p></AcornText>
+    <LoadingStatus v-if="state.phase==='loading'" message="Searching…" />
     <AcornText v-else-if="state.phase==='error'" size="sm" role="alert"><p>{{ state.error }}</p></AcornText>
     <AcornText v-else-if="state.phase==='empty'" size="sm" role="status"><p>No options found.</p></AcornText>
     <template v-else-if="state.phase==='results' && state.submitted">

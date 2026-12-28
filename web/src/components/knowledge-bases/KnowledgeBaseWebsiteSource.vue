@@ -8,8 +8,8 @@ const emit=defineEmits<{draft:[draft:KnowledgeBaseCreateDraft]}>();
 function update(key:'websiteUrl'|'maxDepth'|'maxPages'|'crawlDelay'|'includePatterns'|'excludePatterns',event:Event){emit('draft',{...props.draft,[key]:(event.target as HTMLInputElement|HTMLTextAreaElement).value});}
 </script>
 <template>
- <AcornStack gap="--acorn-space-sm">
-  <AcornInput><AcornFormField label="Website URL" :error-message="errors.websiteUrl??''"><input name="websiteUrl" type="text" inputmode="url" autocomplete="url" required :value="draft.websiteUrl" @input="update('websiteUrl',$event)"></AcornFormField></AcornInput>
+ <AcornStack>
+  <AcornInput><AcornFormField label="Website URL (required)" :error-message="errors.websiteUrl??''"><input name="websiteUrl" type="text" inputmode="url" autocomplete="url" required :value="draft.websiteUrl" @input="update('websiteUrl',$event)"></AcornFormField></AcornInput>
   <CreateFormDisclosure v-model:open="settingsOpen" label="Crawl settings"
     :summary="draft.maxPages ? `Up to ${draft.maxPages} pages` : 'Default page limit'">
   <AcornStack>

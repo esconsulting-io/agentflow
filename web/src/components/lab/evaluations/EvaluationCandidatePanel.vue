@@ -35,7 +35,7 @@ function dismissOnEscape(event: KeyboardEvent) {
 </script>
 <template>
   <AcornBox inset="md" class="evaluation-candidate-panel" role="region" :aria-labelledby="headingId" @keydown.esc="dismissOnEscape">
-    <AcornStack gap="sm">
+    <AcornStack>
       <div class="candidate-quick-heading">
         <div class="candidate-quick-identity">
           <AcornHeading size="md">

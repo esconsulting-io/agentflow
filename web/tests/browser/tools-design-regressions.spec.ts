@@ -17,7 +17,7 @@ test('tool rows open from any ordinary cell and compact switches keep their own 
  const toggle=row.getByRole('switch',{name:'Fetch customer availability',exact:true});await expect(toggle).toBeChecked();
  await row.getByRole('cell').first().click();await expect(page.locator('#tool-details-panel')).toBeVisible();
  await clickSettledClose(page.getByRole('button',{name:'Close tool details',exact:true}));await toggle.click();
- const confirmation=page.getByRole('dialog',{name:'Disable Fetch customer?',exact:true});await expect(confirmation).toBeVisible();await expect(page.locator('#tool-details-panel')).toHaveCount(0);
+ const confirmation=page.getByRole('alertdialog',{name:'Disable Fetch customer?',exact:true});await expect(confirmation).toBeVisible();await expect(page.locator('#tool-details-panel')).toHaveCount(0);
  await confirmation.getByRole('button',{name:'Cancel',exact:true}).click();await expect(toggle).toBeChecked();await expect(toggle).toBeFocused();
 });
 
@@ -129,5 +129,5 @@ test('tool execution restores focus after success and a rejected run',async({pag
 });
 
 test('authoring returns keyboard focus to Tools after creating a validated tool',async({page})=>{
- await installToolAuthoring(page);await page.goto('/configuration/tools');await createToolVia(page,'Create via chat');const draft=page.locator('#tool-draft-panel');await expect(draft.getByLabel('Name',{exact:true})).toHaveValue('lookup_account');await draft.getByRole('button',{name:'Validate',exact:true}).click();await expect(draft.getByRole('status')).toContainText('Structure validated');await draft.getByRole('button',{name:'Save tool',exact:true}).click();await expect(page.getByRole('button',{name:'View lookup_account',exact:true})).toBeVisible();await expect(page.getByRole('heading',{name:'Tools',exact:true,level:1})).toBeFocused();
+ await installToolAuthoring(page);await page.goto('/configuration/tools');await createToolVia(page,'Create via chat');const draft=page.locator('#tool-draft-panel');await expect(draft.getByLabel('Name (required)',{exact:true})).toHaveValue('lookup_account');await draft.getByRole('button',{name:'Validate',exact:true}).click();await expect(draft.getByRole('status')).toContainText('Structure validated');await draft.getByRole('button',{name:'Save tool',exact:true}).click();await expect(page.getByRole('button',{name:'View lookup_account',exact:true})).toBeVisible();await expect(page.getByRole('heading',{name:'Tools',exact:true,level:1})).toBeFocused();
 });

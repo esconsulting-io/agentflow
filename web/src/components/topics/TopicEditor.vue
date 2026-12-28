@@ -93,13 +93,13 @@ watch(() => Boolean(draft.value), async open => {
               </div>
             </AcornInlineAlert>
             <AcornInput>
-              <AcornFormField label="Name" :error-message="nameError">
+              <AcornFormField label="Name (required)" :error-message="nameError">
                 <input :id="`${id}-name`" ref="nameInput" :value="draft.name" placeholder="e.g. Billing questions" maxlength="80" required :disabled="busy"
                   @input="change({ name: ($event.target as HTMLInputElement).value })">
               </AcornFormField>
             </AcornInput>
             <AcornTextArea>
-              <AcornFormField label="Definition" help-text="Describe when this topic should be selected." :error-message="definitionError">
+              <AcornFormField label="Definition (required)" help-text="Describe when this topic should be selected." :error-message="definitionError">
                 <textarea :id="`${id}-definition`" :value="draft.description" placeholder="e.g. Questions about invoices, charges, or refunds." maxlength="500" rows="3" required :disabled="busy"
                   @input="change({ description: ($event.target as HTMLTextAreaElement).value })"></textarea>
               </AcornFormField>

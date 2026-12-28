@@ -138,10 +138,10 @@ test('SDK malformed successful configuration fails visibly instead of becoming S
 
 test('SDK new provider save and delete use the real wire contracts without activating a source',async({page,context})=>{
  const {wire}=await setup(context,page,wire=>wire.state().config.mode='byo'),before=wire.state().inspect();await openProvider(page,'Anthropic');
- await panel(page).getByLabel('API key',{exact:true}).fill('fixture-only-anthropic-key');await panel(page).getByRole('switch',{name:'Beta chat enabled',exact:true}).check();
+ await panel(page).getByLabel('API key (required)',{exact:true}).fill('fixture-only-anthropic-key');await panel(page).getByRole('switch',{name:'Beta chat enabled',exact:true}).check();
  await panel(page).getByRole('button',{name:'Save',exact:true}).click();await expect(panel(page).getByText('Provider saved.',{exact:true})).toBeVisible();
  const created=wire.state().config.configurations.find(value=>value.provider==='anthropic');expect(created).toBeTruthy();
- await panel(page).getByRole('button',{name:'Remove Provider',exact:true}).click();await page.getByRole('dialog',{name:'Remove Anthropic provider?',exact:true}).getByRole('button',{name:'Remove provider',exact:true}).click();
+ await panel(page).getByRole('button',{name:'Remove Provider',exact:true}).click();await page.getByRole('alertdialog',{name:'Remove Anthropic provider?',exact:true}).getByRole('button',{name:'Remove provider',exact:true}).click();
  await expect(page.getByText('Provider removed.',{exact:true})).toBeVisible();expect(wire.state().config.configurations.some(value=>value.provider==='anthropic')).toBe(false);expect(wire.state().config.mode).toBe(before.mode);
  expect(writes(wire).map(call=>[call.method,call.path])).toEqual([['POST','/api/v1/llm/config'],['DELETE',`/api/v1/llm/config/${created!.uuid}`]]);
 });
@@ -149,8 +149,8 @@ test('SDK new provider save and delete use the real wire contracts without activ
 test('SDK key test and Bedrock discovery do not persist credentials or change source',async({page,context})=>{
  const {wire}=await setup(context,page,wire=>wire.state().config.mode='byo'),before=wire.state().inspect();await openProvider(page);
  await panel(page).getByLabel('API key',{exact:true}).fill('fixture-only-test-key');await panel(page).getByRole('button',{name:'Test Key',exact:true}).click();await expect(panel(page).getByText('API key test succeeded.',{exact:true})).toBeVisible();
- await clickSettledClose(panel(page).getByRole('button',{name:'Close provider details',exact:true}));await page.getByRole('dialog',{name:'Unsaved provider changes',exact:true}).getByRole('button',{name:'Discard changes',exact:true}).click();
- await openProvider(page,'Amazon Bedrock');await panel(page).getByLabel('AWS region',{exact:true}).fill('us-east-1');await panel(page).getByLabel('API key',{exact:true}).fill('fixture-only-bedrock-test');
+ await clickSettledClose(panel(page).getByRole('button',{name:'Close provider details',exact:true}));await page.getByRole('alertdialog',{name:'Unsaved provider changes',exact:true}).getByRole('button',{name:'Discard changes',exact:true}).click();
+ await openProvider(page,'Amazon Bedrock');await panel(page).getByLabel('AWS region (required)',{exact:true}).fill('us-east-1');await panel(page).getByLabel('API key (required)',{exact:true}).fill('fixture-only-bedrock-test');
  await panel(page).getByRole('button',{name:'Discover models',exact:true}).click();await expect(panel(page).getByText('Bedrock models discovered.',{exact:true})).toBeVisible();
  expect(wire.calls.some(call=>call.method==='POST'&&call.path.endsWith('/test-key'))).toBe(true);expect(wire.calls.some(call=>call.method==='POST'&&call.path.endsWith('/model-options/discover'))).toBe(true);
  expect(wire.state().inspect()).toEqual(before);expect(writes(wire)).toHaveLength(0);

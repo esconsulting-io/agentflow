@@ -71,7 +71,7 @@ test('phone editing uses the work area and returns to the retained collection se
  await expect(collection).toBeHidden();
  await expect.poll(()=>panel(page).evaluate(element=>element.getBoundingClientRect().height)).toBeGreaterThan(700);
  await openSettingsSection(panel(page),'Connection settings');
- const name=panel(page).getByLabel('Name',{exact:true});await name.fill('Retained phone draft');
+ const name=panel(page).getByLabel('Name (required)',{exact:true});await name.fill('Retained phone draft');
  await page.setViewportSize({width:1440,height:900});await expect(collection).toBeVisible();await expect(name).toHaveValue('Retained phone draft');
  await page.setViewportSize({width:390,height:844});await expect(collection).toBeHidden();await expect(name).toHaveValue('Retained phone draft');
  await expect(panel(page).getByLabel('API key',{exact:true})).toBeInViewport();
@@ -100,24 +100,24 @@ test('integration examples use CodeViewer and copy only the generated public ref
 
 test('the create drawer Close returns focus after Keep editing',async({page})=>{
  await installIntegrationTesting(page);await createIntegration(page);
- await panel(page).getByLabel('Name',{exact:true}).fill('Retained draft');
+ await panel(page).getByLabel('Name (required)',{exact:true}).fill('Retained draft');
  const close=panel(page).getByRole('button',{name:'Close integration settings',exact:true});
  await clickSettledClose(close);
  const decision=page.getByRole('alertdialog',{name:'Unsaved changes',exact:true});
  await expect(decision.getByRole('button',{name:'Keep editing',exact:true})).toBeFocused();
  await decision.getByRole('button',{name:'Keep editing',exact:true}).click();
  await expect(close).toBeFocused();
- await expect(panel(page).getByLabel('Name',{exact:true})).toHaveValue('Retained draft');
+ await expect(panel(page).getByLabel('Name (required)',{exact:true})).toHaveValue('Retained draft');
  await clickSettledClose(close);await decision.getByRole('button',{name:'Discard changes',exact:true}).click();
  await expect(page.getByRole('button',{name:'Add integration',exact:true})).toBeFocused();
 });
 
 test('a lost test response permits metadata saves while preserving the no-replay guard',async({page})=>{
  const service=await installIntegrationTesting(page);service.disconnectAfter=true;
- await editIntegration(page);await panel(page).getByLabel('Name',{exact:true}).fill('Saved while waiting');
+ await editIntegration(page);await panel(page).getByLabel('Name (required)',{exact:true}).fill('Saved while waiting');
  await testButton(page).click();
  await expect(panel(page).getByRole('alert')).toContainText('couldn’t confirm');
- await expect(panel(page).getByLabel('Name',{exact:true})).toBeEditable();
+ await expect(panel(page).getByLabel('Name (required)',{exact:true})).toBeEditable();
  await expect(panel(page).getByRole('button',{name:'Save and test',exact:true})).toBeDisabled();
  await panel(page).getByRole('button',{name:/^Save(?: integration)?$/,exact:true}).click();
  await expect(panel(page)).toHaveCount(0);
@@ -163,14 +163,14 @@ test('manual test recovery requires review and never sends a request by itself',
 
 test('request review preserves an unsaved draft without adopting newer saved data',async({page})=>{
  const service=await installIntegrationTesting(page);service.disconnectAfter=true;
- await editIntegration(page);await panel(page).getByLabel('Name',{exact:true}).fill('Local draft');
+ await editIntegration(page);await panel(page).getByLabel('Name (required)',{exact:true}).fill('Local draft');
  await testButton(page).click();await expect(panel(page).getByRole('alert')).toContainText('couldn’t confirm');
  Object.assign(service.settings.records.get('saved-api')!,{revision:5,display_name:'Newer saved name'});service.sync();
  const recovery=panel(page).getByRole('region',{name:'Unconfirmed connection test',exact:true});
  await recovery.getByRole('checkbox').check();await recovery.getByRole('button',{name:'Allow a new test',exact:true}).click();
  const row=catalog(page).getByRole('row').filter({hasText:'Inventory API'});await expect(row).toContainText('Result unknown');
  await expect(panel(page).getByRole('button',{name:'Check saved integration',exact:true})).toHaveCount(0);
- await expect(panel(page).getByLabel('Name',{exact:true})).toHaveValue('Local draft');
+ await expect(panel(page).getByLabel('Name (required)',{exact:true})).toHaveValue('Local draft');
  await expect(panel(page).getByRole('region',{name:'Saved integration status',exact:true})).toContainText('Result unknown');
  expect(service.settings.calls.filter(call=>call.operation==='update-integration')).toHaveLength(0);
  expect(service.calls).toHaveLength(1);
@@ -182,14 +182,14 @@ for(const failure of ['readback','response'] as const)test(`an unknown test does
  await expect(panel(page).getByRole('alert')).toContainText('couldn’t confirm the test');
  if(failure==='readback')service.settings.failure.set('retrieve-integration',{status:503,body:{message:'Readback unavailable.'}});
  else service.settings.disconnectAfter='update-integration';
- await panel(page).getByLabel('Name',{exact:true}).fill('Metadata with unknown test');
+ await panel(page).getByLabel('Name (required)',{exact:true}).fill('Metadata with unknown test');
  await panel(page).getByRole('button',{name:/^Save(?: integration)?$/,exact:true}).click();
  await expect(panel(page).getByRole('alert')).toContainText(/confirm the sav|confirm the saved/);
  service.settings.failure.clear();
  await panel(page).getByRole('button',{name:'Check saved integration',exact:true}).click();
  await expect(panel(page)).toHaveCount(0);
  await page.getByRole('button',{name:'View Metadata with unknown test',exact:true}).click();
- await expect(panel(page).getByLabel('Name',{exact:true})).toBeEditable();
+ await expect(panel(page).getByLabel('Name (required)',{exact:true})).toBeEditable();
  await expect(testButton(page)).toBeDisabled();
  await expect(panel(page).getByRole('region',{name:'Unconfirmed connection test',exact:true})).toBeVisible();
  expect(service.calls).toHaveLength(1);
@@ -202,7 +202,7 @@ test('request review stays disabled until an unconfirmed save is reconciled',asy
  const recovery=panel(page).getByRole('region',{name:'Unconfirmed connection test',exact:true});
  await recovery.getByRole('checkbox').check();
  service.settings.failure.set('retrieve-integration',{status:503,body:{message:'Readback unavailable.'}});
- await panel(page).getByLabel('Name',{exact:true}).fill('Unconfirmed saved metadata');
+ await panel(page).getByLabel('Name (required)',{exact:true}).fill('Unconfirmed saved metadata');
  await panel(page).getByRole('button',{name:/^Save(?: integration)?$/,exact:true}).click();
  await expect(panel(page).getByRole('alert')).toContainText('Couldn’t confirm the saved changes');
  await expect(recovery.getByRole('checkbox')).toBeDisabled();
@@ -218,11 +218,11 @@ test('review identifies the original test request after the API URL is edited an
  const original='https://inventory.example.invalid/v1',replacement='https://replacement.example.invalid/v2';
  await editIntegration(page);await testButton(page).click();
  await expect(panel(page).getByRole('alert')).toContainText('couldn’t confirm the test');
- await panel(page).getByLabel('API URL',{exact:true}).fill(replacement);
+ await panel(page).getByLabel('API URL (required)',{exact:true}).fill(replacement);
  await panel(page).getByRole('button',{name:/^Save(?: integration)?$/,exact:true}).click();
  await expect(panel(page)).toHaveCount(0);
  await page.getByRole('button',{name:'View Inventory API',exact:true}).click();
- await expect(panel(page).getByLabel('API URL',{exact:true})).toHaveValue(replacement);
+ await expect(panel(page).getByLabel('API URL (required)',{exact:true})).toHaveValue(replacement);
  const recovery=panel(page).getByRole('region',{name:'Unconfirmed connection test',exact:true});
  await expect(recovery.getByText(original,{exact:true})).toBeVisible();
  await expect(recovery.getByText(replacement,{exact:true})).toHaveCount(0);
@@ -266,10 +266,10 @@ test('nested integration creation uses the same recovery and keeps its tool draf
  const recovery=saved.getByRole('region',{name:'Unconfirmed connection test',exact:true});
  await expect(recovery.getByText('https://support.example.invalid/v1',{exact:true})).toBeVisible();
  await expect(recovery.getByRole('checkbox')).toBeEnabled();
- await expect(saved.getByLabel('Name',{exact:true})).toBeEditable();
+ await expect(saved.getByLabel('Name (required)',{exact:true})).toBeEditable();
  await expect(saved.getByRole('button',{name:'Cancel',exact:true})).toHaveCount(0);
  await clickSettledClose(saved.getByRole('button',{name:'Close integration settings',exact:true}));
- await expect(draftPanel(page).getByLabel('Name',{exact:true})).toHaveValue('lookup_account');
+ await expect(draftPanel(page).getByLabel('Name (required)',{exact:true})).toHaveValue('lookup_account');
  expect(service.integration.calls).toHaveLength(1);
 });
 

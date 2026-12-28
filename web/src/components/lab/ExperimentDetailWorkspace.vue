@@ -431,7 +431,7 @@ onBeforeUnmount(() => { lifetime.abort(); statusPoller.stop(); });
             <AcornForm v-if="canRequestSuggestions && editable && !suggestionPending && !session?.auto?.proposals.length" layout="vertical">
               <form aria-label="Request configuration suggestions" @submit.prevent="requestSuggestions">
                 <AcornStack>
-                  <AcornTextArea><AcornFormField :label="experimentImprovementQuestion">
+                  <AcornTextArea><AcornFormField :label="`${experimentImprovementQuestion} (required)`">
                     <textarea v-model="goal" rows="2" :maxlength="maxExperimentRecommendationFeedback - (context.length ? context.length + 2 : 0)" placeholder="For example, cite a source for each claim." required :disabled="!writeAvailable"></textarea>
                   </AcornFormField></AcornTextArea>
                   <AcornTextArea><AcornFormField label="Additional context (optional)">
@@ -553,7 +553,7 @@ onBeforeUnmount(() => { lifetime.abort(); statusPoller.stop(); });
     :repository="repository" :skills-repository="skillsRepository" :return-focus="compareButton" @close="!busy && (comparing = false, picker = null)">
     <template v-if="canManageRuns" #run-management>
       <AcornDisclosure label="Manage runs" size="sm" content-alignment="edge">
-        <AcornStack gap="--acorn-space-sm">
+        <AcornStack>
           <AcornText v-if="error && !configure" role="alert"><p>{{ error }}</p></AcornText>
           <ExperimentRunItems :baseline="managedRuns.slice(0, 1)" :items="comparisons" :editable="canChangeRuns"
             :disabled="editable && !writeAvailable" :editing-id="picker?.id" :apply-disabled="!picked"

@@ -212,7 +212,7 @@ defineExpose({ reset, focusEditor });
       <AcornFileBrowser ref="fileBrowser" :preview-locked="adding">
         <template #files>
           <div class="skill-file-navigation" @focusin="revealFileControl">
-            <AcornStack gap="--acorn-space-sm">
+            <AcornStack>
               <AcornMenu v-if="editor" label="Add file" placement="bottom-start" @menu-select="beginFileEntry">
                 <AcornTooltip>
                   <AcornButton variant="secondary" size="sm">
@@ -254,8 +254,8 @@ defineExpose({ reset, focusEditor });
                 <AcornStack>
                   <AcornHeading size="sm"><h3>New support file</h3></AcornHeading>
                   <AcornInput>
-                    <AcornFormField label="File path" help-text="Use a relative path such as references/example.md." :error-message="pathError">
-                      <input ref="filePathField" v-model="newPath" type="text" dir="ltr" :aria-invalid="pathError ? 'true' : undefined" @input="pathError = ''" />
+                    <AcornFormField label="File path (required)" help-text="Use a relative path such as references/example.md." :error-message="pathError">
+                      <input ref="filePathField" v-model="newPath" type="text" dir="ltr" aria-required="true" :aria-invalid="pathError ? 'true' : undefined" @input="pathError = ''" />
                     </AcornFormField>
                   </AcornInput>
                   <div class="skill-file-actions">

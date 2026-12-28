@@ -188,7 +188,7 @@ defineExpose({ focus: () => heading.value?.focus() });
               <ChatSurface v-else :recorded="recorded" :recorded-user="{ label: 'User message', author: 'User' }">
                 <template v-for="message in reviewMessages" :key="message.id" #[`review:${message.id}`]>
                   <AcornStack class="explorer-message">
-                    <AcornStack v-if="message.role === 'assistant'" direction="inline" gap="--acorn-space-sm">
+                    <AcornStack v-if="message.role === 'assistant'" direction="inline">
                       <NativeChatItem kind="response-actions" :value="responseActions(message)" />
                       <AcornText v-if="!message.feedback || message.feedback === 'none'" size="xs" tone="secondary"><span>No feedback</span></AcornText>
                       <AcornButton v-if="sourcePath(message)" variant="secondary" size="sm"><a :href="sourcePath(message)!" @click="$emit('navigate', $event, sourcePath(message)!)"><AppIcon name="page.experiments" data-acorn-button-icon="start" />Test in Agent Lab</a></AcornButton>

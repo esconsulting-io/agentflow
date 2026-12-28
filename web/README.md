@@ -65,7 +65,7 @@ Acorn omits focus outlines on structural MainWorkArea and Panel regions and pass
 
 Presentation stays with Acorn's native fonts, borders, corners, focus, spacing and control sizing. Use Acorn's supported variants and sizes. Application CSS supplies viewport geometry, region widths, scrolling, responsive arrangement, accessibility positioning and content layout.
 
-Ordinary collection, settings, report and placeholder pages use Acorn Heading's `xl` page-title style inside their supplied page composition. Collection owns its existing title; SettingsPage requires one and keeps its visual size independent of heading level. Access checks and content failures retain the title. Chat, conversation panes, full-width editors and companion Panels keep their activity-specific headers. See the [app title guidance](.agents/skills/acorn-ui-product-design-extension/SKILL.md#ordinary-page-titles).
+Ordinary collection, settings, report and placeholder pages use Acorn Heading's `xl` page-title style inside their supplied page composition. Collection owns its existing title; SettingsPage requires one and keeps its visual size independent of heading level. Access checks and content failures retain the title. Chat, conversation panes, full-width editors and companion Panels keep their activity-specific headers.
 
 Supplied content uses Acorn Heading, Text, Badge, Avatar, and InformationList. `src/components/AcornTypography.ts` re-exports Heading and Text from the released Vue package for existing app imports.
 
@@ -165,7 +165,7 @@ The app and workflow previews use Acorn's shared Tabler Outline SVG renderer thr
 
 Use [AppIcon.vue](src/components/AppIcon.vue) with a named concept, such as `<AppIcon name="concept.feedback" />`. Add or change Tabler selections in [icon-map.json](src/lib/icon-map.json). The surrounding native control or text supplies the accessible meaning. Acorn buttons accept the component through `data-acorn-button-icon`. Headings use `data-acorn-heading-icon` for native centering and the shared small icon gap.
 
-App-specific conventions live in the [Acorn product-design extension](.agents/skills/acorn-ui-product-design-extension/SKILL.md). Tabler's MIT notice lives in [public/THIRD_PARTY_NOTICES.txt](public/THIRD_PARTY_NOTICES.txt); Vite copies it into the deployed assets alongside the SVG assets.
+Page and app design follow Acorn's product-design rules through the acorn plugin's skills. This app's domain map is [src/lib/domain-map.json](src/lib/domain-map.json). Tabler's MIT notice lives in [public/THIRD_PARTY_NOTICES.txt](public/THIRD_PARTY_NOTICES.txt); Vite copies it into the deployed assets alongside the SVG assets.
 
 Saved records use [RecordIcon.vue](src/components/RecordIcon.vue), or TableRecordIdentity's `record-icon` prop, to display their configured icon, emoji, image and color. Preserve SDK icon metadata with `sdkRecordIcon`; use a category icon as the fallback when no supported saved graphic is available. Acorn ResourceAssignment accepts outline names only, so it uses the saved outline or the section fallback.
 
@@ -358,7 +358,7 @@ pnpm deploy
 
 ## Table guidance
 
-Management tables share compact inline identities, single-line names, complete words, numeric alignment and trailing row menus. The [table guidance](.agents/skills/acorn-ui-product-design-extension/SKILL.md#tables) covers responsive widths, descriptions and accessible interactions. The tables select compact identity sizing and visually hidden captions through the released Acorn APIs.
+Management tables share compact inline identities, single-line names, complete words, numeric alignment and trailing row menus. The tables select compact identity sizing and visually hidden captions through the released Acorn APIs.
 
 Integrations uses Collection with a priority DataTable, retaining identity and connection status on narrow screens; the detail panel exposes all saved status and description values. Acorn DataTable provides `rowActivation: 'request'` for keyboard rows and a cancelable `data-table-row-activate-request` with `{id, row}`. Integrations accepts that request and restores focus to its row; unhandled requests retain identity-button activation. Boolean row activation retains its existing pointer behavior. Acorn Dialog allows retained closed dialogs in inactive panes and rejects opening an unavailable host. Integration examples use CodeViewer's native copy action. Unknown connection tests keep their original public request facts and require an explicit local review before another test; review and saved-state recovery never send a test themselves.
 

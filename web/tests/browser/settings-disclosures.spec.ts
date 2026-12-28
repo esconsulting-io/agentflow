@@ -26,7 +26,7 @@ for(const width of viewportWidths([1440,390])){
  test(`settings/agent cards align headings and keep fields visible at ${width}px`,{ tag: '@viewport-matrix' }, async({page},testInfo)=>{
   await page.setViewportSize({width,height:1000});await preview(page);
   await page.goto('/configuration/agents/10000000-0000-4000-8000-000000000002/config');
-  const form=page.locator('#agent-config-form');await expect(form.getByRole('textbox',{name:'Name',exact:true})).toHaveValue('Appointment Scheduler');
+  const form=page.locator('#agent-config-form');await expect(form.getByRole('textbox',{name:'Name (required)',exact:true})).toHaveValue('Appointment Scheduler');
   await expect(form.locator('acorn-disclosure')).toHaveCount(0);
   await expect(form.locator('form')).toHaveCount(0);
   await expect.poll(()=>form.evaluate(element=>{
@@ -101,7 +101,7 @@ for(const width of viewportWidths([1440,390])){
   await expect(page.getByRole('heading',{name:'Suggested starting prompts',exact:true})).toBeVisible();
   await expect(page.getByRole('heading',{name:'Agent relationships',exact:true})).toBeVisible();
   await enterAgentEdit(page);
-  const name=form.getByRole('textbox',{name:'Name',exact:true});await expect(name).toBeFocused();await name.fill('Updated scheduling draft');
+  const name=form.getByRole('textbox',{name:'Name (required)',exact:true});await expect(name).toBeFocused();await name.fill('Updated scheduling draft');
   if(width===1440){
    await name.fill('');await page.getByRole('button',{name:'Save config',exact:true}).click();
    await expect(name).toBeFocused();await expect(name).toHaveAttribute('aria-invalid','true');
@@ -198,7 +198,7 @@ for(const width of viewportWidths([1440,390])){
   await page.goto('/configuration/tools?section=integrations');await page.getByRole('button',{name:'View Inventory API',exact:true}).click();
   const group=integrationPanel(page).getByRole('region',{name:'Connection settings',exact:true});
   await expect(group).toBeVisible();
-  const url=integrationPanel(page).getByLabel('API URL',{exact:true});await url.fill('http://invalid.example.invalid');
+  const url=integrationPanel(page).getByLabel('API URL (required)',{exact:true});await url.fill('http://invalid.example.invalid');
   await saveIntegration(page).click();
   await expect(url).toBeFocused();await expect(url).toHaveAttribute('aria-invalid','true');
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
@@ -210,7 +210,7 @@ test('settings/MCP settings and credentials stay visible',async({page})=>{
  const api=await installMcpSettings(page);await(await manage(page)).click();
  const settings=mcpPanel(page).getByRole('region',{name:'Server settings',exact:true}),credentials=mcpPanel(page).getByRole('region',{name:'Organization credentials',exact:true});
  await expect(settings).toBeVisible();await expect(credentials).toBeVisible();
- await expect(mcpPanel(page).getByLabel('Display name',{exact:true})).toHaveValue('Static connector');
+ await expect(mcpPanel(page).getByLabel('Display name (required)',{exact:true})).toHaveValue('Static connector');
  await expect(mcpPanel(page).getByLabel('Value 1',{exact:true}).first()).toHaveValue('');
  expect(api.calls).toHaveLength(0);
 });
@@ -233,7 +233,7 @@ test('settings/knowledge-base options use compact disclosures and retain nested 
  await ingestion.locator('summary').click();await expect(ingestion.locator('[slot="trailing"]')).toHaveText('1600 characters · pgvector');
  await expanded(ingestion);await expect(chunk).toHaveValue('1600');
  await chunk.fill('10');await ingestion.locator('summary').click();
- await panel.getByRole('textbox',{name:'Name',exact:true}).fill('Ingestion validation');await panel.getByRole('button',{name:'Create knowledge base',exact:true}).click();
+ await panel.getByRole('textbox',{name:'Name (required)',exact:true}).fill('Ingestion validation');await panel.getByRole('button',{name:'Create knowledge base',exact:true}).click();
  await expect(ingestion).toHaveAttribute('open');await expect(chunk).toBeFocused();
 });
 

@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 import { AcornConfigurationForm } from "@es-agentflow/acorn-ui-vue";
 import type { AcornConfigurationFormRef, ConfigurationChangeDetail, ConfigurationFormConfiguration, ConfigurationFormLayout } from "@es-agentflow/acorn-ui-vue";
 import SettingsSection from "./SettingsSection.vue";
+import { withRequiredLabels } from "../../lib/required-label";
 
 const props = withDefaults(defineProps<{
   configuration: ConfigurationFormConfiguration;
@@ -18,7 +19,7 @@ function formRef(key: string, value: unknown) {
   else forms.delete(key);
 }
 const groups = computed(() => {
-  const configuration = props.configuration;
+  const configuration = props.mode === "edit" ? withRequiredLabels(props.configuration) : props.configuration;
   const declared = configuration.groups ?? [];
   const keys = [...new Set(configuration.fields.map(field => field.group ?? "general"))];
   return keys.map(key => {

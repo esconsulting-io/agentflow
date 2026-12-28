@@ -36,8 +36,8 @@ const region = (page: Page) => page.getByRole("region", { name: "Suggested start
 const savedItems = (page: Page) => region(page).getByRole("list", { name: "Starting prompts", exact: true }).getByRole("listitem");
 const rows = savedItems;
 const row = (page: Page, n: number) => rows(page).nth(n - 1);
-const labelBox = (page: Page, n: number) => row(page, n).getByRole("textbox", { name: "Label", exact: true });
-const promptBox = (page: Page, n: number) => row(page, n).getByRole("textbox", { name: "Prompt", exact: true });
+const labelBox = (page: Page, n: number) => row(page, n).getByRole("textbox", { name: "Label (required)", exact: true });
+const promptBox = (page: Page, n: number) => row(page, n).getByRole("textbox", { name: "Prompt (required)", exact: true });
 const iconSelect = (page: Page, n: number) => row(page, n).getByRole("combobox", { name: "Icon", exact: true });
 const addPrompt = (page: Page) => region(page).getByRole("button", { name: "Add prompt", exact: true });
 const useDefaults = (page: Page) => region(page).getByRole("button", { name: "Use defaults", exact: true });
@@ -833,7 +833,7 @@ test("p05/preview shows the demo prompts and offers no editor", async ({ page })
   await expect(region(page)).toBeVisible();
   await expect(savedItems(page)).toHaveText(["Help me get started", "Find an appointment time"]);
   await enterAgentEdit(page);
-  await expect(page.getByRole("textbox", { name: "Name", exact: true })).toBeEditable();
+  await expect(page.getByRole("textbox", { name: "Name (required)", exact: true })).toBeEditable();
   await expect(savedItems(page)).toHaveText(["Help me get started", "Find an appointment time"]);
   await expect(addPrompt(page)).toHaveCount(0);
   expect(warnings).toEqual([]);

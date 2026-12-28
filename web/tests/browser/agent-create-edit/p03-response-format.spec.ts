@@ -52,13 +52,13 @@ async function expectEditableOff(page: Page) {
 /** One field of the builder. `path` is its position: "1", "2", and "1.1" for a nested field. */
 const field = (page: Page, path: string) => dialog(page).getByRole("group", { name: `Field ${path}`, exact: true });
 const fieldGroups = (page: Page) => dialog(page).getByRole("group", { name: /^Field \d+(\.\d+)*$/ });
-const nameOf = (page: Page, path: string) => field(page, path).getByRole("textbox", { name: "Name", exact: true });
+const nameOf = (page: Page, path: string) => field(page, path).getByRole("textbox", { name: "Name (required)", exact: true });
 const typeOf = (page: Page, path: string) => field(page, path).getByRole("combobox", { name: "Type", exact: true });
 const descriptionOf = (page: Page, path: string) => field(page, path).getByRole("textbox", { name: "Description", exact: true });
 const requiredOf = (page: Page, path: string) => field(page, path).getByRole("checkbox", { name: "Require this property", exact: true });
 const itemTypeOf = (page: Page, path: string) => field(page, path).getByRole("combobox", { name: "List item type", exact: true });
-const allowedValue = (page: Page, path: string, index: number) => field(page, path).getByRole("textbox", { name: `Allowed value ${index}`, exact: true });
-const allowedValues = (page: Page, path: string) => field(page, path).getByRole("textbox", { name: /^Allowed value \d+$/ });
+const allowedValue = (page: Page, path: string, index: number) => field(page, path).getByRole("textbox", { name: `Allowed value ${index} (required)`, exact: true });
+const allowedValues = (page: Page, path: string) => field(page, path).getByRole("textbox", { name: /^Allowed value \d+ \(required\)$/ });
 const preview = (page: Page) => dialog(page).getByRole("group", { name: "Schema JSON preview", exact: true });
 const jsonBox = (page: Page) => dialog(page).getByRole("textbox", { name: "Schema JSON", exact: true });
 const confirmEdit = (page: Page) => page.getByRole("alertdialog", { name: "Edit JSON directly?", exact: true });
@@ -462,7 +462,7 @@ test("sdk/config.agents.response.fields", async ({ page, context }) => {
   // Edit and remove.
   await nameOf(page, "2").fill("rating");
   await removeField(page, "3").click();
-  await expect(fieldGroups(page).filter({ has: page.getByRole("textbox", { name: "Name", exact: true }) })).toHaveCount(10);
+  await expect(fieldGroups(page).filter({ has: page.getByRole("textbox", { name: "Name (required)", exact: true }) })).toHaveCount(10);
   await applyEditor(page);
   await expectConfiguredFormat(page, 6);
   expectNoWrites(api, since);

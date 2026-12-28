@@ -95,7 +95,7 @@ const sparkline = computed(() => props.chart ? {
   </AcornCard>
   <AcornReportCard v-else-if="chart" class="report-metric-card" variant="chart" role="group" :aria-label="label">
     <AcornHeading slot="heading" size="sm"><h3>{{ label }} trend</h3></AcornHeading>
-    <AcornStack gap="sm">
+    <AcornStack>
       <AcornMetric :label="label" :formatted-value="value" />
       <AcornChart
         class="report-metric-card-chart"

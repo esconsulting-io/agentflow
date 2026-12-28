@@ -57,7 +57,7 @@ test('Agent Settings uses standard widths for generated and composed controls', 
   await enterAgentEdit(page);
 
   const main = page.getByRole('main');
-  await expectWidth(main.getByRole('textbox', { name: 'Name', exact: true }), 384);
+  await expectWidth(main.getByRole('textbox', { name: 'Name (required)', exact: true }), 384);
   const modelRow = main.getByRole('group', { name: 'Model and reasoning', exact: true });
   const model = agentModelPicker(page);
   await expect(model).toBeVisible();
@@ -75,7 +75,7 @@ test('Guardrail view and edit keep Failure message full-width across viewport si
   await openGuardrail(page, 'Maximum response length');
 
   const drawer = guardrailPanel(page);
-  const message = drawer.getByRole('textbox', { name: 'Failure message', exact: true });
+  let message = drawer.getByRole('textbox', { name: 'Failure message', exact: true });
   await expect(message).not.toBeEditable();
   await expectPlacement(message, 'stacked');
   await expectWidth(message, 'field');
@@ -86,9 +86,10 @@ test('Guardrail view and edit keep Failure message full-width across viewport si
 
   await page.setViewportSize({ width: 1440, height: 900 });
   await editGuardrail(page);
+  message = drawer.getByRole('textbox', { name: 'Failure message (required)', exact: true });
   await expect(message).toBeEditable();
   const cadence = drawer.getByRole('combobox', { name: 'Cadence', exact: true }).and(page.locator('button'));
-  const limit = drawer.getByRole('spinbutton', { name: 'Maximum characters', exact: true });
+  const limit = drawer.getByRole('spinbutton', { name: 'Maximum characters (required)', exact: true });
   const reset = drawer.getByRole('button', { name: 'Reset to default', exact: true });
   const expectResetGap = () => expect.poll(async () => {
     const [fieldBox, resetBox] = await Promise.all([message.boundingBox(), reset.boundingBox()]);
@@ -131,9 +132,9 @@ test('Guardrail edit separates generated fields from the Model picker at desktop
   await editGuardrail(page);
 
   const drawer = guardrailPanel(page);
-  const model = page.getByRole('button', { name: 'Model', exact: true });
+  const model = page.getByRole('button', { name: 'Model (required)', exact: true });
   const modelRow = drawer.locator('acorn-form-field').filter({ has: model });
-  const message = drawer.getByRole('textbox', { name: 'Failure message', exact: true });
+  const message = drawer.getByRole('textbox', { name: 'Failure message (required)', exact: true });
   await expectWidth(message, 'field');
   await expectPlacement(model, 'horizontal');
   await expect(modelRow).toHaveCSS('border-block-start-width', '1px');

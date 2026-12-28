@@ -133,7 +133,7 @@ onBeforeUnmount(() => {
             <AcornText v-if="!promoted && !reviewPromotion" size="sm"><p>Creates a specialist from the tested configuration for {{ response.name }}.</p></AcornText>
             <AcornForm v-if="!promoted && !reviewPromotion" layout="vertical"><form :id="formId" @submit.prevent="promote">
               <AcornStack>
-                <AcornInput><AcornFormField label="Agent name"><input ref="nameInput" v-model="name" required maxlength="255" :disabled="working"></AcornFormField></AcornInput>
+                <AcornInput><AcornFormField label="Agent name (required)"><input ref="nameInput" v-model="name" required maxlength="255" :disabled="working"></AcornFormField></AcornInput>
                 <AcornTextArea><AcornFormField label="Description (optional)"><textarea v-model="description" rows="3" maxlength="2000" :disabled="working"></textarea></AcornFormField></AcornTextArea>
               </AcornStack>
             </form></AcornForm>

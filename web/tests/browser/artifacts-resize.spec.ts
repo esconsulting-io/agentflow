@@ -14,7 +14,7 @@ test('Artifact intake and its discard confirmation resize without browser errors
   await openArtifacts(page);
   const launcher = page.getByRole('button', { name: 'New artifact', exact: true });
   const intake = page.getByRole('dialog', { name: 'New artifact', exact: true });
-  const name = intake.getByRole('textbox', { name: 'Name', exact: true });
+  const name = intake.getByRole('textbox', { name: 'Name (required)', exact: true });
   const confirmation = page.getByRole('alertdialog', { name: 'Unsaved artifact changes', exact: true });
   const scopeSwitcher = page.getByRole('button', { name: /^Switch scope\. Current:/ });
 
@@ -63,7 +63,7 @@ test('Artifacts browser Back retires its intake without a ResizeObserver loop', 
   await navigation.getByRole('link', { name: 'Artifacts', exact: true }).click();
   await page.getByRole('button', { name: 'New artifact', exact: true }).click();
   const intake = page.getByRole('dialog', { name: 'New artifact', exact: true });
-  const name = intake.getByRole('textbox', { name: 'Name', exact: true });
+  const name = intake.getByRole('textbox', { name: 'Name (required)', exact: true });
   const confirmation = page.getByRole('alertdialog', { name: 'Unsaved artifact changes', exact: true });
 
   await name.fill('History draft');

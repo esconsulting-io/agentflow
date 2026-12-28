@@ -6,6 +6,7 @@ import { AcornModelChip, AcornButton, AcornCheckbox, AcornForm, AcornFormField, 
 import type { MenuSelectDetail } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import AppIcon from "../../AppIcon.vue";
+import LoadingStatus from "../../LoadingStatus.vue";
 import EvaluationConfirmation from "./EvaluationConfirmation.vue";
 import ModelReasoningPicker from "../../ModelReasoningPicker.vue";
 import CreateDialog from "../../CreateDialog.vue";
@@ -255,7 +256,7 @@ function saveConfiguration() {
           :disabled="busy" :choices="judgeChoices" :reasoning-choices="judgeEfforts" default-reasoning="default" />
       </template>
       <AcornCheckbox v-else><label><input v-model="includeUnknown" type="checkbox" :disabled="busy">Include attempts with unknown outcomes</label></AcornCheckbox>
-      <AcornText v-if="loading" size="sm" role="status"><p>Checking retry eligibility…</p></AcornText>
+      <LoadingStatus v-if="loading" message="Checking retry eligibility…" />
       <AcornText v-if="preflight" size="sm"><p>{{ eligibleCount }} eligible<br>Judge <AcornModelChip :model="preflight.judge.model_id" :label="formatModelName(preflight.judge.model_id)" presentation="inline" /><span v-if="preflight.projected_cost_usd"><br>Projected cost {{ formatUsd(Number(preflight.projected_cost_usd)) }}</span></p></AcornText>
       <AcornText v-if="preflight?.budget_status === 'unavailable'" size="sm" role="alert"><p>{{ preflight.budget_unavailable_reason || "Budget is unavailable." }}</p></AcornText>
       <div class="run-actions">
@@ -290,8 +291,8 @@ function saveConfiguration() {
     submit-label="Create agent" :busy="busy" :submit-disabled="!name.trim() || Boolean(qualityWarning && !acceptQuality)"
     :initial-focus="adoptName" :return-focus="configurationMenu" @close="configMode = null">
     <AcornForm v-if="configMode === 'adopt'" layout="vertical"><form :id="adoptFormId" @submit.prevent="saveConfiguration">
-      <AcornStack gap="--acorn-space-md">
-        <AcornInput><AcornFormField label="New agent name"><input ref="adoptName" v-model="name" required :disabled="busy"></AcornFormField></AcornInput>
+      <AcornStack>
+        <AcornInput><AcornFormField label="New agent name (required)"><input ref="adoptName" v-model="name" required :disabled="busy"></AcornFormField></AcornInput>
         <AcornStack v-if="qualityWarning">
           <AcornText size="sm" role="status"><p>{{ qualityWarning }}</p></AcornText>
           <AcornCheckbox><label><input v-model="acceptQuality" type="checkbox" :disabled="busy">I reviewed the failed answers and accept this result.</label></AcornCheckbox>
@@ -306,7 +307,7 @@ function saveConfiguration() {
         <AcornStack>
           <AcornHeading size="sm"><h3 ref="validationHeading" tabindex="-1">Validation question sets</h3></AcornHeading>
           <AcornCheckbox v-for="set in sets" :key="set.id"><label><input v-model="selectedSets" type="checkbox" :value="set.id" :disabled="busy">{{ setTitle(set) }}</label></AcornCheckbox>
-          <AcornInput><AcornFormField label="Validation cost cap (USD)"><input v-model="maxCost" inputmode="decimal" required :disabled="busy"></AcornFormField></AcornInput>
+          <AcornInput><AcornFormField label="Validation cost cap (USD) (required)"><input v-model="maxCost" inputmode="decimal" required :disabled="busy"></AcornFormField></AcornInput>
           <AcornText v-if="configurationError" size="sm" role="alert"><p>{{ configurationError }}</p></AcornText>
           <div class="run-actions">
             <AcornButton variant="secondary" size="sm"><button type="button" :disabled="busy" @click="closeValidation">Close configuration action</button></AcornButton>

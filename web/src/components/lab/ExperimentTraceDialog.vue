@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import ExperimentRunScope from "./ExperimentRunScope.vue";
+import LoadingStatus from "../LoadingStatus.vue";
 import { formatModelName } from "../../lib/model-display";
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { AcornModelChip, AcornBox, AcornButton, AcornCodeViewer, AcornDialog, AcornInformationList, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../AcornTypography";
+import AppIcon from "../AppIcon.vue";
 import type { ExperimentsRepository } from "../../lib/experiments";
 import type { ExperimentResponseTarget, ExperimentTrace, ExperimentTraceDebug } from "../../lib/experiment-responses";
 
@@ -73,10 +75,17 @@ onBeforeUnmount(() => operation?.abort());
     <AcornDialog :open="open" controlled :initial-focus-element="heading" :final-focus-element="returnFocus"
       @dialog-open-change="!$event.detail.open && emit('close')">
       <section data-acorn-dialog-content class="experiment-trace-dialog">
-        <header><AcornHeading size="sm"><h2 ref="heading" data-acorn-dialog-title tabindex="-1">Execution trace</h2></AcornHeading></header>
+        <header>
+          <AcornHeading size="sm"><h2 ref="heading" data-acorn-dialog-title tabindex="-1">Execution trace</h2></AcornHeading>
+          <AcornButton data-acorn-modal-header-close variant="ghost" size="icon-sm">
+            <button type="button" data-acorn-dialog-close aria-label="Close dialog">
+              <AppIcon name="action.close" data-acorn-button-icon="start" />
+            </button>
+          </AcornButton>
+        </header>
         <div data-acorn-dialog-body>
           <AcornBox><AcornStack>
-            <AcornText v-if="loading" role="status"><p>Loading saved trace…</p></AcornText>
+            <LoadingStatus v-if="loading" message="Loading saved trace…" />
             <template v-else-if="error">
               <AcornText role="alert"><p>{{ error }}</p></AcornText>
               <AcornButton variant="secondary" size="sm"><button type="button" @click="load">Retry trace</button></AcornButton>
@@ -120,15 +129,14 @@ onBeforeUnmount(() => operation?.abort());
                   </template>
                 </AcornStack>
               </div>
-              <AcornButton v-if="repository.getResponseDebug && !debug" variant="secondary" size="sm">
-                <button type="button" :disabled="debugLoading" @click="loadDebug">{{ debugLoading ? 'Loading debug details…' : 'Load debug details' }}</button>
+              <AcornButton v-if="repository.getResponseDebug && !debug" variant="secondary" size="sm" :loading="debugLoading">
+                <button type="button" :disabled="debugLoading" @click="loadDebug">Load debug details</button>
               </AcornButton>
               <AcornText v-if="debugError" role="status" size="sm"><p>{{ debugError }}</p></AcornText>
               <AcornText v-else-if="debug && !debug.length" role="status" size="sm"><p>No debug details were recorded for this response.</p></AcornText>
             </template>
           </AcornStack></AcornBox>
         </div>
-        <footer class="experiment-dialog-actions"><AcornButton variant="secondary" size="sm"><button type="button" data-acorn-dialog-close>Close</button></AcornButton></footer>
       </section>
     </AcornDialog>
   </Teleport>

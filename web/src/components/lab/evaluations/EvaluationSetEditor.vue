@@ -714,7 +714,7 @@ async function accept() {
     :environment="value.eval_environment" :editable="editable && !set.questions[0]?.turns[0]?.reviewed_turn_count" :disabled="fieldsLocked"
     @open="openQuestion" @add="addQuestion" @add-follow-up="addFollowUp" @import="openImport">
     <template v-if="!set.questions[0]?.turns[0]?.reviewed_turn_count" #settings>
-      <AcornStack gap="--acorn-space-sm" role="group" aria-label="Evaluation environment settings">
+      <AcornStack role="group" aria-label="Evaluation environment settings">
         <AcornForm v-if="editable" layout="vertical" control-size="md">
           <form :id="formId" @submit.prevent="save">
             <EvaluationEnvironmentPicker v-model="environment" label="Question set environment"
@@ -750,12 +750,12 @@ async function accept() {
             </fieldset>
           </AcornRadioGroup>
           <Teleport :to="panelTargets?.name ?? 'body'" :disabled="!panelTargets">
-            <AcornInput><AcornFormField label="Name">
+            <AcornInput><AcornFormField label="Name (required)">
               <input v-model="value.name" :form="formId" maxlength="255" required placeholder="Name the question set"
                 :readonly="!editable || !!recovery" :disabled="busy">
             </AcornFormField></AcornInput>
           </Teleport>
-          <AcornStack v-if="editable && catalogCreation" gap="--acorn-space-sm" role="group" aria-label="Evaluation environment settings">
+          <AcornStack v-if="editable && catalogCreation" role="group" aria-label="Evaluation environment settings">
             <EvaluationEnvironmentPicker v-model="environment" label="Question set environment"
               :choices="environmentChoices(value.eval_environment)" :disabled="fieldsLocked"
               :loading="environmentLoading" :failed="environmentError" :retry="loadEnvironments" />
@@ -799,15 +799,15 @@ async function accept() {
       <AcornForm v-if="draftEdit" layout="vertical" control-size="md">
         <form :id="draftQuestionFormId" @submit.prevent="applyDraftQuestion">
           <AcornStack>
-            <AcornStack v-for="(turn, index) in draftEdit.question.turns" :key="index" gap="--acorn-space-sm">
+            <AcornStack v-for="(turn, index) in draftEdit.question.turns" :key="index">
               <AcornTextArea>
-                <AcornFormField :label="index === 0 ? 'Question' : `Follow-up ${index}`" :error-message="draftTurnLengthError(turn.question)">
+                <AcornFormField :label="index === 0 ? 'Question (required)' : `Follow-up ${index} (required)`" :error-message="draftTurnLengthError(turn.question)">
                   <textarea v-model="turn.question" rows="3" required :readonly="!editable || fieldsLocked"
                     placeholder="Enter a question"></textarea>
                 </AcornFormField>
               </AcornTextArea>
               <AcornTextArea>
-                <AcornFormField :label="index === 0 ? 'Expected answer' : `Expected answer for follow-up ${index}`" :error-message="draftTurnLengthError(turn.expected_answer)">
+                <AcornFormField :label="index === 0 ? 'Expected answer (required)' : `Expected answer for follow-up ${index} (required)`" :error-message="draftTurnLengthError(turn.expected_answer)">
                   <textarea v-model="turn.expected_answer" rows="3" required :readonly="!editable || fieldsLocked"
                     placeholder="Enter the expected answer"></textarea>
                 </AcornFormField>
@@ -857,7 +857,7 @@ async function accept() {
     </AcornStack>
   </Teleport>
   <Teleport v-if="set && actionsTarget" :to="actionsTarget">
-    <AcornStack direction="inline" gap="--acorn-space-sm">
+    <AcornStack direction="inline">
       <AcornMenu label="Question set actions" placement="bottom-end" @menu-select="selectRecordAction">
         <AcornButton variant="secondary" size="sm">
           <button ref="actionsButton" type="button" data-acorn-menu-trigger aria-label="More actions" :aria-description="deleteDisabledReason">
@@ -912,7 +912,7 @@ async function accept() {
     :initial-focus="nameInput" :return-focus="actionsButton" @close="recordDialog = null">
     <AcornForm layout="vertical" control-size="md">
       <form :id="renameFormId" @submit.prevent="applyName">
-        <AcornInput><AcornFormField label="Name"><input ref="nameInput" v-model="rename" maxlength="255" required></AcornFormField></AcornInput>
+        <AcornInput><AcornFormField label="Name (required)"><input ref="nameInput" v-model="rename" maxlength="255" required></AcornFormField></AcornInput>
       </form>
     </AcornForm>
   </CreateDialog>

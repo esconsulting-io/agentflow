@@ -108,7 +108,7 @@ test("sdk/config.agents.configure.specialist-name", async ({ page, context }) =>
   await page.getByRole("link", { name: "specialist-internal", exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/${specialistId}/config`));
   await enterAgentEdit(page);
-  const name = textbox(page, "Specialist name");
+  const name = textbox(page, "Specialist name (required)");
   await expect(name).toHaveValue("specialist-internal");
   const since = mark(api);
   await name.fill("renamed-specialist");await save(page);
@@ -122,9 +122,9 @@ test("sdk/config.agents.configure.specialist-name", async ({ page, context }) =>
   await page.getByRole("link", { name: "Back to agents", exact: true }).click();
   const row = page.getByRole("link", { name: "renamed-specialist", exact: true });
   await expect(row).toBeVisible();await expect(row).toHaveAttribute("href", new RegExp(specialistId));
-  await row.click();await expect(textbox(page, "Specialist name")).toHaveValue("renamed-specialist");
+  await row.click();await expect(textbox(page, "Specialist name (required)")).toHaveValue("renamed-specialist");
   await expect(page).toHaveURL(new RegExp(`/${specialistId}/config`));
-  expect(await reloadAndReadBack(page, api, async reloaded => { await expect(textbox(reloaded, "Specialist name")).toHaveValue("renamed-specialist");return textbox(reloaded, "Specialist name").inputValue(); })).toBe("renamed-specialist");
+  expect(await reloadAndReadBack(page, api, async reloaded => { await expect(textbox(reloaded, "Specialist name (required)")).toHaveValue("renamed-specialist");return textbox(reloaded, "Specialist name (required)").inputValue(); })).toBe("renamed-specialist");
   expect(warnings).toEqual([]);
 });
 
@@ -169,19 +169,19 @@ test("sdk/config.agents.configure.icon", async ({ page, context }) => {
 test("sdk/config.agents.configure.display-name", async ({ page, context }) => {
   const api = await openEdit(page, context);
   const since = mark(api);
-  await expect(textbox(page, "Specialist name")).toHaveValue("specialist-internal");
-  await textbox(page, "Name").fill("Visible override");await save(page);
+  await expect(textbox(page, "Specialist name (required)")).toHaveValue("specialist-internal");
+  await textbox(page, "Name (required)").fill("Visible override");await save(page);
   await expectCalls(api, displayNamePut, 1, since);
   expect(await expectBody(api, displayNamePut, since)).toEqual({ display_name_override: "Visible override" });
   // Only the override was written: the internal name and the label are untouched.
   expect(callsTo(api, specialistPatch, since)).toHaveLength(1);
   expect(api.sub.name).toBe("specialist-internal");expect(api.sub.label).toBe("SDK Specialist");expect(api.sub.id).toBe(specialistId);
   await expect(page.locator("#agents-page-heading")).toContainText("Visible override");
-  await expect(textbox(page, "Specialist name")).toHaveValue("specialist-internal");
+  await expect(textbox(page, "Specialist name (required)")).toHaveValue("specialist-internal");
   await reloadAndReadBack(page, api, async reloaded => {
     await expect(reloaded.locator("#agents-page-heading")).toContainText("Visible override");
-    await expect(textbox(reloaded, "Name")).toHaveValue("Visible override");
-    await expect(textbox(reloaded, "Specialist name")).toHaveValue("specialist-internal");
+    await expect(textbox(reloaded, "Name (required)")).toHaveValue("Visible override");
+    await expect(textbox(reloaded, "Specialist name (required)")).toHaveValue("specialist-internal");
   });
   await expect(page).toHaveURL(new RegExp(`/${specialistId}/config`));
 });
@@ -192,14 +192,14 @@ test("sdk/config.agents.configure.identity-validation", async ({ page, context, 
   try {
     const api = await openEdit(second.page, second.context);
     const long = "n".repeat(60), since = mark(api);
-    await expect(textbox(second.page, "Specialist name")).not.toHaveAttribute("maxlength", "50");
-    await textbox(second.page, "Specialist name").fill(long);await textbox(second.page, "Description").fill("D".repeat(501));
+    await expect(textbox(second.page, "Specialist name (required)")).not.toHaveAttribute("maxlength", "50");
+    await textbox(second.page, "Specialist name (required)").fill(long);await textbox(second.page, "Description").fill("D".repeat(501));
     api.failures.set(specialistPatch, 422);
     await saveRefused(second.page);
     await expectCalls(api, specialistPatch, 1, since);
     expect(await expectBody(api, specialistPatch, since)).toEqual({ name: long, description: "D".repeat(501) });
     await expect(main(second.page).getByRole("alert").filter({ hasText: "Couldn’t save changes. Your unsaved changes are still available." })).toBeVisible();
-    await expect(textbox(second.page, "Specialist name")).toHaveValue(long);
+    await expect(textbox(second.page, "Specialist name (required)")).toHaveValue(long);
     await expect(textbox(second.page, "Description")).toHaveValue("D".repeat(501));
     expect(api.sub.name).toBe("specialist-internal");
     // Recovery: once the backend accepts it, the same draft saves.
@@ -213,7 +213,7 @@ test("sdk/config.agents.configure.main-identity", async ({ page, context }) => {
   const api = await openMain(page, context, withModels([ready, other], "model-ready"));
   for (const mode of ["read", "edit"] as const) {
     if (mode === "edit") { await enterAgentEdit(page);await expect(textbox(page, "Description")).toBeEditable(); }
-    await expect(textbox(page, "Specialist name")).toHaveCount(0);
+    await expect(textbox(page, "Specialist name (required)")).toHaveCount(0);
     await expect(picker(page, "Icon")).toBeEnabled();
     await expect(toggle(page, "Requires approval")).toHaveCount(0);
     await expect(main(page).getByText("Parent agents", { exact: true })).toHaveCount(0);
@@ -687,7 +687,7 @@ test("p02/a second Save after a partly reflected save keeps the model that was s
 
 test("p02/a blank specialist name is refused on its field, and a trailing space is not kept", async ({ page, context }) => {
   const api = await openEdit(page, context);
-  const name = textbox(page, "Specialist name"), since = mark(api);
+  const name = textbox(page, "Specialist name (required)"), since = mark(api);
   await name.fill("   ");await saveRefused(page);
   await expect(main(page).getByText("Enter a specialist name.", { exact: true })).toBeVisible();
   await expect(name).toHaveAttribute("aria-invalid", "true");
@@ -781,7 +781,7 @@ test("p02/Config fields share presentation across generated and direct controls"
   await expect(form).toHaveAttribute("data-acorn-field-layout", "horizontal");
   await expect(form.locator("acorn-content-section[layout=split]")).toHaveCount(0);
   const controls = [
-    textbox(page, "Name"),
+    textbox(page, "Name (required)"),
     textbox(page, "Description"),
     main(page).getByRole("combobox", { name: "Parent agents", exact: true }),
     textbox(page, "Child agents"),
@@ -907,14 +907,14 @@ test("p02/Go to opens Config from another section, and focuses the refused field
   const api = await openEdit(page, context, withModels([ready, other], "model-other"));
   const sections = page.getByRole("navigation", { name: "Agent sections" }), since = mark(api);
   // A blank specialist name, saved from Tools.
-  await textbox(page, "Specialist name").fill("   ");
+  await textbox(page, "Specialist name (required)").fill("   ");
   await sections.getByRole("link", { name: /^Tools/ }).click();await expect(sections.getByRole("link", { name: /^Tools/ })).toHaveAttribute("aria-current", "page");
   await saveRefused(page);
   await main(page).getByRole("button", { name: "Go to Specialist name", exact: true }).click();
   await expect(sections.getByRole("link", { name: /^Agent Settings/ })).toHaveAttribute("aria-current", "page");
-  await expect(textbox(page, "Specialist name")).toBeFocused();await expect(textbox(page, "Specialist name")).toBeInViewport({ ratio: 1 });
+  await expect(textbox(page, "Specialist name (required)")).toBeFocused();await expect(textbox(page, "Specialist name (required)")).toBeInViewport({ ratio: 1 });
   // An effort the model lacks: Go to lands on the Reasoning effort control, not its hidden native select.
-  await textbox(page, "Specialist name").fill("specialist-internal");
+  await textbox(page, "Specialist name (required)").fill("specialist-internal");
   await choose(page, "Reasoning effort", "Medium");await expandStyleMemory(page);await toggle(page, "Auto-recall past conversations").scrollIntoViewIfNeeded();
   await saveRefused(page);
   await main(page).getByRole("button", { name: "Go to Reasoning effort", exact: true }).click();

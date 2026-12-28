@@ -45,7 +45,7 @@ async function removalAction(event: CustomEvent<ConfirmationDialogActionDetail>)
     <AcornEmptyState v-else :value="{ heading: 'No files yet', headingLevel: 4, description: 'Add a file to start editing this bundle.' }" />
     <AcornButton v-if="!adding" variant="secondary" size="sm"><button ref="addButton" type="button" :disabled="disabled" @click="openAdd">Add file</button></AcornButton>
     <div v-else role="group" aria-label="New file"><AcornStack>
-      <AcornInput><AcornFormField label="New file path" :error-message="error"><input ref="pathInput" dir="ltr" :value="path" :disabled="disabled" :aria-invalid="error ? 'true' : undefined" placeholder="path/to/file.txt" @input="path = ($event.target as HTMLInputElement).value;error = ''" @keydown.enter.prevent="createFile" /></AcornFormField></AcornInput>
+      <AcornInput><AcornFormField label="New file path (required)" :error-message="error"><input ref="pathInput" dir="ltr" aria-required="true" :value="path" :disabled="disabled" :aria-invalid="error ? 'true' : undefined" placeholder="path/to/file.txt" @input="path = ($event.target as HTMLInputElement).value;error = ''" @keydown.enter.prevent="createFile" /></AcornFormField></AcornInput>
       <div class="skills-file-actions">
         <AcornButton variant="secondary" size="sm"><button type="button" :disabled="disabled" @click="cancelAdd">Cancel</button></AcornButton>
         <AcornButton variant="primary" size="sm"><button type="button" :disabled="disabled" @click="createFile">Create</button></AcornButton>

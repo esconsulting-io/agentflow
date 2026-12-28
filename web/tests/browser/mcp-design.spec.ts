@@ -36,9 +36,9 @@ test('removing a header with the keyboard keeps focus in the header editor',asyn
 });
 test('invalid endpoint and icon explain the refusal at the affected field',async({page})=>{
  await installMcpSettings(page);await page.goto('/configuration/tools?section=mcp-servers');await addMcpVia(page,'Custom');await fillCreate(page);
- await panel(page).getByLabel('Endpoint URL',{exact:true}).fill('http://docs.example.invalid/mcp');
+ await panel(page).getByLabel('Endpoint URL (required)',{exact:true}).fill('http://docs.example.invalid/mcp');
  await expect(panel(page).getByText('Use an HTTPS URL without leading or trailing spaces.',{exact:true})).toBeVisible();await expect(panel(page).getByRole('button',{name:'Create MCP',exact:true})).toBeDisabled();
- await panel(page).getByLabel('Endpoint URL',{exact:true}).fill('https://docs.example.invalid/mcp');await panel(page).getByLabel('Icon',{exact:true}).fill('http://example.invalid/icon.svg');await panel(page).getByRole('button',{name:'Create MCP',exact:true}).click();
+ await panel(page).getByLabel('Endpoint URL (required)',{exact:true}).fill('https://docs.example.invalid/mcp');await panel(page).getByLabel('Icon',{exact:true}).fill('http://example.invalid/icon.svg');await panel(page).getByRole('button',{name:'Create MCP',exact:true}).click();
  await expect(panel(page).getByLabel('Icon',{exact:true})).toHaveAttribute('aria-invalid','true');await expect(panel(page).getByLabel('Icon',{exact:true})).toBeFocused();
 });
 test('saved MCP tools retry keeps settings and credentials and does not run Test',async({page})=>{
@@ -50,7 +50,7 @@ test('long MCP names keep the narrow editor usable at enlarged text',{ tag: '@re
  const api=await installMcpSettings(page),name='International onboarding '+'UnbrokenProviderIdentifier'.repeat(10);api.servers.get('static-server')!.display_name=name;api.sync();await page.setViewportSize({width:390,height:844});await page.goto('/configuration/tools?section=mcp-servers');
  const identity=page.getByRole('button',{name:'Manage '+name,exact:true});await identity.focus();await expect(page.getByRole('tooltip')).toContainText(name);
  await identity.press('Enter');await openMcpSettings(page);await page.evaluate(()=>document.documentElement.style.fontSize='200%');
- await panel(page).getByLabel('Display name',{exact:true}).focus();await expect(panel(page).getByLabel('Display name',{exact:true})).toBeInViewport();await expect(panel(page).getByRole('button',{name:'Save',exact:true})).toHaveCount(0);await panel(page).getByLabel('Description',{exact:true}).fill('Unsaved editor preview');await panel(page).getByRole('button',{name:'Save',exact:true}).focus();await expect(panel(page).getByRole('button',{name:'Save',exact:true})).toBeInViewport();
+ await panel(page).getByLabel('Display name (required)',{exact:true}).focus();await expect(panel(page).getByLabel('Display name (required)',{exact:true})).toBeInViewport();await expect(panel(page).getByRole('button',{name:'Save',exact:true})).toHaveCount(0);await panel(page).getByLabel('Description',{exact:true}).fill('Unsaved editor preview');await panel(page).getByRole('button',{name:'Save',exact:true}).focus();await expect(panel(page).getByRole('button',{name:'Save',exact:true})).toBeInViewport();
  const bounds=await panel(page).boundingBox();expect(bounds!.height).toBeGreaterThan(750);expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(390);await page.screenshot({path:testInfo.outputPath('mcp-narrow-200.png')});
 });
 

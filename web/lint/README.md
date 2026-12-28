@@ -2,6 +2,8 @@
 
 The app pins `@es-agentflow/acorn-ui-lint` at the same published **0.87.36** release as the runtime packages and enables its complete recommended ESLint and Stylelint configurations. This includes `acorn/supporting-copy-has-an-anchor` and `acorn/metadata-matches-header-scope`. The shared package owns its rule implementation and rule fixtures. The app keeps its stricter geometry, palette, interaction-state, inline-style and icon policies in the two root configs.
 
+The app has two local ESLint plugins in `scripts/eslint/`. `standalone-ui` holds design rules that Acorn doesn't check yet; each one moves into Acorn and is deleted here once Acorn publishes it. `routed-views` checks views against the app's own route and composition registry, so it stays, and [acorn-onboarding.json](../acorn-onboarding.json) records why. Both share the template helpers in `vue-template.mjs`.
+
 Install the lint package using the [app setup steps](../README.md#run-locally). The [lint package record](../docs/workflows/acorn-lint-candidate.json) records its release revision and registry integrity.
 
 | Command | Behavior |
@@ -10,7 +12,7 @@ Install the lint package using the [app setup steps](../README.md#run-locally). 
 | `pnpm lint:js` / `pnpm lint:css` | Run one tool. |
 | `pnpm lint:rules:test` | Exercise the installed package through the actual app configs: reject invalid Vue/CSS and accept the supported patterns. |
 
-The existing frontend CI runs consumer checks and lint before building. Temporary shared-rule copies and their duplicate fixtures are removed. Rule messages cite the shared catalog or the app's [rule manifest](../.agents/skills/acorn-ui-product-design-extension/rules.json).
+The existing frontend CI runs consumer checks and lint before building. Temporary shared-rule copies and their duplicate fixtures are removed. Rule messages cite Acorn's product-design rule ids.
 
 ESLint records existing loading feedback ownership violations in `eslint-suppressions.json` and rejects new violations above the recorded count for each file.
 

@@ -4,8 +4,8 @@ export async function addFirstManualQuestion(page: Page, question: string, expec
   await page.getByText("Add manually", { exact: true }).click();
   await page.getByRole("button", { name: "Add first question", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Add question", exact: true });
-  await dialog.getByRole("textbox", { name: "Question", exact: true }).fill(question);
-  await dialog.getByRole("textbox", { name: "Expected answer", exact: true }).fill(expectedAnswer);
+  await dialog.getByRole("textbox", { name: "Question (required)", exact: true }).fill(question);
+  await dialog.getByRole("textbox", { name: "Expected answer (required)", exact: true }).fill(expectedAnswer);
   await dialog.getByRole("button", { name: "Add question", exact: true }).click();
   await expect(dialog).toBeHidden();
 }

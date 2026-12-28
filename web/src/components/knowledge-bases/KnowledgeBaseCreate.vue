@@ -180,7 +180,7 @@ watch(()=>props.validationAttempt,async()=>{
   <CreateFormSections>
    <AcornContentSection>
     <AcornHeading slot="heading" size="lg"><h3>Source</h3></AcornHeading>
-    <AcornStack gap="--acorn-space-md">
+    <AcornStack>
      <AcornRadioGroup appearance="tiles" orientation="horizontal">
       <fieldset data-acorn-fieldset :disabled="busy||blocked">
        <legend class="sr-only">Source</legend>
@@ -208,7 +208,7 @@ watch(()=>props.validationAttempt,async()=>{
    <div v-show="detailsVisible" class="kb-create-details" :aria-hidden="!detailsVisible">
     <AcornContentSection>
      <AcornHeading slot="heading" size="lg"><h3>Details</h3></AcornHeading>
-     <AcornStack gap="--acorn-space-md">
+     <AcornStack>
       <template v-if="suggestSettings && canSuggest">
        <AcornButton v-if="suggestionState!=='applied'" variant="secondary" size="sm">
         <button type="button" :disabled="!!pending" @click="suggest">{{ pending ? 'Suggesting settings…' : 'Suggest settings with AI' }}</button>
@@ -218,7 +218,7 @@ watch(()=>props.validationAttempt,async()=>{
        </AcornInlineAlert>
        <AcornText v-else size="sm" role="status"><p>{{ suggestionState==='applied' ? 'Review the suggested details and indexing settings before creating.' : 'Sends a text sample to your workspace model. AI usage applies.' }}</p></AcornText>
       </template>
-      <AcornInput><AcornFormField label="Name" :error-message="errors.name??''">
+      <AcornInput><AcornFormField label="Name (required)" :error-message="errors.name??''">
        <input name="name" required :value="draft.name" @input="common('name',$event)">
       </AcornFormField></AcornInput>
       <AcornTextArea><AcornFormField label="Description" :error-message="errors.description??''">
@@ -276,7 +276,7 @@ watch(()=>props.validationAttempt,async()=>{
       </AcornFormField></AcornInput>
      </AcornStack>
     </AcornContentSection>
-    <AcornStack gap="--acorn-space-sm">
+    <AcornStack>
      <CreateFormDisclosure v-model:open="appearanceOpen" label="Appearance settings" :summary="`${draft.icon || 'No icon'} · ${draft.iconColor || 'Default color'}`">
       <AcornConfigurationForm :configuration="appearance" mode="edit" @configuration-change="appearanceChange" />
      </CreateFormDisclosure>
@@ -293,8 +293,8 @@ watch(()=>props.validationAttempt,async()=>{
     <p>{{ error }}</p>
    </div>
    <div v-if="canCheck" data-acorn-inline-alert-actions>
-    <AcornButton variant="secondary" size="sm">
-     <button type="button" :disabled="checking" @click="emit('check')">{{ checking?'Checking…':'Check creation status' }}</button>
+    <AcornButton variant="secondary" size="sm" :loading="checking">
+     <button type="button" :disabled="checking" @click="emit('check')">Check creation status</button>
     </AcornButton>
    </div>
   </AcornInlineAlert></AcornStack>

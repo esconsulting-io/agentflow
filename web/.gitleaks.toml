@@ -6,3 +6,11 @@ description = "Content digests and field identifiers, not credentials"
 paths = ['''^(?:web/)?scripts/comment-baseline\.json$''']
 regexTarget = "line"
 regexes = ['''"keyDigest":\s*"[a-f0-9]{64}"''', '''key: "p\d{2}\.[A-Za-z]+"''']
+
+[[allowlists]]
+description = "Domain map field identifiers such as \"key\": \"p95_duration_ms\", not credentials"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^(?:web/)?src/lib/domain-map\.json$''']
+regexTarget = "line"
+regexes = ['''^\s*"key":\s*"[a-z][a-z0-9_]*",?$''']

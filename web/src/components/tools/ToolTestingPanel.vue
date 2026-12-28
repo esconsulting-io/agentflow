@@ -13,6 +13,7 @@ import { beginToolRun, finishToolRun, pendingToolRun } from '../../lib/tools-ope
 import { ToolsOperationError } from '../../lib/tool-settings';
 import type { ToolSettings } from '../../lib/tool-settings';
 import { formatToolTestJson, parseToolTestJson, toolTestArguments, toolTestFields } from '../../lib/tool-test-fields';
+import { withRequiredLabels } from '../../lib/required-label';
 
 const props = defineProps<{ open: boolean; tool: CatalogRow; host: ToolsHost; repository: ToolsCatalogRepository; contextKey: string }>();
 const emit = defineEmits<{ close: [] }>();
@@ -21,7 +22,7 @@ const inputsLoading = ref(false), inputsReady = ref(false);
 const fields = computed(() => toolTestFields(currentTool.value?.inputSchema ?? props.tool.toolInfo?.inputSchema ?? {}));
 const initialValues = computed(() => Object.fromEntries(fields.value.map(field => [field.control.key, field.initial])));
 const values = ref<ConfigurationValues>({});
-const configuration = computed<ConfigurationFormConfiguration>(() => ({
+const configuration = computed<ConfigurationFormConfiguration>(() => withRequiredLabels({
   fields: fields.value.map(field => field.control), values: values.value, defaults: initialValues.value,
 }));
 const inputTab = ref<'fields' | 'json'>('fields');
@@ -136,7 +137,7 @@ defineExpose({ busy, focusHeading: () => testHeading.value?.focus({ preventScrol
   <AcornPanel :label="`Test ${props.tool.name}`" dismiss-action="close" dismiss-label="Close tool test" dismiss-icon-only @panel-dismiss-request="!busy && emit('close')">
     <AcornHeading slot="header" size="sm"><h3 ref="testHeading" tabindex="-1">Test {{ props.tool.name }}</h3></AcornHeading>
     <AcornBox inset="md">
-      <AcornStack gap="--acorn-space-lg">
+      <AcornStack>
         <AcornContentSection>
           <AcornHeading slot="heading" size="sm"><h4>Agent Used for Test</h4></AcornHeading>
           <AcornBadge v-if="target" data-agent-identity>{{ agentName }}</AcornBadge>
@@ -153,7 +154,7 @@ defineExpose({ busy, focusHeading: () => testHeading.value?.focus({ preventScrol
                 </div>
                 <div data-acorn-tabs-panels class="tool-input-panels">
                   <section data-acorn-tabs-panel="fields">
-                    <AcornStack gap="--acorn-space-sm">
+                    <AcornStack>
                       <AcornInlineAlert v-if="unsyncedJson" tone="info"><div data-acorn-inline-alert-message><p>The JSON tab has edits that are not reflected in these fields.</p></div></AcornInlineAlert>
                       <AcornInlineAlert v-if="inputLoadError" tone="critical" announcement="assertive"><div data-acorn-inline-alert-message role="alert"><p>{{ inputLoadError }}</p></div></AcornInlineAlert>
                       <template v-else-if="inputsLoading"><AcornLoadingIndicator aria-hidden="true" /><AcornText size="sm" role="status"><p>Loading tool inputs…</p></AcornText></template>

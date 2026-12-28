@@ -410,8 +410,8 @@ holdStartupWhile(() => busy.value);
                 <div data-acorn-settings-rows>
                   <AcornConfigurationForm v-if="switchConfiguration" ref="switchForm" :configuration="switchConfiguration" layout="sectioned" mode="edit" @configuration-change="changeSwitches" />
                   <AcornInput>
-                    <AcornFormField label="Conversation title refresh interval" width="small" help-text="Refresh the title after this many messages. Titles you rename stay unchanged." :error-message="invalidInterval ? 'Enter a whole number of 1 or greater.' : undefined">
-                      <input ref="intervalInput" :value="interval" type="number" inputmode="numeric" min="1" step="1" :aria-invalid="invalidInterval || undefined" :disabled="blocked || !snapshot.canSetPreferences" @input="interval = ($event.target as HTMLInputElement).value; invalidInterval = false" />
+                    <AcornFormField label="Conversation title refresh interval (required)" width="small" help-text="Refresh the title after this many messages. Titles you rename stay unchanged." :error-message="invalidInterval ? 'Enter a whole number of 1 or greater.' : undefined">
+                      <input ref="intervalInput" :value="interval" type="number" inputmode="numeric" min="1" step="1" required :aria-invalid="invalidInterval || undefined" :disabled="blocked || !snapshot.canSetPreferences" @input="interval = ($event.target as HTMLInputElement).value; invalidInterval = false" />
                     </AcornFormField>
                   </AcornInput>
                   <AcornFormField v-if="!tenantPreferences" label="Chat background">
@@ -452,7 +452,7 @@ holdStartupWhile(() => busy.value);
         <AcornStack v-if="snapshot.identity && snapshot.canSetIdentity">
           <AcornForm layout="horizontal" control-size="md">
             <form data-acorn-settings-widths :id="`${id}-identity-form`" novalidate @submit.prevent="saveIdentity">
-              <AcornInput><AcornFormField label="Agent display name" :help-text="`Default name: ${snapshot.identity.default_display_name}. Save to update the main agent’s name in Chat for everyone in ${snapshot.tenant}.`" :error-message="invalidName ? 'Enter a display name.' : undefined">
+              <AcornInput><AcornFormField label="Agent display name (required)" :help-text="`Default name: ${snapshot.identity.default_display_name}. Save to update the main agent’s name in Chat for everyone in ${snapshot.tenant}.`" :error-message="invalidName ? 'Enter a display name.' : undefined">
                 <input ref="nameInput" v-model="name" type="text" placeholder="e.g. Support assistant" maxlength="255" required :aria-invalid="invalidName || undefined" :disabled="blocked" @input="invalidName = false" />
               </AcornFormField></AcornInput>
             </form>

@@ -10,14 +10,14 @@ const imported=(page:Page)=>page.getByRole('dialog',{name:'New skill',exact:true
 async function discardChanges(page:Page){await page.getByRole('alertdialog',{name:'Unsaved skill changes',exact:true}).getByRole('button',{name:'Discard changes',exact:true}).click();}
 async function openSaved(page:Page){await page.goto('/configuration/skills');await page.getByRole('button',{name:'Open appointment-scheduling',exact:true}).click();await expect(saved(page)).toContainText('Saved appointment guidance.');}
 async function edit(page:Page){await openSaved(page);await saved(page).getByRole('button',{name:'Edit',exact:true}).click();await expect(editor(page).getByRole('textbox',{name:'Description',exact:true})).toBeVisible();}
-async function create(page:Page){await page.goto('/configuration/skills');await page.getByRole('button',{name:'Create',exact:true}).click();const chooser=await openSkillFileChooser(page);await chooser.setFiles(skillPackage);await expect(imported(page).getByRole('textbox',{name:'Name',exact:true})).toBeVisible();}
+async function create(page:Page){await page.goto('/configuration/skills');await page.getByRole('button',{name:'Create',exact:true}).click();const chooser=await openSkillFileChooser(page);await chooser.setFiles(skillPackage);await expect(imported(page).getByRole('textbox',{name:'Name (required)',exact:true})).toBeVisible();}
 
 test('local/skill.editor.open',async({page})=>{
  const api=await installSkillEditor(page);let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});api.beforeFile=()=>gate;
  await openSaved(page);const button=saved(page).getByRole('button',{name:'Edit',exact:true});await button.click();
  await expect(button).toBeDisabled();await expect.poll(()=>api.fileReads.length).toBe(2);await expect(editor(page)).toHaveCount(0);
  release();await expect(editor(page).getByRole('heading',{name:'Edit appointment-scheduling',exact:true})).toBeVisible();
- await expect(editor(page).getByRole('textbox',{name:'Name',exact:true})).toHaveCount(0);
+ await expect(editor(page).getByRole('textbox',{name:'Name (required)',exact:true})).toHaveCount(0);
  expect(api.fileReads.sort()).toEqual(['skill-A:references/guide.md','skill-A:scripts/check.py']);expect(api.creates).toEqual([]);
 });
 
@@ -27,7 +27,7 @@ test('local/skill.editor.prepare-error',async({page})=>{
 });
 
 test('local/skill.editor.name',async({page})=>{
- const api=await installSkillEditor(page);await create(page);const name=imported(page).getByRole('textbox',{name:'Name',exact:true}),save=imported(page).getByRole('button',{name:'Save',exact:true});
+ const api=await installSkillEditor(page);await create(page);const name=imported(page).getByRole('textbox',{name:'Name (required)',exact:true}),save=imported(page).getByRole('button',{name:'Save',exact:true});
  for(const invalid of ['','Appointment','two--hyphens','-leading','trailing-','with space']){await name.fill(invalid);await expect(save).toBeDisabled();}
  await name.fill('  valid-2  ');await expect(save).toBeEnabled();expect(api.creates).toEqual([]);
 });

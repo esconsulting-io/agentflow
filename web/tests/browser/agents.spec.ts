@@ -344,7 +344,7 @@ test("local/config.agents.detail.header stays visible at narrow widths", async (
   await expect(breadcrumb.getByText("Agents", { exact: true })).toBeVisible();
   await expect(breadcrumb.getByRole("link", { name: "Back to agents", exact: true })).toBeVisible();
   await expect(page.locator("#agents-page-heading")).toBeVisible();
-  await expect(page.getByRole("textbox", { name: "Name", exact: true })).toBeEditable();
+  await expect(page.getByRole("textbox", { name: "Name (required)", exact: true })).toBeEditable();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 test("local/config.agents.breadcrumb and heading retain their Acorn type scales", async ({ page }) => {
@@ -457,15 +457,15 @@ test("preview Instructions opens the full prompt and saves edited prompt blocks"
   await page.getByRole("button", { name: "Open Prompt Builder", exact: true }).click();
   await page.getByRole("button", { name: "Create block", exact: true }).click();
   const form = page.getByRole("dialog", { name: "New prompt block", exact: true });
-  await form.getByRole("textbox", { name: "Block ID", exact: true }).fill("booking_policy");
-  await form.getByRole("textbox", { name: "Prompt text", exact: true }).fill("Confirm the appointment window.");
+  await form.getByRole("textbox", { name: "Block ID (required)", exact: true }).fill("booking_policy");
+  await form.getByRole("textbox", { name: "Prompt text (required)", exact: true }).fill("Confirm the appointment window.");
   await form.getByRole("button", { name: "Add to prompt", exact: true }).click();
   await expect(form).toBeHidden();
   const library = page.getByRole("region", { name: "Block library", exact: true });
   await expect(library.getByRole("checkbox", { name: "Booking Policy", exact: true })).toBeChecked();
   await library.getByRole("button", { name: "View Booking Policy details", exact: true }).click();
   const updated = "Confirm the appointment window and timezone.";
-  await page.getByRole("textbox", { name: "Prompt text", exact: true }).fill(updated);
+  await page.getByRole("textbox", { name: "Prompt text (required)", exact: true }).fill(updated);
   await page.getByRole("button", { name: "Close block details", exact: true }).click();
   await page.getByRole("tab", { name: "Preview", exact: true }).click();
   await expect(page.getByRole("group", { name: "Draft preview", exact: true })).toContainText(updated);
@@ -478,7 +478,7 @@ test("preview Instructions opens the full prompt and saves edited prompt blocks"
 
 test("agent drafts survive section changes, save separately, and guard Back to agents", async ({ page }) => {
   await open(page);await enterAgentEdit(page);
-  const name = page.getByRole("textbox", { name: "Name", exact: true });
+  const name = page.getByRole("textbox", { name: "Name (required)", exact: true });
   await name.fill("Scheduling");await name.pressSequentially(" draft");await expect(name).toBeFocused();
   const sections = page.getByRole("navigation", { name: "Agent sections" });
   await sections.getByRole("link", { name: /^Instructions/ }).click();
@@ -538,8 +538,8 @@ test("local/config.agents.detail.unavailable", async ({ page }) => {
 });
 
 test("browser Back with a dirty agent can be declined without losing history or the draft", async ({ page }) => {
-  await open(page);await page.getByRole("textbox", { name: "Name", exact: true }).fill("Browser-back draft");
-  await page.goBack();await expect(page.getByRole("dialog", { name: "Unsaved changes", exact: true })).toBeVisible();await page.getByRole("button", { name: "Close dialog", exact: true }).click();await expect(page).toHaveURL(new RegExp(detailPath() + "$"));await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveValue("Browser-back draft");
+  await open(page);await page.getByRole("textbox", { name: "Name (required)", exact: true }).fill("Browser-back draft");
+  await page.goBack();await expect(page.getByRole("dialog", { name: "Unsaved changes", exact: true })).toBeVisible();await page.getByRole("button", { name: "Close dialog", exact: true }).click();await expect(page).toHaveURL(new RegExp(detailPath() + "$"));await expect(page.getByRole("textbox", { name: "Name (required)", exact: true })).toHaveValue("Browser-back draft");
   await page.goBack();await page.getByRole("button", { name: "Discard changes", exact: true }).click();await expect(page).toHaveURL(new RegExp(list + "$"));await expect(page.getByRole("table", { name: "Agents", exact: true })).toBeVisible();await page.goForward();await expect(page.getByRole("heading", { name: "Identity", exact: true })).toBeVisible();
 });
 test("resource assignments update the visible list and count without losing the agent", async ({ page }) => {

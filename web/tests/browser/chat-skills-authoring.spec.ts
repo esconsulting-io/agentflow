@@ -38,7 +38,7 @@ test('Skills dirty Close and browser Back retain edits on Keep and restore the n
   });
   await launch(page); const open = page.getByRole('button', { name: 'Open skill draft', exact: true }); await open.click();
   await expect(panel(page).getByRole('heading', { name: 'Skill draft', exact: true })).toBeFocused();
-  const name = panel(page).getByRole('textbox', { name: 'Name', exact: true }); await name.fill('retained-local');
+  const name = panel(page).getByRole('textbox', { name: 'Name (required)', exact: true }); await name.fill('retained-local');
   const close = panel(page).getByRole('button', { name: 'Close skill draft', exact: true });
   await close.click();
   await page.getByRole('alertdialog').getByRole('button', { name: 'Keep editing', exact: true }).click();
@@ -98,7 +98,7 @@ test('a prefill URL alone cannot create a Skills host or automatic conversation'
 test('confirmed Skills creation retains an unsent Chat draft on Keep and completes return on Discard without replaying writes', async ({ page }) => {
   const api = await installSkillAuthoringPersistence(page);
   await launch(page); await page.getByRole('button', { name: 'Open skill draft', exact: true }).click();
-  await expect(panel(page).getByRole('textbox', { name: 'Name', exact: true })).toHaveValue('appointment-planning');
+  await expect(panel(page).getByRole('textbox', { name: 'Name (required)', exact: true })).toHaveValue('appointment-planning');
   await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Unsent Chat message');
   await panel(page).getByRole('button', { name: 'Create skill', exact: true }).click();
   await page.getByRole('alertdialog').getByRole('button', { name: 'Keep editing', exact: true }).click();

@@ -1,5 +1,4 @@
 // Acorn's recommended design rules plus standalone policies. Shared messages cite the package's
-// catalog; app policies cite .agents/skills/acorn-ui-product-design-extension/rules.json.
 // General code-quality presets (vue/recommended, typescript-eslint/recommended) are intentionally
 // not enabled yet; adding them is a separate decision from the design gate.
 import pluginVue from 'eslint-plugin-vue';
@@ -7,10 +6,9 @@ import tseslint from 'typescript-eslint';
 import vueParser from 'vue-eslint-parser';
 import acorn from '@es-agentflow/acorn-ui-lint/eslint';
 import standaloneUi from './scripts/eslint/standalone-ui.mjs';
+import routedViewChecks from './scripts/eslint/routed-views.mjs';
 import { agentLabLayoutViews, sectionNavigationHostFiles, sectionNavigationLayoutFile } from './scripts/ui-compositions.mjs';
 import { routedViews } from './src/lib/routed-views.ts';
-
-const SKILL = '.agents/skills/acorn-ui-product-design-extension/SKILL.md';
 
 const migratedViews = [
   { file: routedViews.analytics.file, tabs: true, header: 'omitted', recovery: ['viewResult'] },
@@ -26,11 +24,6 @@ const reportRegions = {
   'src/components/cost/CostOverview.vue': 'section',
   'src/components/cost/CostBreakdown.vue': 'AcornStack',
 };
-
-const usageReportBodies = Object.values(routedViews.usage.tabs).flatMap(({ regions }) =>
-  Object.values(regions)
-    .filter(region => region.kind === 'report' && region.parent === 'usage-shell')
-    .map(region => region.files[0]));
 
 export default [
   { ignores: ['dist/**', 'node_modules/**', '.wrangler/**', 'prototypes/**', 'public/**', 'test-results/**', 'playwright-report/**', ] },
@@ -67,18 +60,15 @@ export default [
       'standalone-ui/require-collection-filter-set': 'error',
       'standalone-ui/report-card-menu-uses-small-trigger': 'error',
       'standalone-ui/report-card-chart-controls-in-actions': 'error',
-      'standalone-ui/report-titles-and-spacing': 'error',
       'standalone-ui/report-table-uses-card-inset': 'error',
 
-      // standalone/icons-through-appicon (built-in rule)
       'vue/no-restricted-html-elements': ['error', {
         element: ['svg'],
-        message: `Inline <svg> duplicates icon artwork the app already maps. Render icons with <AppIcon name="…"/> and add a role in src/lib/icons.ts. [standalone/icons-through-appicon · ${SKILL}#icons]`,
+        message: `Inline <svg> duplicates icon artwork the app already maps. Render icons with <AppIcon name="…"/> and add a role in src/lib/icons.ts. [src/lib/icons.ts]`,
       }],
-      // standalone/no-inline-presentation-style (built-in rule)
       'vue/no-restricted-static-attribute': ['error', {
         key: 'style',
-        message: `A static style="" attribute bypasses the CSS design gate (stylelint never sees it). Move geometry into the component's <style scoped> block; presentation belongs to Acorn. [standalone/no-inline-presentation-style · ${SKILL}#native-acorn-styling]`,
+        message: `A static style="" attribute bypasses the CSS design gate (stylelint never sees it). Move geometry into the component's <style scoped> block; presentation belongs to Acorn. [visual-design/no-inline-presentation-style]`,
       }],
     },
   },
@@ -90,15 +80,13 @@ export default [
     plugins: { 'standalone-ui': standaloneUi },
     languageOptions: { parser: vueParser, parserOptions: { parser: tseslint.parser, sourceType: 'module' } },
     rules: {
-      'standalone-ui/no-required-markers-in-field-labels': 'error',
-      // standalone/icons-through-appicon (built-in rule)
       'no-restricted-imports': ['error', {
         patterns: [{
           group: ['@useagentflow/sdk', '@useagentflow/sdk/*'],
           message: 'Use the public Core SDK for AgentFlow requests.',
         }, {
           group: ['@tabler/*', 'lucide*', '@heroicons/*', '@mdi/*', '@iconify/*', 'vue-feather*', '@fortawesome/*'],
-          message: `Views must not import an icon library directly; that creates a second place to change icon selection. Use <AppIcon name="…"/> and map the role in src/lib/icons.ts. [standalone/icons-through-appicon · ${SKILL}#icons]`,
+          message: `Views must not import an icon library directly; that creates a second place to change icon selection. Use <AppIcon name="…"/> and map the role in src/lib/icons.ts. [src/lib/icons.ts]`,
         }],
       }],
     },
@@ -109,55 +97,50 @@ export default [
     rules: {
       'standalone-ui/navigation-toggle-is-leading': 'error',
       'standalone-ui/management-collection-row-dividers': 'error',
-      'standalone-ui/tabbed-collection-uses-page-header': 'error',
     },
   },
   {
     files: ['src/lib/workspace-navigation.ts'],
-    plugins: { 'standalone-ui': standaloneUi },
+    plugins: { 'routed-views': routedViewChecks },
     rules: {
-      'standalone-ui/require-declared-navigation-path': 'error',
-      'standalone-ui/validate-agent-lab-view-header': 'error',
+      'routed-views/require-declared-navigation-path': 'error',
+      'routed-views/validate-agent-lab-view-header': 'error',
     },
   },
   {
     files: [sectionNavigationLayoutFile],
-    plugins: { 'standalone-ui': standaloneUi },
+    plugins: { 'standalone-ui': standaloneUi, 'routed-views': routedViewChecks },
     rules: {
-      'standalone-ui/require-section-navigation-headers': ['error', 'layout'],
+      'routed-views/require-section-navigation-headers': ['error', 'layout'],
       'standalone-ui/navigation-toggle-is-leading': 'error',
     },
   },
   {
     files: sectionNavigationHostFiles,
-    plugins: { 'standalone-ui': standaloneUi },
-    rules: { 'standalone-ui/require-section-navigation-headers': ['error', 'host'] },
+    plugins: { 'routed-views': routedViewChecks },
+    rules: { 'routed-views/require-section-navigation-headers': ['error', 'host'] },
   },
   ...agentLabLayoutViews.map(({ id, file, layoutHost }) => ({
     files: [layoutHost ?? file],
-    plugins: { 'standalone-ui': standaloneUi },
-    rules: { 'standalone-ui/require-agent-lab-layout': ['error', id] },
+    plugins: { 'routed-views': routedViewChecks },
+    rules: { 'routed-views/require-agent-lab-layout': ['error', id] },
   })),
   ...migratedViews.map(({ file, tabs, header, recovery }) => ({
     files: [file],
-    plugins: { 'standalone-ui': standaloneUi },
+    plugins: { 'routed-views': routedViewChecks },
     rules: {
-      'standalone-ui/require-declared-view-regions': ['error', { tabs, header }],
-      'standalone-ui/require-declared-data-states': ['error', recovery],
+      'routed-views/require-declared-view-regions': ['error', { tabs, header }],
+      'routed-views/require-declared-data-states': ['error', recovery],
     },
   })),
   ...Object.entries(reportRegions).map(([file, owner]) => ({
     files: [file],
-    plugins: { 'standalone-ui': standaloneUi },
-    rules: { 'standalone-ui/require-declared-report-region': ['error', owner] },
+    plugins: { 'routed-views': routedViewChecks },
+    rules: { 'routed-views/require-declared-report-region': ['error', owner] },
   })),
   {
-    files: usageReportBodies,
-    rules: { 'standalone-ui/report-titles-and-spacing': ['error', 'report-body'] },
-  },
-  {
     files: ['src/lib/routed-views.ts'],
-    plugins: { 'standalone-ui': standaloneUi },
-    rules: { 'standalone-ui/require-declared-routed-view': 'error' },
+    plugins: { 'routed-views': routedViewChecks },
+    rules: { 'routed-views/require-declared-routed-view': 'error' },
   },
 ];

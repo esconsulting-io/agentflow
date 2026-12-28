@@ -117,7 +117,7 @@ export async function agentsReady(page: Page) { await expect(page.getByRole("lin
  * refused, partial or unconfirmed keep Edit open and do not use this.
  */
 export async function expectSavedAndRead(page: Page) {
-  if(new URL(page.url()).pathname.endsWith('/config'))await expect(page.getByRole('textbox',{name:'Name',exact:true})).toBeEditable();
+  if(new URL(page.url()).pathname.endsWith('/config'))await expect(page.getByRole('textbox',{name:'Name (required)',exact:true})).toBeEditable();
   else await expect(page.getByRole("button", { name: "Edit agent", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Save changes", exact: true })).toHaveCount(0);
 }

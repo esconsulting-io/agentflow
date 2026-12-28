@@ -103,7 +103,7 @@ test("local/hierarchy.selection.switch-parent clears descendants and cancels sta
 test("dirty scope changes support keep editing, failed save, save and discard before committing", async ({ context, page }) => {
   const { api } = await connect(context, page, undefined, hierarchy);
   await page.getByRole("link", { name: "SDK Specialist", exact: true }).click();await enterAgentEdit(page);
-  const name = page.getByRole("textbox", { name: "Name", exact: true });await name.fill("Retained draft");
+  const name = page.getByRole("textbox", { name: "Name (required)", exact: true });await name.fill("Retained draft");
   await product(page);await apply(page);await page.getByRole("button", { name: "Close dialog", exact: true }).click();
   await expect(trigger(page)).toHaveAccessibleName(/Tenant level$/);await expect(name).toHaveValue("Retained draft");
   await product(page);await apply(page);api.failures.set(`PATCH /api/v1/agents/${specialistId}`, 403);

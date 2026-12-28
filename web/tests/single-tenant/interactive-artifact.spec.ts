@@ -8,8 +8,8 @@ test("submit a real assigned form from a fresh chat", async ({ page, request }) 
   const text = (name: string) => page.getByRole("textbox", { name, exact: true });
   await page.goto("/configuration/artifacts");
   await button("New artifact").click();
-  await text("Name").fill(label);
-  await text("Description").fill("Interactive signoff form for shipping manifests. Display the project name as a dynamic heading (example Cedar). Ask for a required text input labeled Reviewer, and a required checkbox labeled Approved. Submit with Send review. No other fields or actions. Start blank and unchecked.");
+  await text("Name (required)").fill(label);
+  await text("Description (required)").fill("Interactive signoff form for shipping manifests. Display the project name as a dynamic heading (example Cedar). Ask for a required text input labeled Reviewer, and a required checkbox labeled Approved. Submit with Send review. No other fields or actions. Start blank and unchecked.");
   await button("Open artifact design chat").click();
   await button("Open artifact draft").click({timeout:90_000});
   const draft = page.locator('acorn-panel[label="Artifact draft"]');

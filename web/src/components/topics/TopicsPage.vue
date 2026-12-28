@@ -86,7 +86,7 @@ function checkPendingWrite(operation: "settings" | "topic") {
           <LoadingStatus view v-else message="Loading topics…" />
         </template>
       </template>
-      <AcornStack v-else-if="tab === 'configuration' && settings" gap="xl">
+      <AcornStack v-else-if="tab === 'configuration' && settings">
         <TopicCollectionStatus :processing="overview.processing" :link="link" :explorer-search="explorerSearch" :demo="demo" @navigate="(event, path) => emit('navigate', event, path)" />
         <SettingsSection title="Conversation tagging" variant="card">
           <div class="topic-tagging-fields settings-field-layout" data-acorn-settings-rows>
@@ -101,7 +101,7 @@ function checkPendingWrite(operation: "settings" | "topic") {
                     </AcornSwitch>
                   </div>
                   <div class="topic-switch-field">
-                    <AcornStack gap="xs">
+                    <AcornStack>
                       <label for="topics-auto-create">
                         <AcornText><span>Create new topics</span></AcornText>
                       </label>
@@ -113,7 +113,7 @@ function checkPendingWrite(operation: "settings" | "topic") {
                     </AcornSwitch>
                   </div>
                   <AcornInput>
-                    <AcornFormField label="Active topic limit" help-text="Includes the reserved Other category."
+                    <AcornFormField label="Active topic limit (required)" help-text="Includes the reserved Other category."
                       :error-message="invalidLimit ? 'Enter a whole number from 1 to 100.' : undefined">
                       <input id="topics-limit" :value="settings.max_topics" type="number" min="1" max="100" step="1" required :disabled="locked"
                         @input="settings.max_topics = ($event.target as HTMLInputElement).value">

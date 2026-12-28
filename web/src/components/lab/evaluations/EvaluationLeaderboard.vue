@@ -135,7 +135,7 @@ function comparisonValue(value: Metric, base: Metric | undefined) {
         </div>
       </AcornMenu>
     </div>
-    <AcornStack gap="sm">
+    <AcornStack>
       <AcornText v-if="compact && !queued" size="sm" tone="secondary"><p>{{ questions }} {{ questions === 1 ? 'question' : 'questions' }}<template v-if="summary"> with {{ summary.trials_per_question }} trials each</template></p></AcornText>
       <AcornText v-if="paired && !stats.some(item => item.changes?.significant)" size="sm"><p>No statistically significant improvement over baseline.</p></AcornText>
       <AcornCollection ref="collectionHost" :value="collection" @collection-filter-change-request="updateFilters"

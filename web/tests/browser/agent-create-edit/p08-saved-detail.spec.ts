@@ -23,7 +23,7 @@ const cancelButton = (page: Page) => page.getByRole("banner").or(page.locator("a
 /** Leave Edit from the header: Cancel must be there to press. */
 async function cancelEditing(page: Page) { await expect(cancelButton(page), "the header offers Cancel while editing").toBeVisible();await cancelButton(page).click(); }
 const sectionSave = (page: Page) => page.getByRole("button", { name: /^Save (config|instructions)$/ });
-const nameBox = (page: Page) => page.getByRole("textbox", { name: "Name", exact: true });
+const nameBox = (page: Page) => page.getByRole("textbox", { name: "Name (required)", exact: true });
 const descriptionBox = (page: Page) => page.getByRole("textbox", { name: "Description", exact: true });
 const instructionsBox = (page: Page) => page.getByRole("textbox", { name: "Agent instructions", exact: true });
 const leaveDialog = (page: Page) => page.getByRole("dialog", { name: "Unsaved changes", exact: true });

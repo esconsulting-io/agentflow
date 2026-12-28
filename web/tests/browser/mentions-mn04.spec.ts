@@ -17,7 +17,7 @@ test('local/mention.edit.save',async({page})=>{
 });
 test('local/mention.save.pending',async({page})=>{
   const api=await start(page),held=mentionDeferred();api.state.beforeWrite=()=>held.promise;
-  await change(page);await save(page).click();await expect(editor(page).getByRole('status').filter({hasText:'Saving mention'})).toBeVisible();await expect(editor(page).getByLabel('Name',{exact:true})).toBeDisabled();await expect(editor(page).getByLabel('Choice 1 name',{exact:true})).toBeDisabled();await expect(editor(page).getByRole('button',{name:'Clear',exact:true})).toBeDisabled();await expect(save(page)).toBeDisabled();
+  await change(page);await save(page).click();await expect(editor(page).getByRole('status').filter({hasText:'Saving mention'})).toBeVisible();await expect(editor(page).getByLabel('Name (required)',{exact:true})).toBeDisabled();await expect(editor(page).getByLabel('Choice 1 name',{exact:true})).toBeDisabled();await expect(editor(page).getByRole('button',{name:'Clear',exact:true})).toBeDisabled();await expect(save(page)).toBeDisabled();
   await clickSettledClose(editor(page).getByRole('button',{name:'Close mention editor',exact:true}));await expect(editor(page)).toBeVisible();await openMention(page,'Support case');await expect(editor(page).getByLabel('Identifier',{exact:true})).toHaveValue('priority');
   held.resolve();await expect(editor(page)).toHaveCount(0);await expect(page.getByRole('button',{name:'View Support case details',exact:true})).toBeFocused();expect(api.writes).toHaveLength(1);expect(api.writes[0]!.id).toBe('mt-priority-A');
 });

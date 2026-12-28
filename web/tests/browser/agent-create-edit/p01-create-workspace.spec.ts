@@ -15,8 +15,8 @@ const newAgent = (page: Page) => page.getByRole("button", { name: "New agent", e
 const newAgentDialog = (page: Page) => page.getByRole("dialog", { name: "New agent", exact: true });
 const createAgent = (page: Page) => newAgentDialog(page).getByRole("button", { name: "Create agent", exact: true });
 const closeCreation = (page: Page) => newAgentDialog(page).getByRole("button", { name: "Close dialog", exact: true });
-const nameField = (page: Page) => newAgentDialog(page).getByRole("textbox", { name: "Name", exact: true });
-const descriptionField = (page: Page) => newAgentDialog(page).getByRole("textbox", { name: "Description", exact: true });
+const nameField = (page: Page) => newAgentDialog(page).getByRole("textbox", { name: "Name (required)", exact: true });
+const descriptionField = (page: Page) => newAgentDialog(page).getByRole("textbox", { name: "Description (required)", exact: true });
 
 async function another(browser: Browser) {
   const context = await browser.newContext({ baseURL: test.info().project.use.baseURL });
@@ -86,7 +86,7 @@ test("sdk/config.agents.create.default-resolution", async ({ page, context, brow
     memory_policy: { archival_auto_recall: false, conversation_auto_recall: false },
   });
   await expect(newAgentDialog(page)).toBeHidden();
-  await expect(page.getByRole("textbox", { name: "Name", exact: true })).toBeEditable();
+  await expect(page.getByRole("textbox", { name: "Name (required)", exact: true })).toBeEditable();
   await reloadAndReadBack(page, api, async reloaded => {
     await expect(reloaded.locator("#agents-page-heading")).toHaveText(validName);
     expect(api.state.configs[createdId].llm_config).toMatchObject({ model: "model-ready" });

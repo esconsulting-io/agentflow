@@ -46,8 +46,8 @@ function typed(event: Event) {
     <form class="p11-text" novalidate @submit.prevent>
       <AcornTextArea>
         <!-- A block that is not saved yet already says so above (P10's "New block" line). -->
-        <AcornFormField label="Prompt text" :help-text="block.staged ? '' : 'Saved with the prompt when you save changes.'" :error-message="problem">
-          <textarea :id="`${id}-text`" rows="8" autocomplete="off" :value="text" :disabled="busy" :aria-invalid="problem ? 'true' : undefined" @input="typed" />
+        <AcornFormField label="Prompt text (required)" :help-text="block.staged ? '' : 'Saved with the prompt when you save changes.'" :error-message="problem">
+          <textarea :id="`${id}-text`" rows="8" autocomplete="off" required :value="text" :disabled="busy" :aria-invalid="problem ? 'true' : undefined" @input="typed" />
         </AcornFormField>
       </AcornTextArea>
       <AcornText v-if="values" size="sm" tone="secondary"><p>Available values: {{ values }}</p></AcornText>

@@ -161,7 +161,7 @@ async function closeDetail() {
           </div>
           <div data-acorn-tabs-panels>
             <section data-acorn-tabs-panel="overview">
-              <DrawerRegion><AcornStack gap="--acorn-space-sm">
+              <DrawerRegion><AcornStack>
         <slot name="run-management" />
         <AcornText v-if="repository.mode === 'live'" tone="secondary" size="sm"><p>Run overrides and current agent settings</p></AcornText>
         <LoadingStatus v-if="loading" message="Loading run settings…" />
@@ -204,7 +204,7 @@ async function closeDetail() {
               </DrawerRegion>
             </section>
             <section v-for="kind in experimentResourceKinds" :key="kind.id" :data-acorn-tabs-panel="kind.id">
-              <DrawerRegion class="experiment-settings-region"><AcornStack class="experiment-settings-panel" gap="--acorn-space-md">
+              <DrawerRegion class="experiment-settings-region"><AcornStack class="experiment-settings-panel">
                 <div class="experiment-settings-filters">
                   <AcornFormField class="experiment-settings-filter-field" :label="`Search ${kind.label.toLowerCase()}`">
                     <AcornSearchInput size="sm"><AcornInput size="sm"><input type="text" role="searchbox" v-model="filters[kind.id].query" /></AcornInput></AcornSearchInput>
@@ -245,7 +245,7 @@ async function closeDetail() {
               </AcornStack></DrawerRegion>
             </section>
             <section data-acorn-tabs-panel="instructions">
-              <DrawerRegion class="experiment-settings-region"><AcornStack class="experiment-settings-panel" gap="--acorn-space-md">
+              <DrawerRegion class="experiment-settings-region"><AcornStack class="experiment-settings-panel">
                 <AcornFormField label="Instruction section" class="experiment-settings-section-field">
                   <AcornSelect size="sm" :value="selectedSection" controlled @select-change-request="section = $event.detail.value">
                     <select data-acorn-select-control>

@@ -32,7 +32,7 @@ test("SDK optional workspace metadata, memory defaults and saved custom prompt i
   await enterAgentEdit(page);
   const first = prompts.getByRole("listitem").first();await first.getByRole("button", { name: /^Edit / }).click();
   await expect(first.getByRole("combobox", { name: "Icon", exact: true })).toHaveText("Saved icon");
-  await first.getByRole("textbox", { name: "Label", exact: true }).fill("Updated custom research");
+  await first.getByRole("textbox", { name: "Label (required)", exact: true }).fill("Updated custom research");
   await page.getByRole("button", { name: "Keep prompt changes", exact: true }).click();
   await page.getByRole("button", { name: "Save config", exact: true }).click();
   await expect(page.getByRole("button", { name: "Save config", exact: true })).toHaveCount(0);
@@ -100,7 +100,7 @@ test("workspace selection uses the SDK directory and guards dirty drafts before 
   await expect(page.getByRole("combobox", { name: "Hierarchy provider", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "Open agents", exact: true }).click();await page.getByRole("link", { name: "SDK Specialist", exact: true }).click();await expect(page.getByRole("heading", { name: "Identity", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Expand navigation", exact: true }).click();
-  await enterAgentEdit(page);await page.getByRole("textbox", { name: "Name", exact: true }).fill("Keep this draft");await page.getByRole("button", { name: "Change workspace", exact: true }).click();await expect(page.getByRole("dialog", { name: "Unsaved changes", exact: true })).toBeVisible();await page.getByRole("button", { name: "Close dialog", exact: true }).click();await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveValue("Keep this draft");
+  await enterAgentEdit(page);await page.getByRole("textbox", { name: "Name (required)", exact: true }).fill("Keep this draft");await page.getByRole("button", { name: "Change workspace", exact: true }).click();await expect(page.getByRole("dialog", { name: "Unsaved changes", exact: true })).toBeVisible();await page.getByRole("button", { name: "Close dialog", exact: true }).click();await expect(page.getByRole("textbox", { name: "Name (required)", exact: true })).toHaveValue("Keep this draft");
   await page.getByRole("button", { name: "Change workspace", exact: true }).click();await page.getByRole("button", { name: "Discard changes", exact: true }).click();await expect(page.getByRole("heading", { name: "Choose your workspace", exact: true })).toBeVisible();
   await page.getByRole("combobox", { name: "Product", exact: true }).click();await page.getByRole("option", { name: "Connected product", exact: true }).click();await page.getByRole("button", { name: "Open agents", exact: true }).click();await expect(page.getByRole("heading", { name: "Identity", exact: true })).toBeVisible();await expect(page.getByRole("button", { name: "Edit agent", exact: true })).toHaveCount(0);expect(new URL(page.url()).searchParams.get("scopeId")).toBe(productId);
   await page.setViewportSize({ width: 390, height: 844 });await page.getByRole("button", { name: "Open navigation", exact: true }).click();await page.getByRole("button", { name: "Change workspace", exact: true }).click();await expect(page.getByRole("heading", { name: "Choose your workspace", exact: true })).toBeVisible();
@@ -125,7 +125,7 @@ test("an organization-scoped session identifies its tenant before and after open
 });
 
 test("a failed SDK save retains its draft and a retry confirms the accepted value", async ({ page, context }) => {
-  const { api } = await connect(context, page);await page.getByRole("link", { name: "SDK Specialist", exact: true }).click();await enterAgentEdit(page);const name = page.getByRole("textbox", { name: "Name", exact: true });await name.fill("Retry SDK save");
+  const { api } = await connect(context, page);await page.getByRole("link", { name: "SDK Specialist", exact: true }).click();await enterAgentEdit(page);const name = page.getByRole("textbox", { name: "Name (required)", exact: true });await name.fill("Retry SDK save");
   api.failures.set(`PATCH /api/v1/agents/${specialistId}`, 403);await page.getByRole("button", { name: "Save config", exact: true }).click();await expect(page.getByRole("alert")).toHaveText("Couldn’t save changes. You don’t have permission to change this agent, so nothing was saved. Your unsaved changes are still available.");await expect(name).toHaveValue("Retry SDK save");
   api.failures.clear();await page.getByRole("button", { name: "Save config", exact: true }).click();await expect(page.getByRole("button", { name: "Save config", exact: true })).toHaveCount(0);await page.getByRole("button", { name: "Cancel", exact: true }).click();
   const breadcrumb = page.getByRole("navigation", { name: "Breadcrumb", exact: true });
@@ -143,7 +143,7 @@ test("SDK saves remain after reload through in-memory Auth0 session restoration"
   await page.getByRole("link", { name: "SDK Specialist", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Identity", exact: true })).toBeVisible();
   await enterAgentEdit(page);
-  await page.getByRole("textbox", { name: "Name", exact: true }).fill("Persisted SDK label");
+  await page.getByRole("textbox", { name: "Name (required)", exact: true }).fill("Persisted SDK label");
   await page.getByRole("button", { name: "Save config", exact: true }).click();
   await expect(page.getByRole("button", { name: "Save config", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "Cancel", exact: true }).click();await page.reload();

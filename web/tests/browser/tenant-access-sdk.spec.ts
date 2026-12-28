@@ -63,11 +63,11 @@ test('standalone tenant replacement and guarded browser history clear credential
  await expect(page.getByRole('link',{name:'SDK Specialist',exact:true})).toBeVisible();await navigation().click();await page.getByRole('button',{name:'Expand navigation',exact:true}).click();await openProvider();await panel().getByLabel('API key',{exact:true}).fill('fixture-only-tenant-a-draft');
  const close=panel().getByRole('button',{name:'Close provider details',exact:true});
  await expect(page.getByRole('button',{name:'Change workspace',exact:true})).toHaveCount(0);
- await clickSettledClose(close);const providerDecision=page.getByRole('dialog',{name:'Unsaved provider changes',exact:true});
+ await clickSettledClose(close);const providerDecision=page.getByRole('alertdialog',{name:'Unsaved provider changes',exact:true});
  await providerDecision.getByRole('button',{name:'Keep editing',exact:true}).click();await expect(panel().getByLabel('API key',{exact:true})).toHaveValue('fixture-only-tenant-a-draft');
  await clickSettledClose(close);await providerDecision.getByRole('button',{name:'Discard changes',exact:true}).click();
  await page.getByRole('button',{name:'Change workspace',exact:true}).click();
- const decision=page.getByRole('dialog',{name:'Unsaved model access changes',exact:true});
+ const decision=page.getByRole('alertdialog',{name:'Unsaved model access changes',exact:true});
  await page.getByRole('combobox',{name:'Tenant',exact:true}).click();await page.getByRole('option',{name:'standalone_dev_b',exact:true}).click();await page.getByRole('button',{name:'Open tenant',exact:true}).click();
  await page.getByRole('combobox',{name:'Hierarchy provider',exact:true}).click();await page.getByRole('option',{name:'Standalone',exact:true}).click();await page.getByRole('button',{name:'Open Model Access',exact:true}).click();
  await openProvider();await expect(panel().getByText('Tenant: standalone_dev_b',{exact:true})).toBeVisible();await expect(panel()).toContainText('BETA');await expect(panel().getByLabel('API key',{exact:true})).toHaveValue('');await panel().getByLabel('API key',{exact:true}).fill('fixture-only-tenant-b-draft');

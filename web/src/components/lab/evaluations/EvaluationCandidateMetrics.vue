@@ -25,7 +25,7 @@ const tokenUsage = computed(() => {
 </script>
 
 <template>
-  <AcornStack gap="sm">
+  <AcornStack>
   <AcornInformationList layout="stacked" separators="none">
     <dl v-if="summary" aria-label="Candidate performance">
       <div>

@@ -26,7 +26,7 @@ holdStartupWhile(() => state.value.phase === "loading");
    <AcornSwitch><input id="memory-capability" ref="control" type="checkbox" role="switch" :checked="state.enabled" :disabled="state.phase!=='ready'||state.reading||externalBusy" aria-describedby="memory-capability-help" @change="change" /><label for="memory-capability">Use saved memory</label></AcornSwitch>
    <AcornText size="sm" tone="secondary"><p id="memory-capability-help">Allow agents to use saved memory. Turning this off keeps saved entries.</p></AcornText>
   </form></AcornForm>
-  <AcornText v-if="state.phase==='saving'||state.reading&&state.phase!=='loading'" role="status"><p>{{state.phase==='saving'?'Saving memory setting…':'Checking current saved setting…'}}</p></AcornText>
+  <LoadingStatus v-if="state.phase==='saving'||state.reading&&state.phase!=='loading'" :message="state.phase==='saving'?'Saving memory setting…':'Checking current saved setting…'" />
   <AcornText v-if="state.message" role="alert"><p>{{state.message}}</p></AcornText>
   <AcornButton v-if="['error','conflict','uncertain'].includes(state.phase)" variant="secondary"><button type="button" :disabled="state.reading" @click="read">{{state.phase==='uncertain'?'Check saved state':state.enabled===null?'Retry loading':'Reload current setting'}}</button></AcornButton>
  </AcornStack></section>

@@ -16,10 +16,10 @@ const activity = (p:Page) => p.getByRole('region',{name:'Knowledge base creation
 const posts = (api:Api) => api.calls.filter(c=>c.method==='POST'&&c.path.startsWith(endpoint));
 const submit = (p:Page) => panel(p).getByRole('button',{name:'Create knowledge base',exact:true}).click();
 async function start(context:Parameters<typeof connect>[0],page:Page,prepare?:(api:Api)=>void){const {api}=await connect(context,page,undefined,prepare);await expect(page.getByRole('link',{name:'SDK Specialist',exact:true})).toBeVisible();await page.getByRole('navigation',{name:'Product areas',exact:true}).getByRole('link',{name:'Agent Context',exact:true}).click();await page.getByRole('navigation',{name:'Area pages',exact:true}).getByRole('link',{name:'Knowledge Bases',exact:true}).click();await page.getByRole('button',{name:'Create Knowledge Base',exact:true}).click();return api;}
-async function draft(p:Page,name='Created guide'){await panel(p).getByLabel('Source files',{exact:true}).setInputFiles([{name:'guide.txt',mimeType:'text/plain',buffer:Buffer.from('Actual retained source bytes')},{name:'guide.txt',mimeType:'text/plain',buffer:Buffer.from('Second occurrence')}]);await panel(p).getByRole('textbox',{name:'Name',exact:true}).fill(name);}
+async function draft(p:Page,name='Created guide'){await panel(p).getByLabel('Source files',{exact:true}).setInputFiles([{name:'guide.txt',mimeType:'text/plain',buffer:Buffer.from('Actual retained source bytes')},{name:'guide.txt',mimeType:'text/plain',buffer:Buffer.from('Second occurrence')}]);await panel(p).getByRole('textbox',{name:'Name (required)',exact:true}).fill(name);}
 async function close(p:Page){await clickSettledClose(panel(p).getByRole('button',{name:'Close knowledge base creation',exact:true}));}
 
-test('local/knowledge-base.create.invalid-submit',async({context,page})=>{const api=await start(context,page);await panel(page).getByLabel('Source files',{exact:true}).setInputFiles({name:'guide.txt',mimeType:'text/plain',buffer:Buffer.from('Guide')});await panel(page).getByRole('textbox',{name:'Name',exact:true}).fill('   ');await submit(page);await expect(panel(page).getByText('Name is required',{exact:true})).toBeVisible();await expect(panel(page).getByRole('textbox',{name:'Name',exact:true})).toBeFocused();expect(posts(api)).toHaveLength(0);await expect(panel(page).getByRole('button',{name:'Create knowledge base',exact:true})).toBeEnabled();});
+test('local/knowledge-base.create.invalid-submit',async({context,page})=>{const api=await start(context,page);await panel(page).getByLabel('Source files',{exact:true}).setInputFiles({name:'guide.txt',mimeType:'text/plain',buffer:Buffer.from('Guide')});await panel(page).getByRole('textbox',{name:'Name (required)',exact:true}).fill('   ');await submit(page);await expect(panel(page).getByText('Name is required',{exact:true})).toBeVisible();await expect(panel(page).getByRole('textbox',{name:'Name (required)',exact:true})).toBeFocused();expect(posts(api)).toHaveLength(0);await expect(panel(page).getByRole('button',{name:'Create knowledge base',exact:true})).toBeEnabled();});
 test('local/knowledge-base.create.busy', async ({ context, page }) => {
  const api = await start(context, page);
  const capabilitiesStarted = deferred();
@@ -69,13 +69,13 @@ for(const [mode,expected] of [['off','native-only'],['on','openrouter/google/gem
   const api=await start(context,page);
   if(mode==='retry')await page.route('**/api/v1/llm/config/pdf-vision',route=>route.fulfill({status:503,json:{}}),{times:1});
   await panel(page).getByLabel('Source files',{exact:true}).setInputFiles({name:'scan.PDF',mimeType:'application/pdf',buffer:Buffer.from('PDF fixture')});
-  await panel(page).getByRole('textbox',{name:'Name',exact:true}).fill('PDF guide');
+  await panel(page).getByRole('textbox',{name:'Name (required)',exact:true}).fill('PDF guide');
   const toggle=panel(page).getByRole('switch',{name:'Read images in PDFs',exact:true});
   const picker=panel(page).getByRole('combobox',{name:'PDF vision model',exact:true});
   if(mode==='retry'){
    await expect(panel(page).getByText(/Only document text will be indexed/)).toBeVisible();
    await panel(page).getByRole('button',{name:'Retry loading vision models'}).click();
-   await expect(panel(page).getByRole('textbox',{name:'Name',exact:true})).toHaveValue('PDF guide');
+   await expect(panel(page).getByRole('textbox',{name:'Name (required)',exact:true})).toHaveValue('PDF guide');
    await expect(panel(page).getByRole('button',{name:/Remove scan.PDF/i})).toBeVisible();
    await expect(toggle).toBeEnabled();
   }
@@ -140,15 +140,15 @@ test('local/knowledge-base.create.files', async ({ context, page }) => {
  await closeDetails.click();
  await page.getByRole('button', { name: 'Create Knowledge Base', exact: true }).click();
  await expect(panel(page).getByRole('button', { name: 'Choose files', exact: true })).toBeVisible();
- await expect(panel(page).getByRole('textbox', { name: 'Name', exact: true })).toHaveCount(0);
+ await expect(panel(page).getByRole('textbox', { name: 'Name (required)', exact: true })).toHaveCount(0);
  await expect(panel(page).getByRole('list', { name: 'Selected files', exact: true })).toHaveCount(0);
 });
 test('local/knowledge-base.create.website', async ({ context, page }) => {
   const api = await start(context, page);
   const create = panel(page);
   await create.getByRole('radio', { name: 'Website URL', exact: true }).press('Space');
-  await create.getByRole('textbox', { name: 'Name', exact: true }).fill('Website guide');
-  await create.getByRole('textbox', { name: 'Website URL', exact: true }).fill(' example.com/docs ');
+  await create.getByRole('textbox', { name: 'Name (required)', exact: true }).fill('Website guide');
+  await create.getByRole('textbox', { name: 'Website URL (required)', exact: true }).fill(' example.com/docs ');
   await create.getByRole('combobox',{name:'Visibility',exact:true}).click();
   await page.getByRole('option',{name:'Public',exact:true}).click();
   await openSettingsSection(create, 'Crawl settings');
@@ -181,8 +181,8 @@ test('local/knowledge-base.create.capabilities', async ({ context, page }) => {
   expect(api.knowledgeBaseOperations.size).toBe(1);
   await page.getByRole('button', { name: 'Create Knowledge Base', exact: true }).click();
   await panel(page).getByRole('radio', { name: 'Website URL', exact: true }).press('Space');
-  await panel(page).getByRole('textbox', { name: 'Name', exact: true }).fill('Operation website');
-  await panel(page).getByRole('textbox', { name: 'Website URL', exact: true }).fill('example.com');
+  await panel(page).getByRole('textbox', { name: 'Name (required)', exact: true }).fill('Operation website');
+  await panel(page).getByRole('textbox', { name: 'Website URL (required)', exact: true }).fill('example.com');
   await submit(page);
   await expect(activity(page)).toContainText('creation-2');
   expect(posts(api)[1]!.path).toBe(endpoint + '/from-url');
@@ -289,7 +289,7 @@ for (const kind of ['files','website']) {
   if(kind==='files')await draft(page,'Dispatch handbook');
   else{
    await drawer.getByRole('radio',{name:'Website URL',exact:true}).press('Space');
-   await drawer.getByRole('textbox',{name:'Website URL',exact:true}).fill('example.com/dispatch');
+   await drawer.getByRole('textbox',{name:'Website URL (required)',exact:true}).fill('example.com/dispatch');
   }
   expect(requests).toHaveLength(0);
   await drawer.getByRole('button',{name:'Suggest settings with AI'}).click();

@@ -65,7 +65,7 @@ watch(() => props.response?.attempt.id, async (_, _old, cleanup) => {
     <div>
       <dt><AcornText size="sm" tone="secondary"><span>{{ turn.reviewed_turn_count ? 'Reference verdict' : index ? `Expected answer for follow-up ${index}` : 'Expected answer' }}</span></AcornText></dt>
       <dd>
-        <AcornStack gap="--acorn-space-xs">
+        <AcornStack>
           <AcornText size="md"><p class="recorded-question-text">{{ turn.expected_answer }}</p></AcornText>
           <AcornText v-if="turn.reviewer_type" size="sm" tone="secondary"><p>{{ turn.reviewer_type === 'ai' ? 'AI' : turn.reviewer_type === 'human' ? 'Human' : 'Programmatic' }} review {{ turn.review_split === "holdout" ? "(reserved for testing)" : "(development)" }}</p></AcornText>
           <AcornText v-if="turn.required_tool_calls?.length" size="sm" tone="secondary"><p>Required tools {{ turn.required_tool_calls.join(', ') }}</p></AcornText>

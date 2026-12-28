@@ -36,23 +36,23 @@ function setIcon(event: CustomEvent<SelectChangeRequestDetail>) {
     <div>
       <AcornStack>
         <AcornInput>
-          <AcornFormField label="Label" :help-text="count(row.label, chipLabelLimit)" :error-message="error('label')">
+          <AcornFormField label="Label (required)" :help-text="count(row.label, chipLabelLimit)" :error-message="error('label')">
             <input
               :id="`${id}-${row.key}-label`" type="text" autocomplete="off" data-acorn-item-initial-focus
               placeholder="e.g. Weekly summary"
               :data-p05-control="`label:${row.key}`" v-bind="{ [chipFieldAttribute]: chipFieldName(index, 'label') }"
-              :value="row.label" :disabled="disabled" :aria-invalid="error('label') ? 'true' : undefined"
+              :value="row.label" :disabled="disabled" aria-required="true" :aria-invalid="error('label') ? 'true' : undefined"
               @input="emit('text', 'label', ($event.target as HTMLInputElement).value)"
             >
           </AcornFormField>
         </AcornInput>
         <AcornTextArea>
-          <AcornFormField layout="vertical" label="Prompt" :help-text="count(row.prompt, chipPromptLimit)" :error-message="error('prompt')">
+          <AcornFormField layout="vertical" label="Prompt (required)" :help-text="count(row.prompt, chipPromptLimit)" :error-message="error('prompt')">
             <textarea
               :id="`${id}-${row.key}-prompt`" rows="3"
               placeholder="e.g. Summarize my team’s work this week."
               :data-p05-control="`prompt:${row.key}`" v-bind="{ [chipFieldAttribute]: chipFieldName(index, 'prompt') }"
-              :value="row.prompt" :disabled="disabled" :aria-invalid="error('prompt') ? 'true' : undefined"
+              :value="row.prompt" :disabled="disabled" aria-required="true" :aria-invalid="error('prompt') ? 'true' : undefined"
               @input="emit('text', 'prompt', ($event.target as HTMLTextAreaElement).value)"
             />
           </AcornFormField>

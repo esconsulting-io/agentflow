@@ -206,7 +206,7 @@ test("sdk/config.agents.delete.error", async ({ page, context }) => {
       expect(writeSequence(api, since)).toEqual([deleteSpecialist]);
       // The agent remains available for another attempt, from the same button, which has focus.
       await expect(launcher(page)).toBeEnabled();await expect(launcher(page)).toBeFocused();await expect(launcher(page)).toBeInViewport({ ratio: 1 });
-      await expect(page.getByRole("textbox", { name: "Name", exact: true })).toBeEditable();
+      await expect(page.getByRole("textbox", { name: "Name (required)", exact: true })).toBeEditable();
       // The page did not move to the list, and a reload still shows the agent.
       expect(await reloadAndReadBack(page, api, async reloaded => { await expect(heading(reloaded)).toContainText("SDK Specialist");return listShowsSpecialist(await backToList(reloaded)); })).toEqual(["SDK Coordinator", "SDK Specialist"]);
     });
@@ -327,7 +327,7 @@ test("sdk/config.agents.delete.busy", async ({ page, context }) => {
     await launcher(page).evaluate((button: HTMLButtonElement) => { button.disabled = false;button.click();button.click(); });
     await expect(page.getByRole("alertdialog")).toHaveCount(0);
     // The saving guard holds the rest of the page: Edit, and leaving.
-    await expect(toggle === "Edit agent" ? page.getByRole("textbox", { name: "Name", exact: true }) : page.getByRole("button", { name: toggle, exact: true })).toBeDisabled();
+    await expect(toggle === "Edit agent" ? page.getByRole("textbox", { name: "Name (required)", exact: true }) : page.getByRole("button", { name: toggle, exact: true })).toBeDisabled();
     await page.getByRole("link", { name: "Back to agents", exact: true }).click();
     await page.getByRole("navigation", { name: "Agent sections", exact: true }).locator('a[href*="/instructions"]').click();
     await expect(page).toHaveURL(new RegExp(`/${specialistId}/config(\\?|$)`));
@@ -534,13 +534,13 @@ test("p17/a delete that does not answer in time is unknown, and the page is rele
   await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
   await confirmDelete(page);
   await held.held;
-  await expect(page.getByRole("textbox", { name: "Name", exact: true })).toBeDisabled();
+  await expect(page.getByRole("textbox", { name: "Name (required)", exact: true })).toBeDisabled();
   await page.clock.runFor(14_000);
-  await expect(section(page).getByText("Deleting SDK Specialist…", { exact: true })).toBeVisible();await expect(page.getByRole("textbox", { name: "Name", exact: true })).toBeDisabled();
+  await expect(section(page).getByText("Deleting SDK Specialist…", { exact: true })).toBeVisible();await expect(page.getByRole("textbox", { name: "Name (required)", exact: true })).toBeDisabled();
   // After 15 seconds the page stops waiting. It does not say the delete failed, and nothing stays held.
   await page.clock.runFor(2_000);
   await expect(alert(page)).toHaveText("Couldn’t confirm that SDK Specialist was deleted. It may already be gone. Check before deleting again.");
-  await expect(page.getByRole("textbox", { name: "Name", exact: true })).toBeEditable();await expect(launcher(page)).toHaveCount(0);await expect(checkButton(page)).toBeFocused();
+  await expect(page.getByRole("textbox", { name: "Name (required)", exact: true })).toBeEditable();await expect(launcher(page)).toHaveCount(0);await expect(checkButton(page)).toBeFocused();
   // While the request is unanswered a check that still lists the agent settles nothing: Delete agent is not offered again.
   await checkButton(page).click();
   await expect(alert(page)).toHaveText("SDK Specialist is still listed, but the delete request hasn’t answered yet. Check again in a moment.");
@@ -881,13 +881,13 @@ test("p17/a check that never answers gives the page back at its time limit", asy
   await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
   await checkButton(page).click();
   await held.held;
-  await expect(page.getByRole("textbox", { name: "Name", exact: true })).toBeDisabled();
+  await expect(page.getByRole("textbox", { name: "Name (required)", exact: true })).toBeDisabled();
   await page.clock.runFor(14_000);
-  await expect(page.getByRole("textbox", { name: "Name", exact: true })).toBeDisabled();
+  await expect(page.getByRole("textbox", { name: "Name (required)", exact: true })).toBeDisabled();
   // After 15 seconds the check gives up: nothing new is known, and nothing stays held.
   await page.clock.runFor(2_000);
   await expect(alert(page)).toHaveText("Still couldn’t check whether SDK Specialist was deleted. It may already be gone.");
-  await expect(page.getByRole("textbox", { name: "Name", exact: true })).toBeEditable();await expect(checkButton(page)).toBeEnabled();await expect(launcher(page)).toHaveCount(0);
+  await expect(page.getByRole("textbox", { name: "Name (required)", exact: true })).toBeEditable();await expect(checkButton(page)).toBeEnabled();await expect(launcher(page)).toHaveCount(0);
   held.release();
   expect(writeSequence(api, since)).toEqual([deleteSpecialist]);
 });
@@ -941,8 +941,8 @@ test("p17/deleting an agent whose scope setup is still pending leaves only the d
   });
   await agentsReady(page);
   await page.getByRole("button", { name: "New agent", exact: true }).click();
-  await page.getByRole("textbox", { name: "Name", exact: true }).fill(name);
-  await page.getByRole("textbox", { name: "Description", exact: true }).fill("Plans the week from open requests.");
+  await page.getByRole("textbox", { name: "Name (required)", exact: true }).fill(name);
+  await page.getByRole("textbox", { name: "Description (required)", exact: true }).fill("Plans the week from open requests.");
   await page.getByRole("button", { name: "Create agent", exact: true }).click();
   const creation = page.getByRole("dialog", { name: "New agent", exact: true });
   await expect(creation.getByRole("alert").filter({ hasText: `${name} was created, but its scope setup isn’t finished.` })).toBeVisible();

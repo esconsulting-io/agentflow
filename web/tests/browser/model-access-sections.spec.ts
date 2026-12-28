@@ -146,7 +146,7 @@ test('discarding a provider draft preserves the source draft and restores row fo
  const key=page.getByLabel('API key',{exact:true});await key.fill('fixture-only-source-cancel');
  const close=providerDrawer(page).getByRole('button',{name:'Close provider details',exact:true});
  await clickSettledClose(close);
- const decision=page.getByRole('dialog',{name:'Unsaved provider changes',exact:true});
+ const decision=page.getByRole('alertdialog',{name:'Unsaved provider changes',exact:true});
  await decision.getByRole('button',{name:'Keep editing',exact:true}).click();
  await expect(key).toHaveValue('fixture-only-source-cancel');
  await expect(keyMode(page,true)).toHaveText('Bring your own keys');

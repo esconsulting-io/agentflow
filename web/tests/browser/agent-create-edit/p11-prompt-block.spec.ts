@@ -120,9 +120,9 @@ const standardOrder = ["Agent instructions", "Tone", "Account context", "Safety 
 // ---- The new-block form --------------------------------------------------------------------------
 const createBlock = (page: Page) => library(page).getByRole("button", { name: "Create block", exact: true });
 const form = (page: Page) => page.getByRole("dialog", { name: "New prompt block", exact: true });
-const idField = (page: Page) => form(page).getByRole("textbox", { name: "Block ID", exact: true });
+const idField = (page: Page) => form(page).getByRole("textbox", { name: "Block ID (required)", exact: true });
 const descriptionField = (page: Page) => form(page).getByRole("textbox", { name: "Description", exact: true });
-const textField = (page: Page) => form(page).getByRole("textbox", { name: "Prompt text", exact: true });
+const textField = (page: Page) => form(page).getByRole("textbox", { name: "Prompt text (required)", exact: true });
 /** A choice whose label carries a description: its name starts with the choice. */
 const radio = (scope: Locator, name: string) => scope.getByRole("radio", { name: new RegExp(`^${name}`) });
 const typeGroup = (page: Page) => form(page).getByRole("group", { name: "Block type", exact: true });
@@ -142,7 +142,7 @@ const discardDialog = (page: Page) => page.getByRole("alertdialog", { name: "Dis
 const keepEditing = (page: Page) => discardDialog(page).getByRole("button", { name: "Keep editing", exact: true });
 const discardBlock = (page: Page) => discardDialog(page).getByRole("button", { name: "Discard block", exact: true });
 /** The text of an included, editable block, in its details Panel. */
-const editor = (page: Page) => panel(page).getByRole("textbox", { name: "Prompt text", exact: true });
+const editor = (page: Page) => panel(page).getByRole("textbox", { name: "Prompt text (required)", exact: true });
 
 /** Opens the seeded specialist's Instructions in Edit with Prompt Builder open and loaded. */
 async function open(browserContext: BrowserContext, page: Page, prepare: (api: Api) => void = seed()) {

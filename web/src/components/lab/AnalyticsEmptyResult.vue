@@ -16,7 +16,7 @@ defineProps<{ value: ViewResultValue; icon?: AppIconName }>();
     :value="{ heading: value.heading, description: value.description, headingLevel: 2 }"
   />
   <AcornCard v-else>
-    <AcornStack gap="md">
+    <AcornStack>
       <slot />
       <AcornViewResult :value="value" />
     </AcornStack>

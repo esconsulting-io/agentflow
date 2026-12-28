@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import DrawerRegion from "../DrawerRegion.vue";
+import LoadingStatus from "../LoadingStatus.vue";
 import { computed, nextTick, ref, useId, watch } from 'vue';
 import {
   AcornButton, AcornForm, AcornFormField, AcornInlineAlert,
@@ -46,7 +47,7 @@ const informationRows = computed<ItemDetailRow[]>(() => {
   ];
 });
 const editRows = computed<ItemDetailRow[]>(() => [
-  { key: 'label', label: 'Name', value: props.view.title, controlId: formId + '-label' },
+  { key: 'label', label: 'Name (required)', value: props.view.title, controlId: formId + '-label' },
   { key: 'description', label: 'Description', value: props.view.type?.description ?? '', maxLines: 3, controlId: formId + '-description' },
   ...informationRows.value,
 ]);
@@ -73,7 +74,7 @@ const editRows = computed<ItemDetailRow[]>(() => [
 
     <slot v-if="!view.type" name="fallback"><DrawerRegion>
       <AcornStack>
-        <AcornText v-if="view.state === 'loading'" role="status" size="sm"><p>Loading artifact type…</p></AcornText>
+        <LoadingStatus v-if="view.state === 'loading'" view message="Loading artifact type…" />
         <AcornInlineAlert v-else tone="critical" announcement="assertive">
           <div data-acorn-inline-alert-message><p>Couldn’t load artifact type.</p></div>
           <div data-acorn-inline-alert-actions>
@@ -85,7 +86,7 @@ const editRows = computed<ItemDetailRow[]>(() => [
 
     <DrawerSaveViewport v-else-if="edit" class="artifact-detail-editor">
       <DrawerRegion>
-        <AcornStack gap="--acorn-space-md">
+        <AcornStack>
           <AcornHeading size="sm"><h3>Details</h3></AcornHeading>
           <AcornInlineAlert v-if="edit.error" :tone="edit.unconfirmed ? 'warning' : 'critical'" announcement="assertive">
             <div data-acorn-inline-alert-message>{{ edit.error }}</div>
@@ -100,7 +101,7 @@ const editRows = computed<ItemDetailRow[]>(() => [
               <ItemDetailInformation :rows="editRows">
                 <template #value-label="{ row }">
                   <AcornInput>
-                    <AcornFormField label="Name" label-visibility="visually-hidden" layout="vertical">
+                    <AcornFormField label="Name (required)" label-visibility="visually-hidden" layout="vertical">
                       <input :id="row.controlId" ref="name" :aria-labelledby="row.controlId + '-label'" required
                         :value="edit.draft.label" :disabled="locked" @input="edit.change('label', ($event.target as HTMLInputElement).value)">
                     </AcornFormField>

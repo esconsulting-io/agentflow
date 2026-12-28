@@ -101,7 +101,7 @@ function isSelected(row: number, column: number) {
 <template>
   <AcornCard class="evaluation-matrix" role="region" aria-labelledby="evaluation-matrix-heading">
     <AcornHeading slot="header" size="lg"><h3 id="evaluation-matrix-heading">Every attempt</h3></AcornHeading>
-    <AcornStack gap="sm">
+    <AcornStack>
       <div class="evaluation-matrix-key" role="group" aria-label="Attempt colors">
         <AcornText v-for="item in keyItems" :key="item.outcome" size="sm">
           <span class="evaluation-matrix-key-item">

@@ -6,7 +6,7 @@ import { clickSettledClose } from './drawer-actions';
 const path='/context/knowledge-bases';
 const create=(page:Page)=>page.getByRole('button',{name:'Create Knowledge Base',exact:true});
 const panel=(page:Page)=>page.getByRole('dialog',{name:'Create Knowledge Base',exact:true});
-const name=(page:Page)=>panel(page).getByRole('textbox',{name:'Name',exact:true});
+const name=(page:Page)=>panel(page).getByRole('textbox',{name:'Name (required)',exact:true});
 const input=(page:Page)=>panel(page).getByLabel('Source files',{exact:true});
 const picker=(page:Page)=>panel(page).getByRole('button',{name:'Choose files',exact:true});
 const source=(page:Page,label:string)=>panel(page).getByRole('group',{name:'Source',exact:true}).getByRole('radio',{name:label,exact:true});
@@ -53,7 +53,7 @@ test('local/knowledge-base.create.source-type',async({page})=>{
  await installKnowledgeBases(page);await open(page);await input(page).setInputFiles(file());await name(page).fill('Retained');
  await source(page,'Upload files').press('ArrowRight');
  await expect(source(page,'Website URL')).toBeChecked();await expect(source(page,'Website URL')).toBeFocused();
- await expect(picker(page)).toHaveCount(0);await expect(panel(page).getByRole('textbox',{name:'Website URL',exact:true})).toBeVisible();
+ await expect(picker(page)).toHaveCount(0);await expect(panel(page).getByRole('textbox',{name:'Website URL (required)',exact:true})).toBeVisible();
  await expect(name(page)).toHaveValue('Retained');
  await panel(page).getByText('Use documents from your device.',{exact:true}).click();
  await expect(source(page,'Upload files')).toBeChecked();await expect(picker(page)).toBeVisible();

@@ -35,7 +35,7 @@ defineExpose({ formId, canSave });
       </div>
       <AcornForm layout="vertical" control-size="md"><form :id="formId" @submit.prevent="canSave && editor.save?.()">
         <fieldset class="skills-editor-fields" :disabled="editor.busy"><legend class="skills-editor-legend">Skill content</legend><AcornStack>
-          <AcornInput><AcornFormField label="Name" :help-text="creating ? 'Lowercase letters, numbers, and single hyphens.' : ''"><input dir="ltr" :value="editor.draft.name" :disabled="!creating || editor.busy" @input="editor.change({ name: ($event.target as HTMLInputElement).value })" /></AcornFormField></AcornInput>
+          <AcornInput><AcornFormField :label="creating ? 'Name (required)' : 'Name'" :help-text="creating ? 'Lowercase letters, numbers, and single hyphens.' : ''"><input dir="ltr" :aria-required="creating ? 'true' : undefined" :value="editor.draft.name" :disabled="!creating || editor.busy" @input="editor.change({ name: ($event.target as HTMLInputElement).value })" /></AcornFormField></AcornInput>
           <AcornFormField label="Description">
             <AcornTextArea>
               <textarea class="skill-description-editor" rows="3" :value="editor.draft.description"

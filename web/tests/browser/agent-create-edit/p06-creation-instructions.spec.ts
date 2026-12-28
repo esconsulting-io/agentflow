@@ -23,8 +23,8 @@ async function openLegacyInstructions(context: BrowserContext, page: Page, prepa
     prepare?.(fixture);
   }, "/configuration/agents/new/instructions");
   await expect(dialog(page)).toBeVisible();
-  await dialog(page).getByRole("textbox", { name: "Name", exact: true }).fill(validName);
-  await dialog(page).getByRole("textbox", { name: "Description", exact: true }).fill("Plans the week from open requests.");
+  await dialog(page).getByRole("textbox", { name: "Name (required)", exact: true }).fill(validName);
+  await dialog(page).getByRole("textbox", { name: "Description (required)", exact: true }).fill("Plans the week from open requests.");
   return api;
 }
 
@@ -72,7 +72,7 @@ test("sdk/config.agents.create.instructions", async ({ page, context }) => {
   await submit(page).dblclick();
   await createPending.held;
   await expect(submit(page)).toBeDisabled();
-  await expect(dialog(page).getByRole("textbox", { name: "Description", exact: true })).toBeDisabled();
+  await expect(dialog(page).getByRole("textbox", { name: "Description (required)", exact: true })).toBeDisabled();
   expect(callsTo(api, createCall)).toHaveLength(1);
   createPending.release();
   await openSavedInstructions(page);

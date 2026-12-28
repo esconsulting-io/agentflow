@@ -160,7 +160,7 @@ test("sdk/config.agents.access.viewer", async ({ page, context, browser }) => {
     await expect(main(page).getByText("You have view access. A tenant admin can create agents and change their settings or availability.", { exact: true })).toBeVisible();
     await expect(main(page).getByText("You can’t create agents in this scope.", { exact: true })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Create agent", exact: true })).toHaveCount(0);
-    await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("textbox", { name: "Name (required)", exact: true })).toHaveCount(0);
     // A specialist, the main agent and a system agent: read, with the reason, and nothing to change.
     for (const [id, name] of [[specialistId, "SDK Specialist"], [rootId, "SDK Coordinator"], [systemId, "System helper"]] as const) {
       await openAgent(page, query, id, name);
@@ -514,13 +514,13 @@ test("sdk/config.agents.access.section-feature", async ({ page, context, browser
 
   // ---- A new agent ------------------------------------------------------------------------------
   await page.goto(`${agentsPath}/new/config?${tenant}`);
-  await expect(page.getByRole("textbox", { name: "Name", exact: true })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Name (required)", exact: true })).toBeVisible();
   const dialog = page.getByRole("dialog", { name: "New agent", exact: true });
   await expect(dialog.getByRole("textbox")).toHaveCount(2);
-  await page.getByRole("textbox", { name: "Name", exact: true }).fill("Flagged agent");
-  await page.getByRole("textbox", { name: "Description", exact: true }).fill("Created with Knowledge Bases off");
-  await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveValue("Flagged agent");
-  await expect(page.getByRole("textbox", { name: "Description", exact: true })).toHaveValue("Created with Knowledge Bases off");
+  await page.getByRole("textbox", { name: "Name (required)", exact: true }).fill("Flagged agent");
+  await page.getByRole("textbox", { name: "Description (required)", exact: true }).fill("Created with Knowledge Bases off");
+  await expect(page.getByRole("textbox", { name: "Name (required)", exact: true })).toHaveValue("Flagged agent");
+  await expect(page.getByRole("textbox", { name: "Description (required)", exact: true })).toHaveValue("Created with Knowledge Bases off");
   // The request that creates it carries an explicit empty list of knowledge bases.
   since = mark(api);
   await page.getByRole("button", { name: "Create agent", exact: true }).click();

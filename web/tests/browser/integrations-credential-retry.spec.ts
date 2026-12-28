@@ -6,7 +6,7 @@ test('retrying only a rejected credential preserves a newer test result and read
  const service=await installIntegrationTesting(page);service.persistTestMetadata=false;
  service.settings.failure.set('configure-integration',{status:503,body:{message:'Known credential rejection.'}});
  await editIntegration(page);
- await panel(page).getByLabel('Name',{exact:true}).fill('Metadata accepted');
+ await panel(page).getByLabel('Name (required)',{exact:true}).fill('Metadata accepted');
  await panel(page).getByLabel('API key',{exact:true}).fill('fixture-only-replacement');
  await saveIntegration(page).click();
  await expect(panel(page).getByRole('alert')).toContainText('The credential couldn’t be replaced');

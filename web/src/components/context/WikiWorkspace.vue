@@ -167,7 +167,7 @@ holdStartupWhile(() => catalogState.value === "loading" || state.value.phase ===
     <LoadingStatus v-if="state.phase==='saving'" message="Saving Wiki change…" />
     <template v-if="state.phase==='view'&&state.baseline"><AcornInformationList><dl><div><dt>Updated</dt><dd><time :datetime="state.baseline.updated_at">{{date(state.baseline.updated_at)}}</time></dd></div></dl></AcornInformationList><AcornMarkdown :content="state.baseline.content" :heading-level="3" /></template>
     <template v-if="['edit','saving','uncertain','conflict'].includes(state.phase)">
-     <AcornMarkdownEditor :value="state.draft.content" source-label="Page content" :rows="12" :disabled="busy||unresolved" @markdown-editor-input="editor.change('content',($event as CustomEvent<MarkdownEditorInputDetail>).detail.value)" />
+     <AcornMarkdownEditor :value="state.draft.content" source-label="Page content (required)" :rows="12" :disabled="busy||unresolved" @markdown-editor-input="editor.change('content',($event as CustomEvent<MarkdownEditorInputDetail>).detail.value)" />
     </template>
     <AcornButton v-if="state.phase==='uncertain'" variant="secondary"><button type="button" :disabled="state.checking" @click="check">Check saved state</button></AcornButton>
     <AcornStack v-if="state.phase==='conflict'"><AcornHeading size="sm"><h3>Current saved page</h3></AcornHeading><AcornMarkdown v-if="state.baseline" :content="state.baseline.content" :heading-level="4" /><AcornButton variant="secondary"><button type="button" @click="editor.open(state.draft.path)">Reload saved page</button></AcornButton><AcornButton v-if="state.baseline" variant="primary"><button type="button" @click="useEdits">Use my edits</button></AcornButton></AcornStack>
@@ -188,10 +188,10 @@ holdStartupWhile(() => catalogState.value === "loading" || state.value.phase ===
    <LoadingStatus v-if="state.phase==='loading'" message="Loading Wiki page…" />
    <LoadingStatus v-if="state.phase==='saving'" message="Saving Wiki change…" />
    <template v-if="['edit','saving','uncertain','conflict'].includes(state.phase)">
-     <AcornInput><AcornFormField label="Page path"><input type="text" :value="state.draft.path" required
+     <AcornInput><AcornFormField label="Page path (required)"><input type="text" :value="state.draft.path" required
        :disabled="busy||unresolved||Boolean(state.baseline)" placeholder="team/notes.md" autocomplete="off"
        @input="editor.change('path',($event.target as HTMLInputElement).value)" /></AcornFormField></AcornInput>
-     <AcornMarkdownEditor :value="state.draft.content" source-label="Page content" :rows="12" :disabled="busy||unresolved"
+     <AcornMarkdownEditor :value="state.draft.content" source-label="Page content (required)" :rows="12" :disabled="busy||unresolved"
        @markdown-editor-input="editor.change('content',($event as CustomEvent<MarkdownEditorInputDetail>).detail.value)" />
    </template>
    <AcornButton v-if="state.phase==='error'" variant="secondary">

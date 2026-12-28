@@ -10,6 +10,7 @@ import type { AgentCatalog } from "../../../lib/agents";
 import type { CreationDrafts } from "../../../lib/agents/drafts";
 import { useAgentScene, useSessionSnapshot } from "../scene-context";
 import LoadingStatus from "../../LoadingStatus.vue";
+import AppIcon from "../../AppIcon.vue";
 import AgentCreateDialog from "./AgentCreateDialog.vue";
 import P07CreateRecovery from "./P07CreateRecovery.vue";
 
@@ -202,9 +203,9 @@ if (props.region === "overlays") {
     <P07CreateRecovery region="overlays" :dialog-open="store.dialogOpen" />
     <AcornDialog :open="store.listFailedFor !== null" controlled @dialog-open-change="!$event.detail.open && (store.listFailedFor = null)">
     <section data-acorn-dialog-content class="agents-dialog">
-      <header><AcornSurfaceHeader><AcornHeading size="sm" slot="heading"><h2 data-acorn-dialog-title>Agents list not refreshed</h2></AcornHeading></AcornSurfaceHeader></header>
+      <header><AcornSurfaceHeader><AcornHeading size="sm" slot="heading"><h2 data-acorn-dialog-title>Agents list not refreshed</h2></AcornHeading><AcornButton slot="dismiss" variant="ghost" size="icon-sm"><button type="button" data-acorn-dialog-close aria-label="Close dialog" :disabled="store.refreshing"><AppIcon name="action.close" data-acorn-button-icon="start" /></button></AcornButton></AcornSurfaceHeader></header>
       <div data-acorn-dialog-body><AcornBox><AcornText size="sm" role="status"><p>Agent created. The agents list couldn’t be refreshed.</p></AcornText><AcornText size="sm" tone="secondary"><p>Its details are open. Retry to update the list.</p></AcornText></AcornBox></div>
-      <footer class="agents-dialog-actions"><AcornButton variant="secondary" size="sm"><button type="button" data-acorn-dialog-close :disabled="store.refreshing" @click="store.listFailedFor = null">Close</button></AcornButton><AcornButton variant="primary" size="sm" :loading="store.refreshing"><button type="button" :disabled="store.refreshing" @click="retryList">Retry loading agents</button></AcornButton></footer>
+      <footer class="agents-dialog-actions"><AcornButton variant="primary" size="sm" :loading="store.refreshing"><button type="button" :disabled="store.refreshing" @click="retryList">Retry loading agents</button></AcornButton></footer>
     </section>
     </AcornDialog>
   </template>

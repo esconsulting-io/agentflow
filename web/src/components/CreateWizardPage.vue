@@ -42,7 +42,7 @@ defineExpose({ focusHeading: () => heading.value?.focus({ preventScroll: true })
             </AcornHeading>
             <AcornForm layout="horizontal" control-size="md" class="settings-editor-form">
               <form :aria-labelledby="headingId" @submit.prevent="$emit('submit', $event)">
-                <AcornStack gap="--acorn-space-xl">
+                <AcornStack>
                   <slot />
 
                   <Teleport v-if="$slots.rail" :to="railTarget ?? 'body'" :disabled="!railBesideForm || !railTarget">
