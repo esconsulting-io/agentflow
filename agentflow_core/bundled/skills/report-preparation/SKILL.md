@@ -47,6 +47,22 @@ Follow this structure unless the user specifies otherwise:
 Keep sections focused. Use headings (`##`, `###`) to create clear hierarchy. Prefer shorter paragraphs and bullet points over long prose blocks.
 
 Use tables for exact values and charts for patterns. Follow the report specification for embedded content.
+The reader builds Contents from headings. Omit a hand-written table of contents.
+
+### Reuse an existing artifact
+
+To show a saved artifact from this conversation, put its Markdown link on a line by itself, with blank
+lines around it. Use the exact ID from the conversation and a descriptive label. For example, if the
+saved timeline has ID `art_abc123`, write:
+
+```markdown
+[Renewal milestones](#art_abc123)
+```
+
+The same syntax works for charts, tables and other artifact types. Never invent an ID, use a tool cache
+reference, or reference the enclosing report. PDF and Word include static views of the saved content.
+Interactive or custom views may export as a summary. Keep the takeaway in prose and use a native
+table when exact values must travel with the report. Preserve existing references when editing.
 
 ### Writing Quality
 
@@ -88,7 +104,10 @@ When the report answers an open research question (a market, technology, trend, 
 
 ### Citations
 
-The report renderer supports Markdown only. Convert every source from research notes or tool output into an inline Markdown link after the claim it supports — `([Source Title](url))` — and never copy `<cite>` tags into report content. Cite major findings, figures, and references to specific publications; not every sentence needs a citation.
+Cite major findings, figures and specific publications with a titled Markdown link immediately after
+the supported claim, using `[Publisher](https://example.org/article "Article title")`. Use the actual
+publisher, URL and title from the source. The reader groups these citations by URL under Sources.
+Do not repeat the list or copy `<cite>` tags. Use ordinary links for navigation.
 
 Drop any major finding, figure, or publication reference that has no source URL in the notes. Five well-sourced claims beat twenty claims of which half are unsourced. Never refer the reader to research notes; the report must stand on its own.
 
