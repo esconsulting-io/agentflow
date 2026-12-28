@@ -109,7 +109,6 @@ const columns: DataTableColumn<KnowledgeBaseSummary>[] = [
     ...(column.minWidth ? { minWidth: column.minWidth } : {}),
     alignment: column.field === 'files' || column.field === 'chunks' ? 'end' : undefined,
   })),
-  // eslint-disable-next-line acorn/no-actions-column-header -- DataTable requires a label and actions:true visually hides it; table-guidance verifies the rendered header.
   { id: 'actions', label: 'Actions', value: () => '', actions: true, width: '1%', minWidth: '2rem', alignment: 'end', responsivePriority: 'primary' },
 ];
 const table = computed<DataTableValue<KnowledgeBaseSummary>>(() => ({
@@ -154,7 +153,6 @@ const dateFormat = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'nume
   <AcornCollection ref="collection" :value="value" @collection-query-request="updateQuery"
     @collection-clear-request="clearFilters" @collection-filter-change-request="updateGroup"
     @collection-action-request="collectionAction" @pagination-page-request="changePage">
-    <!-- eslint-disable-next-line acorn/require-native-collection-filters -- Creation activity opens recovery details. The group filter already uses filterSet. -->
     <template #filters>
       <AcornButton v-if="canRecover" variant="ghost" size="xs">
         <button type="button" :disabled="state !== 'ready'" @click="emit('activity', $event.currentTarget as HTMLButtonElement)">Creation activity</button>

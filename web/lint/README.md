@@ -54,11 +54,9 @@ Vue comment directives apply to one following line. Unused directives fail lint,
 
 | Component | Reason and verification |
 | --- | --- |
-| `agents/create/P07CreateRecovery.vue` | “Abandon setup” irreversibly drops unfinished scope setup. P07 verifies the consequence warning and destructive confirmation. The shared rule's static verb list does not recognize Abandon. |
 | `tools/ToolUploadPanel.vue` | “Replace module” overwrites stored source and can remove tools. Tools replacement tests verify the named confirmation and removed exports. The static verb list does not recognize Replace. |
-| `knowledge-bases/KnowledgeBaseFiles.vue` | `TableRecordIdentity` renders a named native preview button. KP08 and table-guidance browser checks verify the contained button and row action; the rule cannot inspect a child component's template. |
-| `model-access/ModelAccessOverview.vue` | The same identity component renders the named native Open button. Model Access and table-guidance checks verify the provider action; the rule cannot inspect its child template. |
-| `cost/CostUserTable.vue`, `knowledge-bases/KnowledgeBaseList.vue` | DataTable requires a non-empty accessible column label. Its `actions: true` contract hides that label visually, verified by table-guidance checks. The source rule does not yet recognize that contract. |
+
+Acorn 0.87.175 checks the same nine legacy dialogs as `standalone-ui/dialog-close-uses-header-icon`. Both rules track one existing dismissal per dialog in `eslint-suppressions.json`. CP02 separately tests both dismissal positions in user usage details.
 
 The existing CSS waiver for section gaps of `calc(xl + lg)` remains: a shared section-gap token is needed. `reportNeedlessDisables` rejects a waiver once its line no longer violates the app's spacing rule. Destructive confirmation, keyboard behavior and rendered layout remain browser checks; source lint does not establish them.
 

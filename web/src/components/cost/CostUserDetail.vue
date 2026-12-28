@@ -32,6 +32,7 @@ watch(()=>[props.open,props.userId,props.range,props.repository],()=>{read.abort
     <ModelDataTable data-responsive-table-policy="userModelCosts" :value="table" @data-table-sort-request="sort=$event.detail"><template #cell="{row,columnId,value}"><AcornModelChip v-if="columnId==='model' && row.model?.trim()" :model="row.model" :label="row.label" :provider="row.provider??undefined" presentation="inline" /><span v-else-if="columnId==='cost'" data-acorn-table-numeric>{{costMoney(value as number)}}</span><span v-else>{{value||'—'}}</span></template></ModelDataTable>
    </template>
   </AcornStack></AcornBox></div>
+  <!-- eslint-disable-next-line acorn/header-close-dismissal -- CP02 exercises both header and footer dismissal and focus restoration. -->
   <footer><AcornButton variant="secondary" size="sm"><button type="button" @click="emit('close')">Close</button></AcornButton></footer>
  </section></AcornDialog>
 </template>

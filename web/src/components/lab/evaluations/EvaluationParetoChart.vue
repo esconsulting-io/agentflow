@@ -187,7 +187,7 @@ function selectWithKeyboard(event: KeyboardEvent) {
   visibility: hidden;
 }
 @media (hover: hover) {
-  /* stylelint-disable-next-line selector-pseudo-class-disallowed-list -- Reveal only the supplied decorative icon on hover. */
+  /* stylelint-disable-next-line selector-pseudo-class-disallowed-list, acorn/no-app-interaction-states -- Reveal only the supplied decorative icon on hover. */
   .evaluation-target-button:hover .evaluation-target-icon { visibility: visible; }
 }
 .evaluation-pareto-legend { display: grid; gap: var(--acorn-space-sm); }

@@ -22,7 +22,7 @@
   @starting-style {
     [data-workspace-drawer-entry] { transform: translateX(var(--workspace-drawer-enter-offset)); }
     .agents-resource-drawer-backdrop {
-      /* stylelint-disable-next-line property-disallowed-list -- Start the scrim fade from the same pose as the modal drawer. */
+      /* stylelint-disable-next-line property-disallowed-list, acorn/app-css-layout-only -- Start the scrim fade from the same pose as the modal drawer. */
       opacity: 0;
     }
   }

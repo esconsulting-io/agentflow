@@ -72,7 +72,6 @@ function decideRemove(event:CustomEvent<ConfirmationDialogActionDetail>) {
    <tbody :aria-busy="loading?'true':undefined">
     <tr v-if="loading"><td colspan="5"><CollectionLoadingState message="Loading files…" /></td></tr>
     <tr v-else-if="!rows.length"><td colspan="5"><AcornEmptyState :value="{ heading: query.trim()?'No files match your search.':'No files found.', headingLevel: 4 }" /></td></tr>
-    <!-- eslint-disable-next-line acorn/no-click-only-element -- TableRecordIdentity renders a named native preview button; source lint cannot inspect that component's template. -->
     <tr v-for="row in loading?[]:rows" :key="row.id" :data-acorn-table-clickable="canPreview&&(row.documentId||row.path)?'':undefined" @click="rowClick(row,$event)">
      <th scope="row" :aria-label="row.name"><TableRecordIdentity :name="row.name" icon="page.files" :action-label="'Preview '+row.name" :disabled="!canPreview||!row.documentId&&!row.path" @activate="emit('preview',row,$event.currentTarget as HTMLButtonElement)" /></th>
      <td>{{ row.knowledgeBase }}</td><td>{{ row.type }}</td><td>{{ row.updated }}</td>

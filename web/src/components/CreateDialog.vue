@@ -42,7 +42,6 @@ function requestClose(event: CustomEvent<DialogOpenChangeDetail>) {
         <AcornBox><slot /></AcornBox>
       </div>
       <footer v-if="(formId && submitLabel) || $slots['footer-actions']">
-        <!-- eslint-disable-next-line acorn/footer-buttons-only -- Consumers supply task buttons through this slot. -->
         <slot name="footer-actions" />
         <AcornButton v-if="formId && submitLabel" variant="primary" size="sm" :loading="busy">
           <button type="submit" :form="formId" :disabled="busy || submitDisabled">{{ submitLabel }}</button>

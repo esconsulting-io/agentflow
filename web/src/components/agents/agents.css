@@ -27,7 +27,7 @@
   position: absolute;
   inset: 0;
   z-index: 1;
-  /* stylelint-disable-next-line property-disallowed-list -- The overlapping catalog uses the shared drawer scrim. */
+  /* stylelint-disable-next-line property-disallowed-list, acorn/app-css-layout-only -- The overlapping catalog uses the shared drawer scrim. */
   background: var(--acorn-dialog-backdrop);
 }
 .agents-resource-drawer-layout[view="split"] { position: relative; }
@@ -37,7 +37,7 @@
 .mention-details-overlay > .agents-workspace-companion {
   position: relative;
   z-index: 2;
-  /* stylelint-disable-next-line property-disallowed-list -- The overlapping drawer uses Acorn's shared floating-surface elevation. */
+  /* stylelint-disable-next-line property-disallowed-list, acorn/app-css-layout-only -- The overlapping drawer uses Acorn's shared floating-surface elevation. */
   box-shadow: var(--acorn-shadow-lg);
 }
 @media (prefers-reduced-motion: reduce) {

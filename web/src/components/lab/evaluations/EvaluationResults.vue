@@ -479,7 +479,6 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
     :header-content="Boolean(detailsCandidate) && !reviewAnswerTitle && !covered"
     :return-focus="returnToRun" :detail="candidateAnswerDetail" @close="closeRunCompanion" @close-detail="candidateQuestions?.closeAnswer()">
     <template #header>
-      <!-- eslint-disable-next-line acorn/main-content-tabs-match-panels -- The panel stack is linked by panels-id across the surface header and body. -->
       <AcornTabs :value="candidateTab" :panels-id="candidatePanelsId" controlled label="Candidate sections"
         @tabs-change-request="changeCandidateTab($event.detail.value)">
         <div data-acorn-tabs-list="underline">

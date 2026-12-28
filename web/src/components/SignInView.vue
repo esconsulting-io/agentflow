@@ -60,7 +60,7 @@ function activate() {
   overflow: auto;
   place-items: safe center;
   padding: var(--acorn-space-xl) var(--acorn-space-md);
-  /* stylelint-disable-next-line property-disallowed-list -- The page canvas uses Acorn's subtle surface behind the Card. */
+  /* stylelint-disable-next-line property-disallowed-list, acorn/app-css-layout-only -- The page canvas uses Acorn's subtle surface behind the Card. */
   background: var(--acorn-app-subtle-background);
 }
 

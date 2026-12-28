@@ -68,7 +68,6 @@ function requestClose(event: CustomEvent<DrawerOpenChangeDetail>) {
         <DrawerRegion><slot /></DrawerRegion>
       </div>
       <footer v-if="submitVisible || $slots['footer-actions']">
-        <!-- eslint-disable-next-line acorn/footer-buttons-only -- Consumers supply task buttons through this slot. -->
         <slot name="footer-actions" />
         <AcornButton v-if="submitVisible" variant="primary" size="sm" :loading="busy">
           <button type="submit" :form="formId" :disabled="busy || submitDisabled">{{ submitLabel }}</button>
