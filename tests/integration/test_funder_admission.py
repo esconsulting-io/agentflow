@@ -14,7 +14,7 @@ from agentflow_core.budget.errors import BudgetLimitReached, RunBudgetReached
 from agentflow_core.budget.funder_authority import AuthorityUnavailable, ReservationDenied
 from agentflow_core.budget.funder_delivery import deliver_funder_events
 from agentflow_core.budget.provider_dispatch_attempt import arm_provider_dispatch_attempt
-from agentflow_core.budget.run_budget import RunCounter, RunRedisCounter, RunReservationDenied
+from agentflow_core.budget.run_budget import RunCounter, RunRedisCounter, RunReservationDenied, run_admission_scope
 from agentflow_core.budget.user_redis import UserCounter, UserRedisCounter
 from agentflow_core.llm.billing import dispatch_admission
 from agentflow_core.llm.providers import litellm_transport
@@ -285,6 +285,38 @@ def _run_budget(cap: str) -> RunBudget:
     return RunBudget(run_id=f"eval_{uuid.uuid4().hex[:24]}", cap_usd=Decimal(cap))
 
 
+async def test_run_queue_allows_progress_but_not_an_unresolved_hold(monkeypatch):
+    """A queue can outlast one admission window without allowing a stalled hold to block forever."""
+    from types import SimpleNamespace
+
+    from agentflow_core.budget import user_redis
+    from agentflow_core.budget.funder_admission import admit_prepared_attempt
+
+    async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
+        budget = _run_budget("1")
+        runs = RunRedisCounter(authority.redis)
+        counter = RunCounter(fence.shard, budget.run_id)
+        first = await prepared(context, ceiling=Decimal("0.5"), run_budget=budget)
+        await admit_prepared_attempt(sessions, authority, first, fence)
+        digest = "a" * 64
+        siblings = [uuid.uuid4(), uuid.uuid4()]
+        for sibling in siblings:
+            await runs.reserve(counter, sibling, digest, Decimal("0.25"), budget.cap_usd)
+        clock = 0.0
+
+        async def advance(_delay):
+            nonlocal clock
+            clock += user_redis._RESERVATION_WAIT_SECONDS / 2
+            if siblings:
+                await runs.outcome(counter, siblings.pop(), digest, 1, Decimal("0.05"))
+
+        monkeypatch.setattr(user_redis, "time", SimpleNamespace(monotonic=lambda: clock))
+        monkeypatch.setattr(user_redis, "asyncio", SimpleNamespace(sleep=advance))
+        with pytest.raises(RunReservationDenied):
+            await runs.admit(counter, uuid.uuid4(), digest, Decimal("0.5"), budget.cap_usd)
+        assert clock == 2 * user_redis._RESERVATION_WAIT_SECONDS
+
+
 async def test_concurrent_run_calls_reserve_only_the_available_capacity(monkeypatch):
     """A run cannot overcommit its cap or charge monthly counters for refused calls."""
     from agentflow_core.budget.funder_admission import admit_prepared_attempt
@@ -388,7 +420,7 @@ async def test_run_and_monthly_caps_each_deny_when_tighter_with_distinct_errors(
             )
             await session.commit()
 
-        async def dispatch(run_budget: RunBudget):
+        async def dispatch(run_budget: RunBudget | None):
             principal = authenticated_principal_fixture(
                 user_id=user_id,
                 tenant_name="budget-disposable",
@@ -426,7 +458,7 @@ async def test_run_and_monthly_caps_each_deny_when_tighter_with_distinct_errors(
         assert classify_agent_chat_error(exc=run_denial.value)["error_category"] == "run_budget"
 
         roomy_run = _run_budget("5")
-        assert await dispatch(roomy_run) is not None
+        pending = await dispatch(roomy_run)
         with pytest.raises(BudgetLimitReached) as monthly_denial:
             await dispatch(roomy_run)
         assert str(monthly_denial.value.__cause__) == "user_capacity"
@@ -439,6 +471,23 @@ async def test_run_and_monthly_caps_each_deny_when_tighter_with_distinct_errors(
         users = UserRedisCounter(authority.redis)
         assert (await users.read(UserCounter(fence.shard, fence.period_start, user_id)))[1:] == (
             Decimal("0.25"),
+            Decimal("0.25025"),
+        )
+
+        # A monthly-only evaluation waits for a sibling's unused reservation.
+        read = UserRedisCounter.read
+
+        async def settle_sibling(self, counter):
+            balance = await read(self, counter)
+            await record(pending, amount=Decimal("0.05"))
+            await deliver_funder_events(sessions, authority, tenant_id="budget-disposable")
+            return balance
+
+        with monkeypatch.context() as patch, run_admission_scope("evaluation"):
+            patch.setattr(UserRedisCounter, "read", settle_sibling)
+            assert await dispatch(None) is not None
+        assert (await users.read(UserCounter(fence.shard, fence.period_start, user_id)))[1:] == (
+            Decimal("0.30"),
             Decimal("0.25025"),
         )
 

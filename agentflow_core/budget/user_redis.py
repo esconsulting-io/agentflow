@@ -8,12 +8,14 @@ are unavailable, never zero. Snapshot CAS uses an opaque revision changed on
 every mutation, including zero-charge outcomes.
 """
 
+import asyncio
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 import hashlib
 import json
+import time
 from typing import Any, ClassVar, Protocol
 import uuid
 
@@ -23,6 +25,8 @@ from agentflow_core.budget.funder_authority import AuthorityConflict, AuthorityU
 from agentflow_core.budget.identity import TenantShardIdentity, require_sha256_digest
 from agentflow_core.utils.redis_scripts import get_redis_script
 from agentflow_core.utils.usd import usd_units
+
+_RESERVATION_WAIT_SECONDS = 20
 
 
 class MemberProjectionMissing(AuthorityUnavailable):
@@ -231,6 +235,34 @@ class MemberRedisCounter:
     async def read(self, counter: MemberCounter) -> tuple[str, Decimal, Decimal]:
         result = await self._operate(counter, "read")
         return result[1], Decimal(result[2]) / 100000000, Decimal(result[3]) / 100000000
+
+    async def admit(
+        self, counter: MemberCounter, attempt_id: uuid.UUID, digest: str, ceiling: Decimal, cap: Decimal
+    ) -> str:
+        """Reserve the captured ceiling before dispatch."""
+        # Sibling calls release unused headroom at settlement. Only retry admission,
+        # never a provider call, and bound the wait for unresolved charges.
+        deadline = time.monotonic() + _RESERVATION_WAIT_SECONDS
+        last_settled = None
+        delay = 0.25
+        while True:
+            try:
+                return await self.reserve(counter, attempt_id, digest, ceiling, cap)
+            except self.denied:
+                _, settled, _ = await self.read(counter)
+                if settled >= cap or settled + ceiling > cap:
+                    raise
+                # Bound inactivity, not the length of a queue that is still draining.
+                now = time.monotonic()
+                if last_settled is not None and settled > last_settled:
+                    deadline = now + _RESERVATION_WAIT_SECONDS
+                    delay = 0.25
+                last_settled = settled
+                remaining = deadline - now
+                if remaining <= 0:
+                    raise
+                await asyncio.sleep(min(delay, remaining))
+                delay = min(delay * 2, 2.0)
 
     async def reserve(
         self,

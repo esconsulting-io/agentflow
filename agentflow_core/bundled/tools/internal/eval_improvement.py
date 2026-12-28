@@ -159,7 +159,16 @@ async def inspect_evaluation(
         "report": report,
         "source_run_id": source_run_id,
         "question_set_id": question_set_id,
-        "candidates": data.get("candidates"),
+        "source_configurations": [
+            {
+                "position": candidate["candidate_position"],
+                "agent_id": candidate["agent_id"],
+                "launch_candidate": {
+                    key: candidate[key] for key in LaunchCandidate.model_fields if candidate[key] is not None
+                },
+            }
+            for candidate in data.get("candidates", [])
+        ],
         "model": context["model"],
         "available_models": context["available"]["models"],
         "configuration": {

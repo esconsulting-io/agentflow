@@ -408,7 +408,7 @@ def latest_candidate_attempts(questions: Iterable[EvaluationQuestion]) -> list[E
 
 
 def failed_candidate_attempts(
-    questions: Iterable[EvaluationQuestion], *, include_unknown: bool
+    questions: Iterable[EvaluationQuestion], *, include_unknown: bool, errors_only: bool = False
 ) -> list[EvaluationCandidateAttempt]:
     """Latest execution failures and answers whose latest judge completed with a fail verdict."""
     statuses = {"failed", "unknown"} if include_unknown else {"failed"}
@@ -416,7 +416,7 @@ def failed_candidate_attempts(
     for attempt in latest_candidate_attempts(questions):
         if attempt.status in statuses:
             targets.append(attempt)
-        elif attempt.status == "completed":
+        elif not errors_only and attempt.status == "completed":
             judge = max(attempt.judge_attempts, key=lambda item: item.attempt_number, default=None)
             if (
                 judge is not None
@@ -429,7 +429,7 @@ def failed_candidate_attempts(
 
 
 def rejudge_candidate_attempts(
-    questions: Iterable[EvaluationQuestion], *, only_verdict: EvaluationVerdict | None
+    questions: Iterable[EvaluationQuestion], *, only_verdict: EvaluationVerdict | None, errors_only: bool = False
 ) -> list[EvaluationCandidateAttempt]:
     """The latest slot attempts a re-judge judges again: every completed one, or those with ``only_verdict``.
 
@@ -439,16 +439,13 @@ def rejudge_candidate_attempts(
     for attempt in latest_candidate_attempts(questions):
         if attempt.status != "completed":
             continue
-        if only_verdict is not None:
-            verdict = max(
-                attempt.judge_attempts,
-                key=lambda judge: judge.attempt_number,
-                default=None,
-            )
-            if verdict is None or verdict.status != "completed" or not verdict.verdict:
-                continue
-            if verdict.verdict["verdict"] != only_verdict:
-                continue
+        judge = max(attempt.judge_attempts, key=lambda item: item.attempt_number, default=None)
+        if errors_only and (judge is None or judge.status != "failed"):
+            continue
+        if only_verdict is not None and (
+            not judge or judge.status != "completed" or not judge.verdict or judge.verdict["verdict"] != only_verdict
+        ):
+            continue
         targets.append(attempt)
     return targets
 

@@ -35,6 +35,7 @@ from agentflow_core.app.eval_improvement import (
     READ_ROUTES,
     RUN_REPORT_ROUTE,
     ApplicationEvalImprovement,
+    _comparison_report,
     register_eval_improvement,
 )
 from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
@@ -636,6 +637,33 @@ async def test_concurrent_reads_each_run_as_their_own_caller(improver, monkeypat
     reads = await asyncio.gather(*(runtime.get(f"{API_PREFIX}/caller", {}, user) for user in (improver, other)))
 
     assert reads == [improver.user_id, other.user_id]
+
+
+async def test_unmatched_results_keep_budget_errors_out_of_answer_feedback():
+    candidates = [
+        {
+            "candidate_position": i,
+            "model_id": model,
+            "reasoning_in_use": None,
+            "matched": {"scored": 0, "passed": 0},
+            "execution_errors": errors,
+            "judge_errors": {},
+            "failures": [{"reason": "Missed deadline"}] if not i else [],
+        }
+        for i, (model, errors) in enumerate([("baseline", {}), ("alternative", {"user_budget": 1})])
+    ]
+    report = _comparison_report(
+        {
+            "run_id": "run",
+            "status": "failed",
+            "total_cost": {},
+            "candidates": candidates,
+            "remaining_failures": [{"reason": "Missed deadline"}],
+        }
+    )
+    assert report["candidates"][1]["execution_errors"] == {"user_budget": 1}
+    assert "remaining_failures" not in report
+    assert "failures" not in report["candidates"][0]
 
 
 async def test_waits_for_a_run_and_reads_it_by_field_but_no_other_route_or_tenant(

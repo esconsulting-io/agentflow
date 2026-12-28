@@ -1,3 +1,4 @@
+import { followReview } from "../src/lib/evaluations/follow-review.ts";
 import { IncompleteStreamError } from "@es-agentflow/sdk";
 import { chartProblem, snapshotChartValue } from "../node_modules/@es-agentflow/acorn-ui-elements/dist/internal/chart-data.js";
 import assert from "node:assert/strict";
@@ -40,7 +41,35 @@ function settings(user = "creator", tenant = "verified-tenant") {
 }
 function route(input: URL | Request | string) { return new URL(input instanceof Request ? input.url : input).pathname; }
 
-test("an improvement review opens the saved chat only after the backend starts its run", async () => {
+test("an idle review stream recovers the saved result without launching another review", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const conversation = { id: savedChatId, title: "Review", agentId: "judge", agentName: "Judge", canSend: true };
+  const saved = { conversation: { ...conversation, active: false }, entries: [] };
+  const updates = followReview({
+    async *followSaved(_id, signal) {
+      yield { conversation: { ...conversation, active: true }, entries: [] };
+      await new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+    },
+    async load(id) { assert.equal(id, savedChatId); return saved; },
+  }, savedChatId, signal);
+  assert.equal((await updates.next()).value?.conversation.active, true);
+  const next = updates.next();
+  t.mock.timers.tick(30_000);
+  assert.deepEqual((await next).value, saved);
+  assert.equal((await updates.next()).done, true);
+});
+
+test("an improvement review reopens only for the same user and run after a confirmed start", async t => {
+  const storage = new Map<string, string>();
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+  } });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  });
   const id = "eval_0123456789abcdef01234567";
   const accepted = { type: "stream_accepted", call_id: "root", content: { conversation_id: "conv_review" } };
   const started = { type: "stream_run_started", call_id: "root", content: { conversation_id: "conv_review", conversation_run_id: "run_review" } };
@@ -65,9 +94,18 @@ test("an improvement review opens the saved chat only after the backend starts i
       { id: "judge", name: "Judge", tools: true, judge: true, reasoning: [] },
     ],
   });
-  assert.equal(await repository.startImprovement!(run, signal), "conv_review");
   frames = [accepted];
   await assert.rejects(repository.startImprovement!(run, signal), IncompleteStreamError);
+  assert.equal(repository.reviewConversation!(id), null);
+  frames = [accepted, started];
+  assert.equal(await repository.startImprovement!(run, signal), "conv_review");
+  const reopened = adapter(async () => settings(), true);
+  await reopened.viewer(signal);
+  assert.equal(reopened.reviewConversation!(id), "conv_review");
+  assert.equal(reopened.reviewConversation!("another-run"), null);
+  const colleague = adapter(async () => settings("another-reviewer"), true);
+  await colleague.viewer(signal);
+  assert.equal(colleague.reviewConversation!(id), null);
 });
 
 test("recorded evaluation conversations preserve visible tool activity and fence unrelated conversations and artifacts", async () => {
@@ -151,6 +189,10 @@ test("the Pareto chart colours frontier and extreme points, keys reasoning by sh
       model_id: model_id as string, candidate_position, planned_task_success: rate(accuracy as number), conditional_accuracy: rate(accuracy as number),
       scoring_coverage: rate(1), cost: usd(cost as number), latency: usd(1), tokens: usd(10) })) };
   const run = { id: "r", owner_user_id: "me", status: "completed" as const, created_at: "", updated_at: "", question_set_ids: [], max_cost_usd: null, judge, questions: [] };
+  const interrupted = candidateStats(run, { ...report, candidates: report.candidates.map(candidate => ({
+    ...candidate, planned_attempts: 5, scored_attempts: 1, conditional_accuracy: rate(1),
+  })) });
+  assert.deepEqual(paretoFrontier(interrupted, "cost"), [], "partial 100% results cannot win");
   const reasoning = [{ mode: "effort", effort: "low" }, null, { mode: "effort", effort: "high" }, { mode: "omitted" }];
   const stats = candidateStats(run, report).map((item, index) => ({ ...item, reasoning: reasoning[index] ?? null, partial: index === 2 }));
   const frontier = paretoFrontier(stats, "cost");

@@ -44,7 +44,7 @@ from agentflow_core.budget.request_price_ceiling import (
     estimate_image_reservation,
     estimate_provider_batch_reservation,
 )
-from agentflow_core.budget.run_budget import RunCounter, RunRedisCounter
+from agentflow_core.budget.run_budget import RunCounter, RunRedisCounter, active_run_id
 from agentflow_core.budget.user_admission import lock_user_policy_in_session, user_cap_in_session
 from agentflow_core.budget.user_redis import MemberProjectionMissing, UserCounter, UserRedisCounter
 from agentflow_core.config.settings import settings as config
@@ -53,6 +53,7 @@ from agentflow_core.plugins.budget_context import RunBudget
 from agentflow_core.plugins.budget_principals import has_individual_budget
 from agentflow_core.usage_contracts.attempt_price_snapshot import AttemptPriceSnapshot
 from agentflow_core.utils.async_tasks import await_cancellation_safe
+from agentflow_core.utils.loop_local import LoopKeyed
 from agentflow_core.utils.usd import MAX_COUNTER_USD
 
 logger = get_logger()
@@ -281,6 +282,9 @@ async def _capture_admission_in_session(
     return _PreparedAdmission(attempt, fence, snapshot, funding, digest, user_cap)
 
 
+_run_admissions: LoopKeyed[tuple[str, str], asyncio.Lock] = LoopKeyed(asyncio.Lock)
+
+
 async def prepare_and_admit_provider_attempt(
     sessions: SessionFactory,
     authority: FunderRedisAuthority,
@@ -317,13 +321,24 @@ async def prepare_and_admit_provider_attempt(
         observe_prepared_provider_dispatch_attempt(attempt)
         return prepared
 
-    try:
-        prepared = await prepare()
-    except (AuthorityNotEnrolled, AuthorityInitializing):
-        await funder_first_use.ensure_runtime_fence(sessions, authority, context=context, instant=captured.captured_at)
-        prepared = await prepare()
-    await _reserve_and_claim(sessions, authority, prepared)
-    return prepared.attempt
+    async def admit() -> ProviderDispatchAttempt:
+        try:
+            prepared = await prepare()
+        except (AuthorityNotEnrolled, AuthorityInitializing):
+            await funder_first_use.ensure_runtime_fence(
+                sessions, authority, context=context, instant=captured.captured_at
+            )
+            prepared = await prepare()
+        await _reserve_and_claim(sessions, authority, prepared)
+        return prepared.attempt
+
+    run_id = captured.run_budget.run_id if captured.run_budget else active_run_id.get()
+    if run_id is None:
+        return await admit()
+    # Reconciliation reserves the full ceiling of every enrolled intent. Queue
+    # siblings before enrollment so waiting calls cannot block each other.
+    async with _run_admissions.get((tenant_id, run_id)):
+        return await admit()
 
 
 async def _reserve_and_claim(
@@ -338,7 +353,11 @@ async def _reserve_and_claim(
 
             async def admit_run() -> str:
                 return await RunRedisCounter(authority.redis).admit(
-                    RunCounter(fence.shard, run_budget.run_id), attempt_id, digest, run_budget, snapshot.ceiling_usd
+                    RunCounter(fence.shard, run_budget.run_id),
+                    attempt_id,
+                    digest,
+                    snapshot.ceiling_usd,
+                    run_budget.cap_usd,
                 )
 
             # First, so a run's own cap denies before the monthly counters are touched.
@@ -352,8 +371,12 @@ async def _reserve_and_claim(
             async def reserve_user() -> str:
                 # Track users even when their cap is disabled. Financial charging
                 # remains solely on the funder; this is an additional limit.
-                return await UserRedisCounter(authority.redis).reserve(
-                    UserCounter(fence.shard, fence.period_start, user_id),
+                users = UserRedisCounter(authority.redis)
+                counter = UserCounter(fence.shard, fence.period_start, user_id)
+                if user_cap is not None and active_run_id.get() is not None:
+                    return await users.admit(counter, attempt_id, digest, snapshot.ceiling_usd, user_cap)
+                return await users.reserve(
+                    counter,
                     attempt_id,
                     digest,
                     snapshot.ceiling_usd,

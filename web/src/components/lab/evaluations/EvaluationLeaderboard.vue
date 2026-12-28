@@ -15,7 +15,7 @@ import { candidateIdentity, formatCount, formatRatio, formatSeconds, formatUsd, 
 
 const props = defineProps<{
   agreement?: boolean;
-  queued: boolean;
+  queued: boolean; running: boolean;
   questions: number;
   summary?: Run["repetition_summary"];
   stats: readonly CandidateStats[]; frontier: readonly string[]; bestValue: string | null; target: number | null;
@@ -44,7 +44,7 @@ const filterFields = computed(() => [
 const frontierOnly = computed(() => filterChoices(filters.value, "frontier").includes("yes"));
 const meetsTarget = computed(() => filterChoices(filters.value, "target").includes("yes"));
 const onFrontier = computed(() => new Set(props.frontier));
-const rank = computed(() => new Map([...props.stats].sort((a, b) => (b.accuracy ?? -1) - (a.accuracy ?? -1) || a.position - b.position)
+const rank = computed(() => new Map(props.stats.filter(item => item.accuracy !== null).sort((a, b) => (b.accuracy ?? -1) - (a.accuracy ?? -1) || a.position - b.position)
   .map((item, index) => [item.id, index + 1])));
 const baselineStats = computed(() => props.stats.find(item => item.id === baseline.value));
 function selectBaseline({ detail }: CustomEvent<MenuSelectDetail>) {
@@ -76,7 +76,7 @@ const ariaSort = (key: SortKey) => sort.value.key === key ? sort.value.descendin
 const columns = [
   { key: "candidate", label: "Candidate" },
   { key: "accuracy", label: "Judged accuracy" }, { key: "cost", label: "Cost per attempt" },
-  { key: "latency", label: "Latency p50 · p90" }, { key: "tokens", label: "Tokens per attempt" },
+  { key: "latency", label: "Latency p50 / p90" }, { key: "tokens", label: "Tokens per attempt" },
 ] as const;
 const collection = computed<CollectionValue>(() => ({
   title: "Leaderboard",
@@ -114,7 +114,7 @@ function comparisonValue(value: Metric, base: Metric | undefined) {
 <template>
   <AcornCard role="region" aria-labelledby="evaluation-leaderboard-heading">
     <div slot="header" class="evaluation-leaderboard-header">
-      <AcornHeading size="lg"><h3 id="evaluation-leaderboard-heading">{{ agreement ? "Agreement with reference verdicts" : stats.length === 1 ? "Result" : queued ? "Candidates" : "Leaderboard" }}</h3></AcornHeading>
+      <AcornHeading size="lg"><h3 id="evaluation-leaderboard-heading">{{ agreement ? "Agreement with reference verdicts" : stats.length === 1 ? "Result" : queued ? "Candidates" : running ? "Results so far" : "Leaderboard" }}</h3></AcornHeading>
       <slot name="actions" />
       <AcornMenu v-if="stats.length && !compact" label="Leaderboard options" placement="bottom-end" @menu-select="selectBaseline">
         <AcornButton variant="secondary" size="icon-sm">
@@ -136,7 +136,7 @@ function comparisonValue(value: Metric, base: Metric | undefined) {
       </AcornMenu>
     </div>
     <AcornStack gap="sm">
-      <AcornText v-if="compact && !queued" size="sm" tone="secondary"><p>{{ questions }} {{ questions === 1 ? 'question' : 'questions' }}<template v-if="summary"> · {{ summary.trials_per_question }} trials each</template></p></AcornText>
+      <AcornText v-if="compact && !queued" size="sm" tone="secondary"><p>{{ questions }} {{ questions === 1 ? 'question' : 'questions' }}<template v-if="summary"> with {{ summary.trials_per_question }} trials each</template></p></AcornText>
       <AcornText v-if="paired && !stats.some(item => item.changes?.significant)" size="sm"><p>No statistically significant improvement over baseline.</p></AcornText>
       <AcornCollection ref="collectionHost" :value="collection" @collection-filter-change-request="updateFilters"
         @collection-clear-request="filters = emptyFilters" @collection-row-activate-request="openRow">
@@ -164,8 +164,8 @@ function comparisonValue(value: Metric, base: Metric | undefined) {
             <tbody>
               <tr v-for="{ item, match, name, modelLabel, effort } in rows" :key="item.id" :data-acorn-collection-row="item.id"
                 :aria-selected="item.id === selected ? 'true' : 'false'"
-                :aria-label="compact ? name : `${name}, rank ${rank.get(item.id)}${item.id === selected ? ', selected' : ''}`">
-                <td v-if="!compact && !narrow" data-acorn-table-numeric>{{ rank.get(item.id) }}</td>
+                :aria-label="compact ? name : `${name}, ${rank.has(item.id) ? `rank ${rank.get(item.id)}` : 'unranked'}${item.id === selected ? ', selected' : ''}`">
+                <td v-if="!compact && !narrow" data-acorn-table-numeric>{{ rank.get(item.id) ?? "—" }}</td>
                 <th scope="row">
                   <div class="evaluation-leaderboard-candidate" :class="{ 'candidate-wrap': narrow }">
                     <TableRecordIdentity :name="name" :action-label="name" :aria-expanded="item.id === selected"
@@ -186,18 +186,18 @@ function comparisonValue(value: Metric, base: Metric | undefined) {
                       False passes {{ match.false_passes ?? '—' }}<br>
                       False failures {{ match.false_failures ?? '—' }}
                     </template>
-                    <template v-else-if="!agreement && item.judged">{{ item.counts.pass }}/{{ item.judged }} passed<template v-if="showInterval && item.interval"> · 95% interval {{ formatRatio(item.interval.low) }} – {{ formatRatio(item.interval.high) }}</template></template>
+                    <template v-else-if="!agreement && item.judged">{{ item.counts.pass }}/{{ item.judged }} passed<template v-if="showInterval && item.interval"><br>95% interval {{ formatRatio(item.interval.low) }} – {{ formatRatio(item.interval.high) }}</template></template>
                     <template v-else>No scores yet</template>
                     <template v-if="!compact && (item.costPerAttempt !== null || item.latencyP90 !== null)">
                       <br><span v-if="item.costPerAttempt !== null" data-acorn-table-numeric>{{ formatUsd(item.costPerAttempt) }} per attempt</span>
-                      <template v-if="item.costPerAttempt !== null && item.latencyP90 !== null"> · </template>
+                      <template v-if="item.costPerAttempt !== null && item.latencyP90 !== null">, </template>
                       <span v-if="item.latencyP90 !== null" data-acorn-table-numeric>p90 {{ formatSeconds(item.latencyP90) }}</span>
                     </template>
                   </p></AcornText>
                 </th>
                 <td v-if="!narrow" data-acorn-table-numeric>
                   {{ match ? (match.scored ? match.passed + '/' + match.scored : "—")
-                    : stats.length === 1 ? (item.judged ? item.counts.pass + '/' + item.judged : "—") : formatRatio(item.accuracy) }}
+                    : running || stats.length === 1 || item.accuracy === null ? (item.judged ? item.counts.pass + '/' + item.judged : "—") : formatRatio(item.accuracy) }}
                   <AcornText v-if="match && item.planned !== null && match.scored < item.planned" size="sm" tone="secondary">
                     <span>{{ match.scored }}/{{ item.planned }} scored</span>
                   </AcornText>
@@ -227,7 +227,7 @@ function comparisonValue(value: Metric, base: Metric | undefined) {
                   </AcornText>
                 </td>
                 <td data-acorn-table-numeric>
-                  <div>{{ formatSeconds(item.latencyP50) }} · {{ formatSeconds(item.latencyP90) }}</div>
+                  <div>{{ formatSeconds(item.latencyP50) }} / {{ formatSeconds(item.latencyP90) }}</div>
                   <AcornText v-if="baselineStats && item !== baselineStats && comparisonValue(item.report.latency, baselineStats.report.latency)" size="sm" tone="secondary">
                     <span>mean {{ comparisonValue(item.report.latency, baselineStats.report.latency) }}</span>
                   </AcornText>

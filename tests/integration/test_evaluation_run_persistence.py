@@ -2708,12 +2708,17 @@ async def test_capped_run_counts_every_candidate_judge_recovery_and_rerun_call_o
 
 
 @pytest.mark.parametrize(
-    ("concurrent", "call_cost", "cap", "completed"),
-    [(6, Decimal("0.01"), "2.00", 6), (2, Decimal("0.01"), "0.55", 6), (2, Decimal("0.12"), "0.50050", 2)],
-    ids=["spend_below_cap", "reuse_released_holds", "insufficient_for_judging"],
+    ("concurrent", "call_cost", "cap", "completed", "rebuild"),
+    [
+        (6, Decimal("0.01"), "2.00", 6, False),
+        (2, Decimal("0.01"), "0.55", 6, False),
+        (2, Decimal("0.12"), "0.50050", 2, False),
+        (1, Decimal("0.01"), "0.45", 6, True),
+    ],
+    ids=["spend_below_cap", "reuse_released_holds", "insufficient_for_judging", "rebuild_during_queue"],
 )
 async def test_capped_run_checks_candidate_and_judge_reservations(
-    funded_processing_tenant, monkeypatch, concurrent, call_cost, cap, completed
+    funded_processing_tenant, monkeypatch, concurrent, call_cost, cap, completed, rebuild
 ) -> None:
     """Every concurrent call reserves $0.25025. The tight run fits two candidates but cannot fund judging.
     Complete runs supply follow-up estimates, and automatic launches count against their conversation.
@@ -2743,7 +2748,8 @@ async def test_capped_run_checks_candidate_and_judge_reservations(
                 llm_config={"model": "openai/gpt-5.4-mini"},
             )
         )
-    monkeypatch.setattr(evals_endpoint, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", concurrent)
+    if not rebuild:
+        monkeypatch.setattr(evals_endpoint, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", concurrent)
     high = ReasoningConfig.from_effort("high")
     improver_conversation = f"conv_{uuid4().hex[:12]}"
     in_flight = 0
@@ -2769,6 +2775,13 @@ async def test_capped_run_checks_candidate_and_judge_reservations(
                 context=usage,
             )
             in_flight += 1
+            if rebuild and not all_in_flight.is_set():
+                from agentflow_core.budget.user_reconciliation import reconcile_runs
+
+                # Only one call fits. Queued siblings must not become holds during recovery.
+                assert await reconcile_runs(
+                    database.async_session_factory, authority, tenant_id=tenant, shard=fence.shard
+                )
             if in_flight == concurrent:
                 all_in_flight.set()
             # Holds every candidate call open until all of them run at once; a call the cap denied never arrives.

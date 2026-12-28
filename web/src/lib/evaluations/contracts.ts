@@ -5,7 +5,7 @@ import type { EvaluationRun } from "../responses/evaluations.ts";
 import type { ChatArtifact, ChatEntry, ChatSnapshot } from "../live-chat.ts";
 
 export const evalImproverId = "7c07bebd-a1d8-4b35-8a93-f6a930e854df";
-export const reviewNextStep = "Give only one short sentence recommending the next action. The app supplies the comparison table. Leave all results, numbers, costs and run IDs to the app.";
+export const reviewNextStep = "After completing the work, briefly explain the decision and any limitations. The app supplies the comparison table. Leave all results, numbers, costs and run IDs to the app.";
 export const evaluationsPath = "/lab/evals";
 export const runStatuses = ["queued", "running", "completed", "failed", "cancelled"] as const;
 export type RunStatus = typeof runStatuses[number];
@@ -212,7 +212,7 @@ interface Admission extends MonthlyBudget {
 export interface Preflight extends Admission { tool_effects_to_acknowledge?: string[]; candidate_slots: number; judge_slots: number }
 export interface BulkPreflight extends Admission { count: number; projected_cost_usd: string | null }
 export type BulkKind = "rerun-failed" | "rejudge";
-export type BulkInput = { include_unknown?: boolean; only_verdict?: "fail"; judge?: ModelConfig };
+export type BulkInput = { errors_only?: boolean; include_unknown?: boolean; only_verdict?: "fail"; judge?: ModelConfig };
 export interface CatalogPage<T> { rows: T[]; next: string | null }
 export interface SetupOptions {
   agents: { id: string; name: string; model?: string | null; reasoning?: Reasoning | null }[];
@@ -234,6 +234,7 @@ export interface ReviewApi {
 }
 
 export interface EvaluationsRepository {
+  reviewConversation?(id: string): string | null;
   startImprovement?(run: Run, signal: AbortSignal): Promise<string>;
   readonly reviews?: ReviewApi;
   readonly key: string;

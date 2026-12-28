@@ -1276,6 +1276,7 @@
       ],
       "facts": {
         "task": "name-run",
+        "fieldLayout": "vertical",
         "saves": "parent-draft",
         "required": "no"
       },
@@ -1381,7 +1382,7 @@
           "facts": {
             "control": "multi-combobox",
             "search": "catalog",
-            "allowsCreate": "false",
+            "allowsCreate": "new-agent-evaluation",
             "fieldLayout": "horizontal",
             "selectionLayout": "truncate",
             "emptySelection": "field-help"
@@ -2628,7 +2629,6 @@
         "selection": "attempt-id",
         "splitPurpose": "compare-while-browsing-matrix",
         "actions": "surface-header-rerun-menu",
-        "copyLink": "title-icon-on-hover-and-focus",
         "dismissal": "returns-to-matrix-cell"
       },
       "modes": [
@@ -2863,8 +2863,7 @@
         "scope": "selected-candidate",
         "keeps": "filtered-attempts",
         "grade": "candidate-badge",
-        "actions": "surface-header-rerun-menu",
-        "copyLink": "title-icon-on-hover-and-focus"
+        "actions": "surface-header-rerun-menu"
       },
       "modes": [
         {
@@ -3494,8 +3493,7 @@
         "selection": "url",
         "keeps": "filtered-attempts",
         "grade": "candidate-badge",
-        "actions": "surface-header-rerun-menu",
-        "copyLink": "title-icon-on-hover-and-focus"
+        "actions": "surface-header-rerun-menu"
       },
       "modes": [
         {
@@ -3659,6 +3657,7 @@
         "src/components/chat/ChatEvaluationResults.vue"
       ],
       "facts": {
+        "validation": "optional-reserved-reviews",
         "calibration": "standard-judge-candidates",
         "improvement": "focused-chat",
         "scope": "run-metadata",

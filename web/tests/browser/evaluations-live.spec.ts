@@ -1,3 +1,4 @@
+import { config } from "../fixtures/sdk/state";
 import { savedChatId, sdkChatApi } from "../fixtures/sdk-chat-api";
 import { connectLiveChat } from "./chat-live-fixture";
 import { evalImproverId, reviewNextStep } from "../../src/lib/evaluations/contracts";
@@ -78,6 +79,12 @@ async function open(context: BrowserContext, page: Page, options: { admin?: bool
         const { json, status } = evaluationPage(url, "runs", [summary, { ...summary, id: "run-two", first_question: "Earlier support evaluation" }]);
         return Response.json(json, { status });
       }
+      if (method === "POST" && route === endpoint + "/runs/run-one/configurations/0/adopt") {
+        const id = "1b89b8ba-fda3-4a11-8385-989fac4894e5";
+        api.configs[id] = config(body.name);
+        api.roots.push({ ...api.roots[0], id, name: body.name, display_name: body.name });
+        return Response.json({ agent_id: id });
+      }
       if (route === endpoint + "/runs/run-one") {
         const isHeldRead = ++wire.runReads === 1 && wire.holdRun;
         if (isHeldRead) await isHeldRead;
@@ -127,6 +134,21 @@ async function open(context: BrowserContext, page: Page, options: { admin?: bool
   return wire;
 }
 
+test("reserved reviews keep their purpose separate from the original evaluation title", async ({ page, context }) => {
+  const wire = fixture();
+  const set = wire.sets.get(creator.id)!;
+  set.name = "Judge holdout · Parcel desk · Independent review";
+  Object.assign(set.questions[0]!.turns[0]!, { reviewed_turn_count: 1, reviewer_type: "human", review_split: "holdout",
+    expected_answer: "fail" });
+  await open(context, page, { wire, query: "provider=standalone&scopeType=tenant&tab=sets&set=creator" });
+  const title = "Parcel desk (Independent review)";
+  await expect(setHeading(page, title)).toBeVisible();
+  await expect(setActionsHost(page)).toContainText(title);
+  await expect(page.getByRole("paragraph").filter({ hasText: "Judge validation" })).toBeVisible();
+  await backToSets(page).click();
+  await expect(page.getByRole("link", { name: title, exact: true })).toBeVisible();
+});
+
 test("a scored candidate opens validation and agent creation from its header menu", async ({ page, context }) => {
   const wire = fixture();
   const score = { status: "available", value: 100, unit: "percent" };
@@ -159,6 +181,11 @@ test("a scored candidate opens validation and agent creation from its header men
   await expect(dialog).toBeHidden();
   await expect(trigger).toBeFocused();
   expect(wire.requests.every(request => request.method === "GET")).toBe(true);
+  await trigger.click();
+  await menu.getByRole("menuitem", { name: "Create agent from configuration" }).click();
+  await dialog.getByRole("textbox", { name: "New agent name" }).fill("Returns desk");
+  await dialog.getByRole("button", { name: "Create agent", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Returns desk", exact: true })).toBeVisible();
 });
 
 test("evaluation preflight requires reasoning and retries only the matching launch", async ({ page, context }, testInfo) => {
@@ -1153,7 +1180,7 @@ test("partial cost shows how many attempts settled instead of reporting final sp
   const wire = fixture();
   wire.runCost = { unit: "usd_total", status: "partial", value: 0.259834695, covered_attempts: 34, total_attempts: 36 };
   await open(context, page, { wire, query: "provider=standalone&scopeType=tenant&run=run-one&runTab=settings" });
-  await expect(page.getByText("$0.26 · 34 of 36 settled", { exact: true })).toBeVisible();
+  await expect(page.getByText("$0.26 (34 of 36 settled)", { exact: true })).toBeVisible();
 });
 
 test("an uncertain judge charge leaves the saved answer available for judge-only recovery", async ({ page, context }) => {

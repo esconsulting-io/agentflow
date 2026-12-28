@@ -1659,14 +1659,12 @@ class EvaluationRunService:
         *,
         run_id: str,
         include_unknown: bool,
+        errors_only: bool = False,
         admit: Callable[[list[EvaluationCandidateAttempt]], Awaitable[None]],
         execution_principal: AuthenticatedPrincipal,
         idempotency_key: str,
     ) -> list[str]:
-        """Queue a new attempt and judge for every current execution failure or answer judged wrong.
-
-        ``include_unknown`` also reruns slots whose latest attempt is ``unknown``. Returns the new attempt IDs.
-        """
+        """Retry failed executions and optionally unknowns. Include wrong answers unless errors_only is set."""
 
         def plan(
             run: EvaluationRun, sources: list[EvaluationCandidateAttempt], now: datetime
@@ -1702,10 +1700,12 @@ class EvaluationRunService:
         return await EvaluationRunService._enqueue_bulk(
             run_id=run_id,
             kind="rerun_failed",
-            request={"include_unknown": include_unknown},
+            request={"include_unknown": include_unknown, "errors_only": errors_only},
             execution_principal=execution_principal,
             idempotency_key=idempotency_key,
-            select_targets=lambda questions: failed_candidate_attempts(questions, include_unknown=include_unknown),
+            select_targets=lambda questions: failed_candidate_attempts(
+                questions, include_unknown=include_unknown, errors_only=errors_only
+            ),
             admit=admit,
             plan=plan,
         )
@@ -1716,15 +1716,12 @@ class EvaluationRunService:
         run_id: str,
         judge: EvaluationModelConfig,
         only_verdict: EvaluationVerdict | None,
+        errors_only: bool = False,
         admit: Callable[[list[EvaluationCandidateAttempt]], Awaitable[None]],
         execution_principal: AuthenticatedPrincipal,
         idempotency_key: str,
     ) -> list[str]:
-        """Queue a new judge attempt for every completed latest slot attempt, or those with ``only_verdict``.
-
-        ``judge`` judges these attempts only; the run's own judge is unchanged. Each new judge attempt records the
-        model and reasoning it dispatches with. Returns the new judge attempt IDs.
-        """
+        """Rescore selected answers without changing the run’s judge. Use errors_only to preserve existing verdicts."""
 
         def plan(
             _run: EvaluationRun, attempts: list[EvaluationCandidateAttempt], now: datetime
@@ -1751,10 +1748,13 @@ class EvaluationRunService:
             request={
                 "judge": {"model_id": judge.model_id, "reasoning": judge.reasoning.model_dump(mode="json")},
                 "only_verdict": only_verdict,
+                "errors_only": errors_only,
             },
             execution_principal=execution_principal,
             idempotency_key=idempotency_key,
-            select_targets=lambda questions: rejudge_candidate_attempts(questions, only_verdict=only_verdict),
+            select_targets=lambda questions: rejudge_candidate_attempts(
+                questions, only_verdict=only_verdict, errors_only=errors_only
+            ),
             admit=admit,
             plan=plan,
         )

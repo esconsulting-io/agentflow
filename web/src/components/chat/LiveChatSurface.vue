@@ -3,6 +3,7 @@ import { h, ref } from 'vue';
 import type { AgentLabSeedRequest } from '@es-agentflow/sdk';
 import { AgentFlowConversation } from '@es-agentflow/acorn-ui-agentflow';
 import { evalImproverId as defaultAgentId, reviewNextStep } from "../../lib/evaluations/contracts";
+import { followReview } from "../../lib/evaluations/follow-review";
 import ChatEvaluationResults from "./ChatEvaluationResults.vue";
 import type { ChatArtifactRenderers, ChatRepository, ChatQuestionSetContext } from '@es-agentflow/acorn-ui-agentflow';
 import type { SplitLayoutElement } from '@es-agentflow/acorn-ui-elements';
@@ -81,7 +82,9 @@ function follow(stream: ChatRepository["followSaved"]) {
 }
 const evaluationRepository: ChatRepository = {
   ...props.repository,
-  followSaved: follow(props.repository.followSaved),
+  followSaved: follow(evaluation && props.repository.followSaved
+    ? (id, signal) => followReview(props.repository, id, signal)
+    : props.repository.followSaved),
   watchBackground: follow(props.repository.watchBackground),
   async list(signal, cursor, options) {
     const page = await props.repository.list(signal, cursor, options);

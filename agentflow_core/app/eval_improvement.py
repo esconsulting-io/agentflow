@@ -219,6 +219,28 @@ def _comparison_report(report: dict[str, Any]) -> dict[str, JsonValue]:
     candidates = report["candidates"]
     if len(candidates) <= 1:
         return report
+    if not candidates[0]["matched"]["scored"]:
+        # Individual failures cannot explain a comparison with no common observations.
+        return {
+            "run_id": report["run_id"],
+            "status": report["status"],
+            "total_cost": report["total_cost"],
+            "comparison": "Unavailable. No shared scores. Execution or judge errors are not failed answers.",
+            "candidates": [
+                {
+                    key: candidate[key]
+                    for key in (
+                        "candidate_position",
+                        "model_id",
+                        "reasoning_in_use",
+                        "matched",
+                        "execution_errors",
+                        "judge_errors",
+                    )
+                }
+                for candidate in candidates
+            ],
+        }
     return {
         **report,
         "candidates": [

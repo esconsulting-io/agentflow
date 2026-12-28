@@ -59,7 +59,7 @@ const tone = (verdict: string) => verdict === "pass" ? "success" : verdict === "
           </div>
           <AcornText size="sm"><p class="evaluation-transcript-text">{{ message.verdict.reason }}</p></AcornText>
           <AcornText v-for="turn in message.verdict.turns" :key="turn.turn" size="sm" tone="secondary">
-            <p class="evaluation-transcript-text">Turn {{ turn.turn }} · {{ readable(turn.verdict) }} · {{ turn.reason }}</p>
+            <p class="evaluation-transcript-text">Turn {{ turn.turn }} ({{ readable(turn.verdict) }})<br>{{ turn.reason }}</p>
           </AcornText>
         </template>
         <AcornStack v-for="(section, sectionIndex) in message.sections" :key="sectionIndex" gap="xs">

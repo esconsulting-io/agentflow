@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { setPurpose } from "./evaluation-format";
+import { setPurpose, setTitle } from "./evaluation-format";
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
 import { AcornButton, AcornCombobox, AcornFormField, AcornInlineAlert, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import type { AcornComboboxRef, ComboboxChangeDetail } from "@es-agentflow/acorn-ui-vue";
@@ -18,7 +18,7 @@ const choices = computed(() => {
   return catalog.filter(set =>
     (!first || setPurpose(set) === setPurpose(first)) &&
     (props.reviews === undefined || !!set.questions[0]?.turns[0]?.reviewed_turn_count === props.reviews)
-  ).map(set => ({ value: set.id, label: mixed ? `${set.name} · ${setPurpose(set)}` : set.name }));
+  ).map(set => ({ value: set.id, label: mixed ? `${setTitle(set)} — ${setPurpose(set)}` : setTitle(set) }));
 });
 const labels = computed(() => new Map(choices.value.map(option => [option.value, option.label])));
 const value = computed(() => selected.value.map(id => ({ value: id, label: labels.value.get(id) ?? id })));

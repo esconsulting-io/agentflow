@@ -361,6 +361,11 @@ test("local/lab.evals.question-sets.manage", async ({ page }) => {
   await main.getByRole("button", { name: "Clear search", exact: true }).click();
   await expect(questions.getByRole("button", { name: "Where is the checklist?", exact: true })).toBeVisible();
   await search.fill("checklist");
+  const more = setActionTrigger(setHeader(page));
+  await more.hover();
+  const menuBox = await more.boundingBox();
+  const runBox = await setHeader(page).getByRole("button", { name: "Run evaluation" }).boundingBox();
+  expect(runBox!.x - menuBox!.x - menuBox!.width).toBeGreaterThanOrEqual(8);
   await chooseSetAction(setHeader(page), "See info");
   const info = page.getByRole("dialog", { name: "Question set info", exact: true });
   await expect(info.getByRole("definition")).toHaveText("You");
@@ -868,8 +873,7 @@ test("Model performance keeps the measures inline and opens chart settings on de
   expect(editorBounds.x + editorBounds.width).toBeLessThanOrEqual(390);
 });
 
-test("local/lab.evals.results.compare", async ({ page, context }) => {
-  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+test("local/lab.evals.results.compare", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(entry + "?run=demo-onboarding&answer=answer-2&questionView=checks&keep=yes");
   const groupedAnswer = answerPanel(page, "What should I do on my first day?");
@@ -879,24 +883,14 @@ test("local/lab.evals.results.compare", async ({ page, context }) => {
     const split = panel.closest("acorn-split-layout")!;
     return Math.round(100 * panel.clientWidth / split.clientWidth);
   })).toBe(40);
-  await groupedAnswer.getByRole("heading", { name: "What should I do on my first day?", exact: true }).hover();
-  await groupedAnswer.getByRole("button", { name: "Copy answer link", exact: true }).click();
-  await expect(groupedAnswer.getByText("Answer link copied.", { exact: true })).toBeVisible();
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain("answer=answer-2");
   await page.keyboard.press("Escape");
   await expect(groupedAnswer).toBeHidden();
   await expect(page.getByRole("heading", { name: "Support onboarding", level: 1, exact: true })).toBeVisible();
   const tabs = page.getByRole("tablist", { name: "Evaluation run sections" });
   const overview = tabs.getByRole("tab", { name: "Overview" });
   const questions = tabs.getByRole("tab", { name: "Questions" });
-  const copyRun = page.getByRole("button", { name: "Copy run link", exact: true });
-  await expect(copyRun).toBeVisible();
   await expect(questions).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("table", { name: "Candidate comparison" })).toBeHidden();
-  await copyRun.click();
-  await expect(page.getByText("Run link copied.", { exact: true })).toBeVisible();
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText()))
-    .toBe(new URL(entry + "?run=demo-onboarding", page.url()).href);
   await questions.press("ArrowLeft");
   await expect(overview).toBeFocused();
   await overview.press("Enter");
@@ -1031,6 +1025,25 @@ test("local/lab.evals.results.compare", async ({ page, context }) => {
   await expect(page.getByText("Answer unavailable", { exact: true })).toBeVisible();
 });
 
+test("creating questions during setup keeps the draft and selects the saved set", async ({ page }) => {
+  await page.goto(entry);
+  await page.getByRole("button", { name: "New evaluation", exact: true }).click();
+  const wizard = page.getByRole("form", { name: "New evaluation" });
+  const name = wizard.getByRole("textbox", { name: "Evaluation name" });
+  await name.fill("Returns desk");
+  await chooseSupportAgent(page, wizard);
+  await chooseCandidateSettings(page, wizard, "GPT-5.4", "Low");
+  await wizard.getByRole("button", { name: "New question set" }).click();
+  const editor = page.getByRole("main", { name: "New question set", exact: true });
+  await editor.getByRole("textbox", { name: "Name", exact: true }).fill("Returns policy");
+  await addFirstManualQuestion(page, "How long do I have to return an order?", "14 days.");
+  await editor.getByRole("button", { name: "Save question set" }).click();
+  await expect(name).toHaveValue("Returns desk");
+  await expect(wizard.getByRole("button", { name: "Remove Returns policy" })).toBeVisible();
+  await wizard.getByRole("button", { name: "Run evaluation", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Returns desk", level: 1, exact: true })).toBeVisible();
+});
+
 test("a named evaluation keeps the same name in the Runs table and run details", async ({ page }) => {
   const name = "Support escalation quality across onboarding, billing, and account recovery questions with the updated escalation guide";
   await page.goto(entry);
@@ -1038,6 +1051,11 @@ test("a named evaluation keeps the same name in the Runs table and run details",
   const wizard = page.getByRole("form", { name: "New evaluation" });
   const nameField = wizard.getByRole("textbox", { name: "Evaluation name" });
   await expect(nameField).toBeEmpty();
+  await nameField.fill("QA Returns desk comparison");
+  const label = wizard.getByText("Evaluation name", { exact: true });
+  const left = (field: Locator) => field.evaluate((element) => element.getBoundingClientRect().left);
+  expect(await left(nameField)).toBeCloseTo(await left(label), 0);
+  expect(await nameField.evaluate((input) => input.scrollWidth <= input.clientWidth)).toBe(true);
   await chooseSupportAgent(page, wizard);
   await chooseCandidateSettings(page, wizard, "GPT-5.4", "Low");
   await selectQuestionSet(page, "Onboarding essentials", "onboarding");
@@ -1062,7 +1080,6 @@ test("a named evaluation keeps the same name in the Runs table and run details",
     await expect.poll(() => heading.evaluate(element =>
       element.clientWidth > 0 && element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight
     )).toBe(true);
-    await expect(page.getByRole("button", { name: "Copy run link", exact: true })).toBeInViewport();
     await expect(page.getByRole("button", { name: "Run actions", exact: true })).toBeInViewport();
   }
 });
@@ -1086,25 +1103,15 @@ test("a tall run overview adds no extra scroll to short question results", async
   await expect.poll(scrollRange).toBe(0);
 });
 
-test("the run page keeps its header and restores the filtered attempt table", async ({ page, browserName }) => {
+test("the run page keeps its header and restores the filtered attempt table", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(entry + "?run=demo-onboarding&runTab=questions");
   const runPage = page.locator('acorn-page-content[data-composition-type="tabbed"]');
   const panels = runPage.locator(':scope > acorn-tabs[slot="tabs"] > [data-acorn-tabs-panels]');
   const title = runPage.getByRole("heading", { name: "Support onboarding", level: 1, exact: true });
-  const copyRun = runPage.locator('[slot="title-accessories"]').getByRole("button", { name: "Copy run link" });
   const table = runPage.getByRole("table", { name: "Question results" });
   const search = runPage.getByRole("searchbox", { name: "Search questions and answers" });
   await expect(title).toBeVisible();
-  await expect(copyRun).toBeVisible();
-  const titleBounds = (await title.boundingBox())!;
-  const copyBounds = (await copyRun.boundingBox())!;
-  const gap = copyBounds.x - (titleBounds.x + titleBounds.width);
-  expect(gap).toBeGreaterThanOrEqual(0);
-  expect(gap).toBeLessThan(16);
-  await title.focus();
-  await page.keyboard.press(browserName === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab");
-  await expect(copyRun).toBeFocused();
   await expect(table.getByRole("row")).toHaveCount(3);
   const candidateChips = table.getByRole("cell").locator('acorn-model-chip[presentation="inline"]');
   await expect(candidateChips.filter({ hasText: "GPT-5.4 · Low" })).toHaveAttribute("reasoning-effort", "Low");
@@ -1144,7 +1151,6 @@ test("the run page keeps its header and restores the filtered attempt table", as
   await expect(runPage.getByRole("table", { name: "Candidate comparison" })).toBeVisible();
   await expect(panels).toHaveCSS("margin-block-start", "48px");
   await expect(title).toBeVisible();
-  await expect(copyRun).toBeVisible();
   await runPage.getByRole("tab", { name: "Questions", exact: true }).click();
   await expect(search).toHaveValue("does not identify the checklist");
   await expect(table.getByRole("row")).toHaveCount(2);
@@ -1210,7 +1216,7 @@ test("switching the chart metric sorts the leaderboard from lowest to highest", 
   await expect(firstRow).toContainText("GPT-5.4");
 
   for (const [tabName, columnName] of [
-    ["Tokens", "Tokens per attempt"], ["Latency", "Latency p50 · p90"], ["Cost", "Cost per attempt"],
+    ["Tokens", "Tokens per attempt"], ["Latency", "Latency p50 / p90"], ["Cost", "Cost per attempt"],
   ]) {
     await chart.getByRole("tab", { name: tabName, exact: true }).click();
     const header = leaderboard.getByRole("columnheader", { name: columnName, exact: true });
@@ -1426,7 +1432,7 @@ test("chart points open a quick view and full candidate details at desktop and p
   await expect(quickView).toBeVisible();
   const quickMetrics = quickView.locator('acorn-information-list > dl[aria-label="Candidate performance"]');
   await expect(quickMetrics.locator("dt")).toHaveText(["Judged accuracy", "Cost per attempt", "Average latency", "Tokens per attempt"]);
-  await expect(quickMetrics.locator("dd")).toHaveText(["0% · 1 of 1 scored", "$0.009", "1.5 s", "104"]);
+  await expect(quickMetrics.locator("dd")).toHaveText(["0% (1 of 1 scored)", "$0.009", "1.5 s", "104"]);
   await expect(quickView.getByRole("img", { name: /attempt outcomes/ })).toHaveCount(0);
   const splitCard = page.locator("acorn-card").filter({ has: chart });
   await expect(splitCard.getByRole("separator")).toHaveCount(0);
@@ -1469,7 +1475,7 @@ test("chart points open a quick view and full candidate details at desktop and p
   await expect.poll(() => splitCard.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
   await details.scrollIntoViewIfNeeded();
   await page.screenshot({ path: test.info().outputPath("model-performance-phone.png") });
-  await expect(quickMetrics.getByText("0% · 1 of 1 scored", { exact: true })).toBeVisible();
+  await expect(quickMetrics.getByText("0% (1 of 1 scored)", { exact: true })).toBeVisible();
   await expect(quickView.getByRole("img", { name: /attempt outcomes/ })).toHaveCount(0);
   await details.click();
   await expect(panel.locator(':scope > [slot="header-content"]').getByRole("tablist", { name: "Candidate sections" })).toHaveAttribute("data-acorn-tabs-list", "underline");
@@ -1792,7 +1798,7 @@ test("local/lab.evals.run.lifecycle re-queues a candidate while preserving its o
   await expect(page.getByRole("button", { name: "Cancel run", exact: true })).toBeEnabled();
 });
 
-test("evaluation setup searches and selects existing question sets without offering creation", async ({ page }) => {
+test("evaluation setup searches and selects existing question sets", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto(entry);
   await page.getByRole("button", { name: "New evaluation" }).click();
@@ -1802,7 +1808,6 @@ test("evaluation setup searches and selects existing question sets without offer
   const field = wizard.locator("acorn-combobox").filter({ has: picker });
   await expect(picker).toHaveAttribute("placeholder", "Search question sets");
   const emptySize = await field.evaluate(element => ({ width: getComputedStyle(element).width, height: getComputedStyle(element).height }));
-  await expect(wizard.getByRole("button", { name: "New question set", exact: true })).toHaveCount(0);
   await picker.fill("onboarding");
   await expect(page.getByRole("option", { name: "Onboarding essentials", exact: true })).toBeVisible();
   await expect(page.getByRole("option", { name: "Shared policies", exact: true })).toHaveCount(0);
@@ -2017,21 +2022,14 @@ test("question settings keep mock edits in a responsive companion pane", async (
   await expect(page.getByRole("status").filter({ hasText: "Question set saved." })).toBeVisible();
 });
 
-test("saved failure links open the answer with editable Verdict selections", async ({ page, context }) => {
-  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+test("saved failure links open the answer with editable Verdict selections", async ({ page }) => {
   await page.goto(entry + "?run=demo-onboarding&runTab=failures&answer=answer-1&failure=answer-2");
   const tabs = page.getByRole("tablist", { name: "Evaluation run sections" });
   const detail = answerPanel(page, "What should I do on my first day?");
   await expect(tabs.getByRole("tab", { name: "Questions", exact: true })).toHaveAttribute("aria-selected", "true");
   await expect(detail.getByText("The answer does not identify the checklist or where to find it.", { exact: true })).toBeVisible();
   await expect(detail.getByText("Consult the onboarding guide.", { exact: true })).toBeVisible();
-  await detail.getByRole("heading", { name: "What should I do on my first day?", exact: true }).hover();
-  await detail.getByRole("button", { name: "Copy answer link", exact: true }).click();
-  await expect(detail.getByText("Answer link copied.", { exact: true })).toBeVisible();
-  const link = await page.evaluate(() => navigator.clipboard.readText());
-  expect(new URL(link).searchParams.getAll("verdict")).toEqual(["fail", "error"]);
-  expect(new URL(link).searchParams.get("answer")).toBe("answer-2");
-  await page.goto(link);
+  await page.goto(entry + "?run=demo-onboarding&runTab=questions&answer=answer-2&verdict=fail&verdict=error");
   await expect(detail).toBeVisible();
   await detail.getByRole("button", { name: "Close answer", exact: true }).click();
 

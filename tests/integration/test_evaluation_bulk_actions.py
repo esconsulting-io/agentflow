@@ -238,6 +238,28 @@ def _slots(run: dict) -> list[list[tuple]]:
     ]
 
 
+async def test_recover_missing_answers_then_missing_scores_without_replacing_verdicts(bulk_actions_harness):
+    bulk, provider, _ = bulk_actions_harness
+    provider.fail_once = {"candidate:Q1", "judge:Q2"}
+    provider.wrong = {"Q3"}
+    run_id = (await bulk.run(["Q1: six times seven?", "Q2: six times seven?", "Q3: six times seven?"]))["id"]
+    original = _slots(await bulk.process(run_id))
+    for action, body in [
+        ("rerun-failed", {"errors_only": True, "include_unknown": False}),
+        ("rejudge", {"errors_only": True}),
+    ]:
+        url = f"/api/v1/evals/runs/{run_id}/{action}"
+        assert (await bulk.client.post(f"{url}/preflight", json=body)).json()["count"] == 1
+        response = await bulk.client.post(url, headers={"Idempotency-Key": uuid4().hex}, json=body)
+        assert response.status_code == 202, response.text
+        recovered = _slots(await bulk.process(run_id))
+        assert recovered[2] == original[2]
+    assert len(recovered[0]) == 2
+    assert len(recovered[1]) == 1
+    assert [judge[-1] for judge in recovered[1][0][2]] == [None, "pass"]
+    assert recovered[0][-1][2][-1][-1] == "pass"
+
+
 async def test_rerun_failed_and_rejudge_each_queue_one_job_that_runs_concurrently_and_records_its_judge(
     bulk_actions_harness, monkeypatch
 ) -> None:

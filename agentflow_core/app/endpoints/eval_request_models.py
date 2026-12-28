@@ -99,6 +99,7 @@ class EvaluationRerunRequest(BaseModel):
 
 
 class EvaluationRerunFailedRequest(EvaluationRerunRequest):
+    errors_only: StrictBool = Field(default=False, description="Skip answers with a completed fail verdict.")
     include_unknown: StrictBool = Field(
         default=True,
         description="Also rerun slots whose latest attempt is unknown: it may have reached its provider and spent.",
@@ -106,6 +107,7 @@ class EvaluationRerunFailedRequest(EvaluationRerunRequest):
 
 
 class EvaluationRejudgeRequest(BaseModel):
+    errors_only: StrictBool = Field(default=False, description="Retry only failed judge executions on saved answers.")
     model_config = ConfigDict(extra="forbid")
 
     judge: EvaluationJudgeCreateRequest | None = Field(

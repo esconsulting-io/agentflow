@@ -69,7 +69,7 @@ export function partialCost(cost: Metric) {
   if (cost.status !== "partial" && cost.status !== "incomplete") return null;
   const { covered_attempts: covered, total_attempts: total } = cost;
   const coverage = covered !== undefined && total ? `${covered} of ${total} settled` : "Incomplete";
-  return cost.value === null ? coverage : `${formatBudgetUsd(cost.value)} · ${coverage}`;
+  return cost.value === null ? coverage : `${formatBudgetUsd(cost.value)} (${coverage})`;
 }
 export function formatCount(value: number | null | undefined, digits = 0) {
   if (value === null || value === undefined || !Number.isFinite(value)) return "—";
@@ -82,10 +82,21 @@ export function formatRatio(value: number | null | undefined, digits = 1) {
 export const outcomeLabels = { pass: "Passed", fail: "Failed", error: "Error", unjudged: "Not judged", pending: "Pending", running: "Running" } as const;
 export const outcomeOrder = ["pass", "fail", "error", "unjudged", "running"] as const;
 
+export function evaluationTitle(name: string) {
+  const [title, ...context] = name.split(" · ");
+  return context.length ? `${title} (${context.join(", ")})` : name;
+}
+
+export function setTitle(set: QuestionSet, name = set.name) {
+  const split = set.questions[0]?.turns[0]?.review_split;
+  const prefix = `Judge ${split} · `;
+  return evaluationTitle(split && name.startsWith(prefix) ? name.slice(prefix.length) : name);
+}
+
 export function setPurpose(set: QuestionSet) {
   const turn = set.questions[0]?.turns[0];
   if (!turn?.reviewed_turn_count) return "Agent";
-  return turn.review_split === "holdout" ? "Judge · Holdout" : "Judge · Development";
+  return turn.review_split === "holdout" ? "Judge validation" : "Judge improvement";
 }
 
 interface ReviewedTurn { question: string; expected_answer: string; candidate_answer: string }
@@ -111,7 +122,7 @@ export function answerLabel(turn: Turn | undefined, answer?: string | null) {
   try {
     const result = JSON.parse(answer);
     if (["pass", "fail", "insufficient_evidence"].includes(result.verdict) && typeof result.reason === "string") {
-      return readable(result.verdict) + " · " + result.reason;
+      return readable(result.verdict) + " — " + result.reason;
     }
   } catch { return answer; }
   return answer;
