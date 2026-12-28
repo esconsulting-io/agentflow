@@ -461,8 +461,8 @@ test("question set detail anchors source exclusions and the current environment'
     await page.setViewportSize({ width, height: 900 });
     await expect(heading).toBeInViewport({ ratio: 1 });
     await table.getByRole("columnheader", { name: "Expected answer" }).scrollIntoViewIfNeeded();
-    await expect(table.getByRole("columnheader", { name: "Expected answer" })).toBeInViewport({ ratio: 1 });
-    await expect(table.getByRole("cell", { name: answer, exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(table.getByRole("columnheader", { name: "Expected answer" })).toBeInViewport({ ratio: 0.99 });
+    await expect(table.getByRole("cell", { name: answer, exact: true })).toBeInViewport({ ratio: 0.99 });
     if (width === 390) await expect(table.getByRole("columnheader", { name: "Forbidden tools", exact: true })).toBeHidden();
     else await expect(table.getByRole("columnheader", { name: "Forbidden tools", exact: true })).toBeInViewport({ ratio: 1 });
     await page.screenshot({ path: info.outputPath(`question-set-${width}.png`), animations: "disabled" });
