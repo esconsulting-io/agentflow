@@ -10,7 +10,7 @@ export function createCallbackHandler(getClient: (config: RuntimeConfig, origin:
   const jobs = new WeakMap<CallbackClient, { url: string; promise: Promise<CallbackResult> }>();
   const failed = (): Promise<CallbackResult> => Promise.resolve({ status: "error" });
 
-  return function complete(config: RuntimeConfig, url: string, origin: string): Promise<CallbackResult> {
+  return function complete(config: RuntimeConfig, url: string, origin: string, hostPage?: (path: string) => boolean, supplied?: CallbackClient): Promise<CallbackResult> {
     try {
       const response = new URL(url);
       const params = response.searchParams;
@@ -22,7 +22,7 @@ export function createCallbackHandler(getClient: (config: RuntimeConfig, origin:
         ["token", "access_token", "id_token"].some((key) => params.has(key)) ||
         (!providerError && !codeResponse)) return failed();
 
-      const client = getClient(config, origin);
+      const client = supplied ?? getClient(config, origin);
       const existing = jobs.get(client);
       if (existing) return existing.url === url ? existing.promise : failed();
 
@@ -34,7 +34,7 @@ export function createCallbackHandler(getClient: (config: RuntimeConfig, origin:
           if (typeof profile?.sub !== "string" || !profile.sub.trim()) return { status: "error" };
           const state = result.appState;
           const returnTo = state && typeof state === "object" ? (state as Record<string, unknown>).returnTo : undefined;
-          return { status: "authenticated", returnTo: safeReturnTo(returnTo, origin) };
+          return { status: "authenticated", returnTo: safeReturnTo(returnTo, origin, hostPage) };
         } catch {
           return { status: "error" };
         }

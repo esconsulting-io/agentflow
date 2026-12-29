@@ -831,6 +831,22 @@ test('new Chat starts with Main and switching applies to the selected conversati
  await expect(agent).toHaveAccessibleName(`Agent: ${originalAgent.display_name}`);
 });
 
+test('Chat selects a workspace specialist by display name and sends to its saved ID', async ({context,page}) => {
+ const wire=sdkChatApi();
+ const specialist={...wire.base.core.roots[0]!,...resourceAuthor,is_system:false,name:'WeeklyPlanner',display_name:'Weekly Planner Agent'};
+ wire.base.core.roots.push(specialist);
+ const {close}=await connectLiveChat(context,page,wire);
+ cleanup.push(close);
+ await page.getByRole('button',{name:'New conversation',exact:true}).click();
+ await page.getByRole('button',{name:/^Agent:/}).click();
+ await page.getByRole('option',{name:specialist.display_name,exact:true}).click();
+ await message(page).fill('Confirm the selected agent.');
+ await page.getByRole('button',{name:'Send',exact:true}).click();
+ await expect(page.getByText('Hello from Core',{exact:true})).toBeVisible();
+ expect(wire.calls.find(c=>c.method==='POST'&&c.path==='/api/v1/conversations')?.body.agent_id).toBe(specialist.id);
+ expect(wire.calls.some(c=>c.method==='POST'&&c.path==='/api/v1/agents/'+specialist.id+'/chat')).toBe(true);
+});
+
 test('Chat keeps the agent name visible until the composer controls would wrap', async ({ context, page }) => {
  const wire = sdkChatApi();
  const root = wire.base.core.roots[0]!;

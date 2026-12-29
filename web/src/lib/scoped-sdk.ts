@@ -1,6 +1,12 @@
 import type { ScopePath } from "./responses/resources/admin_scopes.ts";
 import type { ScopeRefResponse as ScopeRef } from '@es-agentflow/sdk';
 
+export function requiresPersonalScope(body: unknown): boolean {
+  if (!body || typeof body !== 'object') return false;
+  if ('code' in body && body.code === 'personal_scope_required') return true;
+  return 'detail' in body && body.detail === 'A verified selected scope is required for personal Wiki and Memory.';
+}
+
 export function validateScopePath(path: ScopePath, provider: string, target?: ScopeRef): ScopePath {
   if (!path.resolved || path.provider_id !== provider || !path.path.length ||
       path.path.some(ref => ref.provider !== provider || !ref.scope_type || !ref.scope_id) ||

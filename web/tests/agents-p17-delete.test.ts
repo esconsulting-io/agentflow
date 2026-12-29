@@ -8,7 +8,7 @@ import { checkSave } from "../src/lib/agents/scenes/registry.ts";
 import { WriteUnconfirmedError, outcomeOf } from "../src/lib/agents/write-outcome.ts";
 import { authorizedPath, rootId, sdkApiFixture, specialistId } from "./fixtures/sdk-agents-api.ts";
 import { agentExists, denyDelete, listSpecialistAsCore } from "./fixtures/sdk/delete.ts";
-import { savedParents, seedSpecialist } from "./fixtures/sdk/relationships.ts";
+import { savedParents, seedOwnership, seedSpecialist } from "./fixtures/sdk/relationships.ts";
 
 // P17 repository operations against the synthetic wire fixture and the installed SDK.
 const billingId = "90000000-0000-4000-8000-000000000021", systemId = "90000000-0000-4000-8000-000000000023", looseId = "90000000-0000-4000-8000-000000000024";
@@ -46,6 +46,15 @@ test("deleteAgent sends one DELETE at the specialist's address and confirms it b
   assert.equal(status(again), "rejected");assert.deepEqual(deletes(api), [subPath]);
   assert.equal(await repository.agentDeleted(specialistId), true);
   assert.deepEqual((await repository.list(signal())).agents.map(agent => agent.name), ["SDK Coordinator", "Billing Specialist"]);
+});
+
+test("a scoped delete confirms the catalog without reading or writing scope bindings", async () => {
+  const { api, repository } = await setup(fixture => seedOwnership(fixture.state, specialistId, authorizedPath.scope), true);
+  const before = api.calls.length;
+  assert.equal(await repository.deleteAgent(specialistId), "deleted");
+  assert.deepEqual(deletes(api), [subPath]);
+  assert.ok(!api.calls.slice(before).some(call => call.path.startsWith("/api/v1/admin/scopes/")));
+  assert.equal(api.state.effective.resource_bindings.length, 0);
 });
 
 test("deleteAgent refuses the main agent, a system agent and a read-only agent before anything is sent", async () => {

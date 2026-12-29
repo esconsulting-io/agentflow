@@ -16,7 +16,6 @@
 //     403 "Tenant admin permission required for agent control-plane changes."   see `denyDelete`: here being the creator is not enough
 //     404 "Agent with ID '{id}' not found", 403 "Cannot delete system agent '{id}'. System agents are protected.",
 //     200 { message, agent_id }. The SDK's `agents.delete` ignores the body.
-// Core's delete does not touch scoped resource bindings, so the fixture leaves them too.
 import type { WireDomain } from "./types.ts";
 import type { WireState } from "./state.ts";
 import { specialistId } from "./state.ts";
@@ -40,6 +39,8 @@ export const agentExists = (state: WireState, id: string) => state.roots.some(ag
 function remove(state: WireState, id: string) {
   for (const list of [state.subs, state.roots] as { id: string }[][]) { const index = list.findIndex(agent => agent.id === id);if (index >= 0) list.splice(index, 1); }
   delete state.configs[id];state.parents.delete(id);state.prompts.delete(id);
+  state.effective.resource_bindings = state.effective.resource_bindings.filter(binding =>
+    binding.resource_id !== id || (binding.resource_type !== "agent" && binding.resource_type !== "sub_agent"));
   for (const [child, saved] of Object.entries(state.configs) as [string, { parent_ids?: string[] }][]) {
     if (!saved.parent_ids?.includes(id)) continue;
     saved.parent_ids = saved.parent_ids.filter(parent => parent !== id);

@@ -9,7 +9,14 @@ import {createKbIndexActivity,kbIndexNeedsDepartureGuard} from '../../lib/kb-ind
 import type {KbConfigurationRepository} from '../../lib/kb-configuration';
 import {createKbConfigurationActivity,kbConfigurationNeedsReview} from '../../lib/kb-configuration-activity';
 import { AcornHeading, AcornText } from "../AcornTypography";
-import { computed, nextTick, onBeforeUnmount, onMounted, onScopeDispose, ref, shallowRef, toRaw, Transition, watch, watchEffect, watchPostEffect } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, onScopeDispose, ref, shallowRef, toRaw, Transition, watch, watchEffect, watchPostEffect } from "vue";
+import { workspaceHost } from "../../elements/host";
+import { localUrl } from "../../elements/runtime";
+const host = inject(workspaceHost, null);
+const groups = (host?.runtime.groups ?? []).map(group => ({
+  label: group.label, pages: group.pages.filter(page => !page.hidden),
+})).filter(group => group.pages.length);
+const visibleAreas = workspaceAreas.filter(item => host?.runtime.allowed(item.pages[0].path) !== false);
 import { AcornBadge, AcornBreadcrumb, AcornInformationList, AcornAppLayout, AcornBox, AcornButton, AcornDialog, AcornDrawer, AcornEmptyState, AcornMainWorkArea, AcornNavigation, AcornSplitLayout, AcornStack, AcornSurfaceHeader, AcornTooltip } from "@es-agentflow/acorn-ui-vue";
 import type { DialogOpenChangeDetail, DrawerOpenChangeDetail, SplitDismissDetail, SplitLayoutElement, SplitResizeDetail } from "@es-agentflow/acorn-ui-vue";
 import type { Component } from "vue";
@@ -290,7 +297,7 @@ watch([isDemo, demoFactories, () => toolsContextKey(props.activeContext)], ([dem
     files.retire();
   });
 }, { immediate: true });
-const activeChatRepository = computed<ChatRepository | undefined>(() => isDemo.value ? demoChatRepository.value ?? undefined : props.chatRepository);
+const activeChatRepository = computed<ChatRepository | undefined>(() => host?.runtime.repository ?? (isDemo.value ? demoChatRepository.value ?? undefined : props.chatRepository));
 let demoArtifactsRepository: ArtifactsRepository | undefined;
 const artifactsRepository=computed(()=>isDemo.value?(demoFactories.value?(demoArtifactsRepository??=demoFactories.value.createDemoArtifactsRepository()):null):props.artifactsRepository??null);
 const artifactsWorkspace=ref<InstanceType<typeof ArtifactsWorkspaceType>|null>(null);
@@ -377,11 +384,15 @@ const workspace = useAgentsWorkspace(() => props.repository, {
   session: sessionBridge,
   navigationHeading: currentPageHeading,
   // Main's pages own their unsaved work; browser history asks them before leaving.
-  browserLeaveGuard: ()=>isEvaluations.value?{required:Boolean(evaluationsWorkspace.value?.requiresLeaveGuard),request:requestEvaluationsLeave}:isMemory.value?{required:Boolean(memoryPage.value?.requiresLeaveGuard),request:proceed=>{void requestMemoryLeave(proceed);}}:isBrand.value?{required:Boolean(brandAssetsPage.value?.requiresLeaveGuard),request:proceed=>{void requestBrandLeave(proceed);}}:isFiles.value?{required:Boolean(filesWorkspace.value?.requiresLeaveGuard),request:proceed=>{void requestFilesLeave(proceed);}}:isWiki.value?{required:Boolean(wikiWorkspace.value?.requiresLeaveGuard),request:proceed=>{void requestWikiLeave(proceed);}}:isPersonal.value?{required:Boolean(personalPage.value?.requiresLeaveGuard),request:proceed=>{void requestPersonalLeave(proceed);}}:isChat.value?{required:chatNeedsLeaveGuard(),request:proceed=>{void requestChatLeave(proceed);}}:isArtifacts.value?{required:Boolean(artifactsWorkspace.value?.requiresLeaveGuard),request:proceed=>{void requestArtifactsLeave(proceed);}}:isMentions.value?{required:Boolean(mentionsWorkspace.value?.requiresLeaveGuard),request:proceed=>{void requestMentionsLeave(proceed);}}:isSkills.value?{required:Boolean(skillsWorkspace.value?.requiresLeaveGuard),request:proceed=>{void requestSkillsLeave(proceed);}}:isGuardrails.value?{required:Boolean(guardrailsWorkspace.value?.controller.requiresLeaveGuard),request:proceed=>{void requestGuardrailsLeave(proceed);}}:isTools.value||isToolAuthoring.value?{required:toolsRequiresLeave.value,request:proceed=>{void requestToolsLeave(proceed);}}:isModelAccess.value?{required:Boolean(modelAccessWorkspace.value?.requiresLeaveGuard),request:proceed=>{void requestModelLeave(proceed);}}:null,
+  browserLeaveGuard: ()=>hostPage.value && host?.runtime.beforeLeave
+    ? { required: !host.runtime.beforeLeave(), request: () => {} }
+    : isEvaluations.value?{required:Boolean(evaluationsWorkspace.value?.requiresLeaveGuard),request:requestEvaluationsLeave}:isMemory.value?{required:Boolean(memoryPage.value?.requiresLeaveGuard),request:proceed=>{void requestMemoryLeave(proceed);}}:isBrand.value?{required:Boolean(brandAssetsPage.value?.requiresLeaveGuard),request:proceed=>{void requestBrandLeave(proceed);}}:isFiles.value?{required:Boolean(filesWorkspace.value?.requiresLeaveGuard),request:proceed=>{void requestFilesLeave(proceed);}}:isWiki.value?{required:Boolean(wikiWorkspace.value?.requiresLeaveGuard),request:proceed=>{void requestWikiLeave(proceed);}}:isPersonal.value?{required:Boolean(personalPage.value?.requiresLeaveGuard),request:proceed=>{void requestPersonalLeave(proceed);}}:isChat.value?{required:chatNeedsLeaveGuard(),request:proceed=>{void requestChatLeave(proceed);}}:isArtifacts.value?{required:Boolean(artifactsWorkspace.value?.requiresLeaveGuard),request:proceed=>{void requestArtifactsLeave(proceed);}}:isMentions.value?{required:Boolean(mentionsWorkspace.value?.requiresLeaveGuard),request:proceed=>{void requestMentionsLeave(proceed);}}:isSkills.value?{required:Boolean(skillsWorkspace.value?.requiresLeaveGuard),request:proceed=>{void requestSkillsLeave(proceed);}}:isGuardrails.value?{required:Boolean(guardrailsWorkspace.value?.controller.requiresLeaveGuard),request:proceed=>{void requestGuardrailsLeave(proceed);}}:isTools.value||isToolAuthoring.value?{required:toolsRequiresLeave.value,request:proceed=>{void requestToolsLeave(proceed);}}:isModelAccess.value?{required:Boolean(modelAccessWorkspace.value?.requiresLeaveGuard),request:proceed=>{void requestModelLeave(proceed);}}:null,
 });
 const { route, catalog, selected, rows, pageRows, page: collectionPage, pageCount, detail, resources, catalogState, detailState, resourceState, editing, draftConfig, draftInstructions, busy, saveError, configError, configDirty, instructionsDirty, dirty, canEdit, announcement, leaveOpen, menuOpen, pageHeading,
   navigationPath, navigate, navigateTo, requestLeave, replaceQuery, sort, setPage, listPath, sectionPath, loadCatalog, loadDetail, loadResources, startEditing, save, keepEditing, discardAndLeave, saveAndLeave, setAvailability, leaveGuardLabels, saveErrorHere, saveErrorTone, saveErrorTarget, savedNotice, saveStuck, leaveNotice, leaveState, leaveAlert } = workspace;
 const isDetail = computed(() => route.value.kind === "detail");
+const hostPage = computed(() => host?.runtime.match(route.value.pathname));
+const outlet = shallowRef<HTMLElement | null>(null);
 const isResource = computed(() => route.value.section !== "config" && route.value.section !== "instructions");
 // Create/edit scene mount contract: see ./scene-context.ts. Scene sessions never edit this file.
 const scenes = provideAgentScenes({ repository: () => props.repository, activeContext: () => props.activeContext, workspace, bridge: sessionBridge });
@@ -605,6 +616,7 @@ const toolPanel = ref<InstanceType<typeof ToolDetailsPanelType> | null>(null);
 const toolsWorkspace = ref<InstanceType<typeof ToolsPageType> | null>(null), toolsHost = shallowRef<ToolsHost | null>(null);
 const sectionLayout = ref<InstanceType<typeof WorkspaceSectionLayout> | InstanceType<typeof AcornMainWorkArea> | null>(null);
 function currentPageHeading() {
+  if (outlet.value) return outlet.value.querySelector<HTMLElement>("h1[tabindex]") ?? outlet.value;
   if (hasBodyPageHeading.value) return document.getElementById("agents-page-heading");
   if (isTools.value) return toolsWorkspace.value?.headingElement() ?? pageHeading.value;
   const layout = sectionLayout.value;
@@ -1104,7 +1116,9 @@ watch(isToolsCatalog, async visible => {
   await nextTick();
   if (active?.isConnected && active.matches('[role="tab"][aria-selected="true"]')) active.focus({ preventScroll: true });
 });
-const collapsed = ref(true), menuButton = ref<HTMLButtonElement | null>(null);
+const collapsed = ref(!hostPage.value), menuButton = ref<HTMLButtonElement | null>(null);
+const brandPath = groups.flatMap(group => group.pages).find(item => !item.hidden)?.path ??
+  (host?.runtime.allowed(agentsPath) === false ? visibleAreas[0]?.pages[0].path ?? "/" : agentsPath);
 const workspacePath = computed(() => isChat.value ? chatPath : route.value.pathname);
 const activeSectionShell = computed(() => workspaceSectionShell(workspacePath.value));
 const area = computed(() => workspaceAreas.find(area => workspacePath.value.startsWith(`/${area.id}/`)) ?? workspaceAreas[1]);
@@ -1140,7 +1154,7 @@ const detailSections = computed(() => agentSections
   .map(item => item.id === "config" ? { ...item, label: agentSettingsLabel } : item));
 const scope = computed(() => props.activeContext.path?.segments.at(-1)?.display_name || "Tenant");
 const agentTitle = computed(() => detail.value?.config.name ?? selected.value?.name ?? "Agent");
-const heading = computed(() => isToolAuthoring.value ? 'Tool authoring' : isDetail.value ? agentTitle.value : page.value?.label ?? "Page not found");
+const heading = computed(() => hostPage.value?.label ?? (isToolAuthoring.value ? 'Tool authoring' : isDetail.value ? agentTitle.value : page.value?.label ?? "Page not found"));
 const sectionNavigationMedia = window.matchMedia("(max-width: 900px)");
 const sectionNavigationCompact = ref(sectionNavigationMedia.matches);
 const updateSectionNavigation = (event: MediaQueryListEvent) => { sectionNavigationCompact.value = event.matches; };
@@ -1189,7 +1203,7 @@ function count(id: AgentSection): string | number | null {
   if (id === "instructions") return detailState.value === "ready" ? null : detailState.value === "error" ? "!" : "…";
   return resourceState.value === "ready" ? resources.value![id].filter(r => r.assigned).length : resourceState.value === "error" ? "!" : "…";
 }
-watch(heading, value => document.title = `${value} · AgentFlow` , { immediate: true });
+watch(heading, value => document.title = `${value} · ${host?.runtime.name ?? "AgentFlow"}` , { immediate: true });
 const actionBusy = ref(false), actionError = ref<string | null>(null);
 const availability = ref<{ agent: AgentSummary; available: boolean } | null>(null);
 const dialogReturn = ref<HTMLElement | null>(null);
@@ -1317,6 +1331,7 @@ function navigationLink(event: MouseEvent, path: string) {
   navigate(event, path);
 }
 async function leaveWorkspace(action: "change-workspace" | "sign-out") {
+  if (hostPage.value && host?.runtime.beforeLeave?.() === false) return;
   if(kbDepartureNeeded.value){if(kbDepartureKind.value)return;const active=document.activeElement;menuOpen.value=false;await nextTick();const usable=(element:Element|null|undefined):element is HTMLElement=>element instanceof HTMLElement&&element.isConnected&&Boolean(element.getClientRects().length)&&!element.closest('[inert],[hidden]');kbDepartureReturn.value=usable(active)?active:usable(menuButton.value)?menuButton.value:currentPageHeading();kbDepartureKind.value=action;kbDepartureAction=()=>void finishWorkspaceLeave(action);return;}
   await finishWorkspaceLeave(action);
 }
@@ -1325,6 +1340,7 @@ async function finishWorkspaceLeave(action: "change-workspace" | "sign-out") {
   const leave=() => requestLeave(() => { kbAvailabilityActivity.retire();kbReplacementActivity.retire();kbConfigurationActivity.retire();kbIndexActivity.retire();if (action === "change-workspace") emit("change-workspace");else emit("sign-out"); });if(isEvaluations.value)requestEvaluationsLeave(leave);else if(isBrand.value)void requestBrandLeave(leave,action==='sign-out');else if(isFiles.value)void requestFilesLeave(leave,action==='sign-out');else if(isWiki.value)void requestWikiLeave(leave,action==='sign-out');else if(isMemory.value)void requestMemoryLeave(leave,action==='sign-out');else if(isPersonal.value)void requestPersonalLeave(leave,action==='sign-out');else if(isChat.value)void requestChatLeave(leave);else if(isArtifacts.value)void requestArtifactsLeave(leave,menuButton.value??undefined);else if(isMentions.value)void requestMentionsLeave(leave,action==='sign-out'?'sign-out':'navigate');else if(isSkills.value)void requestSkillsLeave(leave,menuButton.value??undefined);else if(isGuardrails.value)void requestGuardrailsLeave(leave);else if(isModelAccess.value&&modelAccessWorkspace.value)void requestModelLeave(leave);else if(isTools.value||isToolAuthoring.value)void requestToolsLeave(leave,menuButton.value??undefined);else leave();
 }
 function applyContext(context: WorkspaceContext) {
+  if (hostPage.value && host?.runtime.beforeLeave?.() === false) return;
   if (availability.value || actionBusy.value) return;
   const apply = () => requestLeave(() => {
     const url = new URL(window.location.href);
@@ -1338,6 +1354,34 @@ function applyContext(context: WorkspaceContext) {
 watch(() => props.repository, () => { toolSelection.value = null;availability.value = null; });
 function openMenu() { modelMenuReturn.value=null;menuOpen.value = true; }
 function openWorkspaceMenu(button: HTMLButtonElement) { menuButton.value = button; openMenu(); }
+
+let activeOutlet: HTMLElement | null = null;
+watch([outlet, route, activeChatRepository], ([target, current, repository]) => {
+  const page = hostPage.value;
+  if (!host || !page || !target) {
+    if (activeOutlet) host?.content(null);
+    activeOutlet = null;
+    return;
+  }
+  activeOutlet = target;
+  const isCurrent = () => activeOutlet === target && route.value === current && activeChatRepository.value === repository;
+  host.content({
+    target, page, repository, url: new URL(window.location.href),
+    openMenu(button) { if (isCurrent()) openWorkspaceMenu(button); },
+    navigate(path, replace = false) {
+      if (!isCurrent()) return;
+      const url = localUrl(path, window.location.origin);
+      if (!host.runtime.match(url.pathname) && !/^\/(configuration|context|lab|chat)(?:\/|$)/.test(url.pathname)) {
+        throw new Error("Unregistered workspace path.");
+      }
+      navigateTo(path, true, replace);
+    },
+  });
+}, { flush: "post" });
+onBeforeUnmount(() => {
+  if (activeOutlet) host?.content(null);
+  activeOutlet = null;
+});
 function menuChange(event: CustomEvent<DrawerOpenChangeDetail>) { menuOpen.value = event.detail.open; }
 watch([() => route.value.agentId, () => route.value.section], () => { configError.value = null; });
 watch(() => route.value.agentId, () => { availability.value = null; });
@@ -1355,14 +1399,23 @@ holdStartupWhile(() => ((isList.value || isDetail.value) && (catalogState.value 
       <AcornNavigation class="agents-primary" :collapsed="collapsed">
         <nav id="product-area-navigation" aria-label="Product areas">
           <div data-acorn-navigation-header>
-            <a :href="navigationPath(agentsPath)" class="agents-brand" aria-label="AgentFlow agents" @click="navigationLink($event, agentsPath)">
+            <a :href="navigationPath(brandPath)" class="agents-brand" :aria-label="host?.runtime.name ?? 'AgentFlow agents'" @click="navigationLink($event, brandPath)">
               <img class="agents-brand-mark-light" data-acorn-navigation-logo :src="acornAiMarkUrl" width="28" height="28" alt="" />
               <img class="agents-brand-mark-dark" data-acorn-navigation-logo :src="acornAiDarkMarkUrl" width="28" height="28" alt="" />
-              <span data-acorn-navigation-label>AgentFlow<AcornText size="sm" tone="secondary"><span>Admin</span></AcornText></span>
+              <span data-acorn-navigation-label>{{ host?.runtime.name ?? "AgentFlow" }}<AcornText v-if="!host?.runtime.name" size="sm" tone="secondary"><span>Admin</span></AcornText></span>
             </a>
           </div>
           <div data-acorn-navigation-primary>
-            <ul><li v-for="item in workspaceAreas" :key="item.id"><a :href="navigationPath(item.id === 'configuration' ? agentsPath : item.pages[0].path)" :aria-current="area.id === item.id ? 'page' : undefined" @pointerenter="area.id !== item.id && schedulePrefetch(item.id === 'configuration' ? agentsPath : item.pages[0].path)" @focusin="area.id !== item.id && schedulePrefetch(item.id === 'configuration' ? agentsPath : item.pages[0].path)" @pointerleave="cancelPrefetch(item.id === 'configuration' ? agentsPath : item.pages[0].path)" @focusout="cancelPrefetch(item.id === 'configuration' ? agentsPath : item.pages[0].path)" @click="navigationLink($event, item.id === 'configuration' ? agentsPath : item.pages[0].path)"><span data-acorn-navigation-icon><AppIcon :name="item.icon" /></span><span data-acorn-navigation-label>{{ item.label }}</span></a></li></ul>
+            <ul v-for="group in groups" :key="group.label" :aria-label="group.label">
+              <li v-for="page in group.pages" :key="page.id">
+                <a :href="navigationPath(page.path)" :aria-current="page.id === hostPage?.id ? 'page' : undefined"
+                  :aria-label="collapsed ? page.label : undefined" @click="navigationLink($event, page.path)">
+                  <span data-acorn-navigation-icon><AppIcon :name="page.icon ?? 'page.agent'" /></span>
+                  <span data-acorn-navigation-label>{{ page.label }}</span>
+                </a>
+              </li>
+            </ul>
+            <ul><li v-for="item in visibleAreas" :key="item.id"><a :href="navigationPath(item.id === 'configuration' ? agentsPath : item.pages[0].path)" :aria-current="!hostPage && area.id === item.id ? 'page' : undefined" @pointerenter="area.id !== item.id && schedulePrefetch(item.id === 'configuration' ? agentsPath : item.pages[0].path)" @focusin="area.id !== item.id && schedulePrefetch(item.id === 'configuration' ? agentsPath : item.pages[0].path)" @pointerleave="cancelPrefetch(item.id === 'configuration' ? agentsPath : item.pages[0].path)" @focusout="cancelPrefetch(item.id === 'configuration' ? agentsPath : item.pages[0].path)" @click="navigationLink($event, item.id === 'configuration' ? agentsPath : item.pages[0].path)"><span data-acorn-navigation-icon><AppIcon :name="item.icon" /></span><span data-acorn-navigation-label>{{ item.label }}</span></a></li></ul>
           </div>
           <div v-if="!singleTenant || (!collapsed && (tenantLabel || tenantId || canSignOut))" data-acorn-navigation-custom class="agents-context">
             <AcornText v-if="!collapsed && tenantLabel" size="sm"><span><strong>{{ tenantLabel }}</strong></span></AcornText>
@@ -1385,8 +1438,9 @@ holdStartupWhile(() => ((isList.value || isDetail.value) && (catalogState.value 
         </nav>
       </AcornNavigation>
       </template>
-      <AcornMainWorkArea width="full" inset="none" class="agents-outer-work" variant="resource-detail" landmark="embedded">
-        <template #surface-header><ChatModelNotice v-if="isChat && !isDemo && modelAccessRepository" :key="toolsContextKey(activeContext)" :repository="modelAccessRepository" :href="navigationPath(modelAccessPath)" @navigate="navigationLink($event, modelAccessPath)" /><div v-if="knowledgeBaseCreations.entries.value.length||knowledgeBaseRowOperations.entries.value.length||knowledgeBaseFileOperations.entries.value.length||kbAvailabilityHeaderVisible||kbReplacementHeaderVisible||kbConfigurationHeaderVisible||kbIndexHeaderVisible" class="kb-workspace-activity" role="region" aria-label="Knowledge base activity" tabindex="0"><AcornText v-if="kbPrivateRetired" role="alert"><p>The original knowledge base session ended. Reopen this workspace. Any change already sent may still finish.</p></AcornText><template v-else><KnowledgeBaseCreationProgress :store="knowledgeBaseCreations" /><KnowledgeBaseOperationStatus :store="knowledgeBaseRowOperations" /><KnowledgeBaseFileOperationStatus :store="knowledgeBaseFileOperations" /><KnowledgeBaseAvailabilityActivity :activity="kbAvailabilityActivity" :hide-context-key="kbAvailabilityInlineContext" :hide-id="kbAvailabilityInlineId" /><KnowledgeBaseIndexActivity :activity="kbIndexActivity" :hide-context-key="kbIndexInlineContext" :hide-id="kbIndexInlineId" /><KnowledgeBaseConfigurationActivity :activity="kbConfigurationActivity" :hide-context-key="kbConfigurationInlineContext" :hide-id="kbConfigurationInlineId" /><KnowledgeBaseReplacementActivity :activity="kbReplacementActivity" :hide-context-key="kbReplacementInlineContext" :hide-id="kbReplacementInlineId" /></template></div></template>
+      <div v-if="hostPage" ref="outlet" id="agents-page-heading" class="agentflow-content" tabindex="-1"></div>
+      <AcornMainWorkArea v-else width="full" inset="none" class="agents-outer-work" variant="resource-detail" landmark="embedded">
+        <template #surface-header><ChatModelNotice v-if="isChat && !isDemo && modelAccessRepository" :key="'chat-notice:' + toolsContextKey(activeContext)" :repository="modelAccessRepository" :href="navigationPath(modelAccessPath)" @navigate="navigationLink($event, modelAccessPath)" /><div v-if="knowledgeBaseCreations.entries.value.length||knowledgeBaseRowOperations.entries.value.length||knowledgeBaseFileOperations.entries.value.length||kbAvailabilityHeaderVisible||kbReplacementHeaderVisible||kbConfigurationHeaderVisible||kbIndexHeaderVisible" class="kb-workspace-activity" role="region" aria-label="Knowledge base activity" tabindex="0"><AcornText v-if="kbPrivateRetired" role="alert"><p>The original knowledge base session ended. Reopen this workspace. Any change already sent may still finish.</p></AcornText><template v-else><KnowledgeBaseCreationProgress :store="knowledgeBaseCreations" /><KnowledgeBaseOperationStatus :store="knowledgeBaseRowOperations" /><KnowledgeBaseFileOperationStatus :store="knowledgeBaseFileOperations" /><KnowledgeBaseAvailabilityActivity :activity="kbAvailabilityActivity" :hide-context-key="kbAvailabilityInlineContext" :hide-id="kbAvailabilityInlineId" /><KnowledgeBaseIndexActivity :activity="kbIndexActivity" :hide-context-key="kbIndexInlineContext" :hide-id="kbIndexInlineId" /><KnowledgeBaseConfigurationActivity :activity="kbConfigurationActivity" :hide-context-key="kbConfigurationInlineContext" :hide-id="kbConfigurationInlineId" /><KnowledgeBaseReplacementActivity :activity="kbReplacementActivity" :hide-context-key="kbReplacementInlineContext" :hide-id="kbReplacementInlineId" /></template></div></template>
         <template #main-content>
         <ChatWorkspace v-if="isChat" :key="toolsContextKey(activeContext)" ref="chatWorkspace" :live-repository="activeChatRepository" :wiki-href="wikiRepository ? chatWikiHref : undefined" :artifact-authoring="chatAuthoring" :skills-authoring="skillsChatAuthoring" :menu-open="menuOpen" :open-agent-lab="labRepository?.getSeed ? openChatExperiment : undefined" :question-sets="chatQuestionSets" :layout="chatLayout" :conversation-id="chatConversationId" @open-navigation="openWorkspaceMenu" @conversation-change="updateChatConversation" />
         <FilesWorkspace v-else-if="isFiles && activeFilesRepository" :key="activeFilesRepository.key" ref="filesWorkspace" :repository="activeFilesRepository" :search="route.search" :menu-open="menuOpen" :pages="areaPages" :link="navigationPath" :can-sign-out="canSignOut" @navigate="(path,replace)=>navigateTo(path,false,replace)" @open-navigation="openWorkspaceMenu" @sign-out="leaveWorkspace('sign-out')" />
@@ -1730,8 +1784,18 @@ holdStartupWhile(() => ((isList.value || isDetail.value) && (catalogState.value 
           <AcornText v-if="tenantLabel || tenantId" size="sm"><span><strong>{{ tenantLabel || tenantId }}</strong></span></AcornText>
           <WorkspaceScopeSwitcher v-if="!singleTenant" :directory="scopeDirectory" :active="activeContext" :can-manage-scopes="isList && canManageScopes" :disabled="busy || actionBusy || !!availability || isBrand&&brandAssetsPage?.contextBlocked || isFiles&&filesWorkspace?.contextBlocked || isWiki&&wikiWorkspace?.contextBlocked || isMemory&&memoryPage?.contextBlocked || isPersonal&&personalPage?.contextBlocked || skillsContextBlocked || guardrailsContextBlocked || mentionsContextBlocked || isChat&&chatContextBlocked || isModelAccess&&modelAccessWorkspace?.contextBlocked || isToolAuthoring&&toolAuthoringWorkspace?.contextBlocked || isTools&&toolsBusy" @apply="applyContext" @open-scopes="emit('open-scopes')" />
         </div>
-        <AcornNavigation v-if="!isDetail"><nav aria-label="Mobile product areas"><div data-acorn-navigation-primary><ul><li v-for="item in workspaceAreas" :key="item.id"><a :href="navigationPath(item.id === 'configuration' ? agentsPath : item.pages[0].path)" :aria-current="area.id === item.id ? 'page' : undefined" @click="navigationLink($event, item.id === 'configuration' ? agentsPath : item.pages[0].path)">{{ item.label }}</a></li></ul></div></nav></AcornNavigation><AcornNavigation v-if="isDetail"><nav aria-label="Mobile workspace navigation"><div data-acorn-navigation-primary><ul><li><a :href="listPath" @click="navigationLink($event, listPath)">Back to agents</a></li><li v-for="item in detailSections" :key="item.id"><a :href="sectionPath(item.id)" :aria-current="route.section === item.id ? 'page' : undefined" @click="navigationLink($event, sectionPath(item.id))">{{ item.label }}</a></li></ul></div></nav></AcornNavigation>
-        <WorkspaceSectionLinks v-else label="Mobile workspace navigation" :pages="areaPages"
+        <AcornNavigation v-if="!isDetail"><nav aria-label="Mobile product areas"><div data-acorn-navigation-primary>
+          <ul v-for="group in groups" :key="group.label" :aria-label="group.label">
+            <li v-for="page in group.pages" :key="page.id">
+              <a :href="navigationPath(page.path)" :aria-current="page.id === hostPage?.id ? 'page' : undefined"
+                @click="navigationLink($event, page.path)">
+                <span data-acorn-navigation-icon><AppIcon :name="page.icon ?? 'page.agent'" /></span>
+                <span data-acorn-navigation-label>{{ page.label }}</span>
+              </a>
+            </li>
+          </ul>
+          <ul><li v-for="item in visibleAreas" :key="item.id"><a :href="navigationPath(item.id === 'configuration' ? agentsPath : item.pages[0].path)" :aria-current="!hostPage && area.id === item.id ? 'page' : undefined" @click="navigationLink($event, item.id === 'configuration' ? agentsPath : item.pages[0].path)">{{ item.label }}</a></li></ul></div></nav></AcornNavigation><AcornNavigation v-if="isDetail"><nav aria-label="Mobile workspace navigation"><div data-acorn-navigation-primary><ul><li><a :href="listPath" @click="navigationLink($event, listPath)">Back to agents</a></li><li v-for="item in detailSections" :key="item.id"><a :href="sectionPath(item.id)" :aria-current="route.section === item.id ? 'page' : undefined" @click="navigationLink($event, sectionPath(item.id))">{{ item.label }}</a></li></ul></div></nav></AcornNavigation>
+        <WorkspaceSectionLinks v-else-if="!hostPage" label="Mobile workspace navigation" :pages="areaPages"
           :active-page="page?.id" :link="navigationPath" @navigate="navigationLink" @prefetch="schedulePrefetch" @prefetch-cancel="cancelPrefetch" />
         <AcornInformationList v-if="isDetail && selected && !singleTenant" density="comfortable" separators="none"><dl aria-label="Agent scope"><div><dt><AcornText size="md" tone="secondary"><span>Created in</span></AcornText></dt><dd><AcornText size="md"><span>{{ selected.createdAt }}</span></AcornText></dd></div><div><dt><AcornText size="md" tone="secondary"><span>Availability scope</span></AcornText></dt><dd><AcornText size="md"><span>{{ selected.kind === 'main' ? '—' : selected.availabilitySetAt }}</span></AcornText></dd></div></dl></AcornInformationList><div v-if="canSignOut" class="agents-live-actions"><AcornButton variant="ghost" size="sm"><button v-if="!singleTenant" type="button" :disabled="busy" @click="leaveWorkspace('change-workspace')">{{ canChangeTenant ? 'Change tenant' : 'Change workspace' }}</button></AcornButton><AcornButton variant="ghost" size="sm"><button type="button" :disabled="busy" @click="leaveWorkspace('sign-out')">Sign out</button></AcornButton></div></AcornBox></div></section></AcornDrawer>
   </div>

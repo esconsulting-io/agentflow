@@ -8,7 +8,7 @@ import { parseWikiPage, parseWikiTreeList, parseWikiSearchResult } from "./respo
 import {coreSession,type WorkspaceSession} from './core-session.ts';
 import {readFailure,readResponseError} from './read-recovery.ts';
 import {toRaw} from 'vue';
-import {scopedHeaders} from './scoped-sdk.ts';
+import {requiresPersonalScope,scopedHeaders} from './scoped-sdk.ts';
 import {validateContext,type WorkspaceContext} from './workspace-scope.ts';
 import {WikiSessionChangedError,WikiWriteError,type WikiPage,type WikiRepository} from './wiki.ts';
 
@@ -28,7 +28,7 @@ export function createSdkWikiRepository(options:{client:WorkspaceSession;session
    const path=new URL(typeof input==='string'?input:input instanceof URL?input:input.url).pathname;
    if(response.status===401||response.status===403){
     const body:unknown=response.status===403&&path.includes('/api/v1/wiki/')?await response.clone().json().catch(()=>null):null;
-    const selectedScopeRequired=Boolean(body&&typeof body==='object'&&'detail'in body&&body.detail==='A verified selected scope is required for personal Wiki and Memory.');
+    const selectedScopeRequired=requiresPersonalScope(body);
     retire(new WikiSessionChangedError(selectedScopeRequired?'scope-required':'session-ended',legacyHierarchy(context.provider)));throw retirementError;
    }
    if(response.ok&&path.endsWith('/api/v1/wiki/page')&&(init?.method??'GET')!=='DELETE'){

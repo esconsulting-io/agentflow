@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onMounted, provide, ref, shallowReactive, shallowRef, watch } from "vue";
+import { computed, inject, onBeforeUnmount, defineAsyncComponent, nextTick, onMounted, provide, ref, shallowReactive, shallowRef, watch } from "vue";
+import { standaloneSetup, workspaceHost } from "./elements/host";
 import SignInView from "./components/SignInView.vue";
 import CallbackView from "./components/CallbackView.vue";
 import StartupLoadingView from "./components/StartupLoadingView.vue";
@@ -18,7 +19,11 @@ import { authIsConfigured, loadRuntimeConfig } from "./lib/runtime";
 import type { RuntimeConfig } from "./lib/runtime-config";
 import type { ScopeDirectory, WorkspaceContext } from "./lib/workspace-scope";
 import type { AuthenticatedWorkspace } from "./lib/types";
-const ArtifactDemoSetup = defineAsyncComponent(() => import("./artifacts/project-brief/ArtifactDemoSetup.vue"));
+
+const host = inject(workspaceHost, null);
+const isHostPage = (path: string) => Boolean(host?.runtime.match(path));
+const client = host?.runtime.signInClient;
+const ArtifactDemoSetup = inject(standaloneSetup, undefined);
 const artifactDemo = new URLSearchParams(window.location.search).get("artifactDemo") === "1";
 
 const McpOauthCallback = defineAsyncComponent({
@@ -34,6 +39,7 @@ const standaloneEntry = shallowRef<typeof import("./components/agents/Standalone
 const chatEntry = shallowRef<typeof import("./components/chat/MemberWorkspace.vue")["default"]>();
 const liveEntry = shallowRef<typeof import("./components/agents/LiveAgentsEntry.vue")["default"]>();
 function preloadRouteChunk(pathname: string) {
+  if (host?.runtime.allowed(pathname) === false) return;
   let promise: Promise<unknown> | null = null;
   if (pathname === "/chat" || pathname.startsWith("/chat/")) promise = import("./components/chat/ChatWorkspace.vue");
   else if (pathname === "/configuration/usage" || pathname.startsWith("/configuration/usage/")) promise = import("./components/usage/UsageWorkspace.vue");
@@ -87,13 +93,14 @@ const loading = ref(true);
 const pending = ref(false);
 provide(sessionSignInKey, { start: startSignIn, pending });
 const error = ref<string | null>(null);
+watch(error, message => { if (message) host?.failed(); });
 const available = computed(() => config.value !== null && authIsConfigured(config.value));
 const incoming = new URL(window.location.href);
 const mcpCallbackActive=ref(incoming.pathname===MCP_CALLBACK_PATH);
 const responseKeys = ["code", "state", "error", "error_description", "token", "access_token", "id_token"];
 const callbackHint = !mcpCallbackActive.value && incoming.pathname !== "/" && responseKeys.some((key) =>
   incoming.searchParams.has(key) || new URLSearchParams(incoming.hash.slice(1)).has(key));
-const workspaceRequested = ref(!callbackHint && /^\/(configuration|lab|context|chat)(?:\/|$)/.test(incoming.pathname));
+const workspaceRequested = ref(!callbackHint && (isHostPage(incoming.pathname) || /^\/(configuration|lab|context|chat)(?:\/|$)/.test(incoming.pathname)));
 const demoWorkspace = computed(() => workspaceRequested.value && config.value?.mode === "preview" && demoRepository.value !== null);
 const startupComplete = ref(false);
 const startupLoading = computed(() => !mcpCallbackActive.value && !startupComplete.value);
@@ -119,7 +126,10 @@ function canFinishStartup() {
 watch(canFinishStartup, async ready => {
   if (!ready) return;
   await nextTick();
-  if (canFinishStartup()) startupComplete.value = true;
+  if (canFinishStartup()) {
+    startupComplete.value = true;
+    host?.ready();
+  }
 }, { flush: "post" });
 const callbackPhase = ref<"none" | "pending" | "complete">(callbackHint ? "pending" : "none");
 let callbackAttempted = false;
@@ -133,7 +143,12 @@ async function loadConfiguration() {
   config.value = null;
   liveWorkspace.value = null;
   try {
-    config.value = await loadRuntimeConfig();
+    const loaded = await loadRuntimeConfig();
+    if (request !== sessionRequest) return;
+    config.value = loaded;
+    if (isHostPage(loaded.auth.callbackPath) || isHostPage(loaded.auth.logoutPath) || isHostPage(MCP_CALLBACK_PATH)) {
+      throw new Error("A host page conflicts with a callback path.");
+    }
     demoRepositories.clear();
     demoRepository.value = null;
     if (config.value.mode === "local") {
@@ -142,7 +157,7 @@ async function loadConfiguration() {
       ]);
       if (request !== sessionRequest) return;
       workspaceRequested.value = true;
-      if (window.location.pathname === "/") window.history.replaceState(null, document.title, "/chat" + incoming.search + incoming.hash);
+      if (window.location.pathname === "/" && !isHostPage("/")) window.history.replaceState(null, document.title, "/chat" + incoming.search + incoming.hash);
       liveWorkspace.value = createLocalWorkspace(config.value, window.location.origin);
       liveEntry.value = entry.default;
       preloadRouteChunk(window.location.pathname);
@@ -156,7 +171,7 @@ async function loadConfiguration() {
         workspaceRequested.value = true;
       }
     }
-    if (config.value.mode === "live" && config.value.agentflow.tenantMode === "fixed" && incoming.pathname === "/") {
+    if (config.value.mode === "live" && config.value.agentflow.tenantMode === "fixed" && incoming.pathname === "/" && !isHostPage("/")) {
       window.history.replaceState(null, document.title, "/chat" + incoming.search + incoming.hash);
       workspaceRequested.value = true;
     }
@@ -170,6 +185,7 @@ async function loadConfiguration() {
         : null;
       void previewWorkspacePromise?.catch(() => {});
       const demoScope = await import("./lib/demo-scope-directory");
+      if (request !== sessionRequest) return;
       demoScopeDirectory.value = demoScope.demoScopeDirectory;
       let context = demoScope.defaultDemoContext;
       const scopeKeys = ["provider", "scopeType", "scopeId"];
@@ -189,8 +205,10 @@ async function loadConfiguration() {
         }, signal);
       }
       await applyDemoContext(context);
+      if (request !== sessionRequest) return;
       if (previewWorkspacePromise) {
         const [workspaceModule, demoReposModule] = await previewWorkspacePromise;
+        if (request !== sessionRequest) return;
         demoWorkspaceRepositories.value = demoReposModule;
         previewEntry.value = workspaceModule.default;
       }
@@ -210,12 +228,17 @@ async function loadConfiguration() {
             : import("./components/agents/LiveAgentsEntry.vue");
           void prefetchedEntry.catch(() => {});
         }
-        const result = await completeCallback(config.value, incoming.href);
+        const result = await completeCallback(config.value, incoming.href, isHostPage, client);
+        if (request !== sessionRequest) return;
         if (result.status === "authenticated") {
-          const returnTo = chatOnly.value ? chatPath : result.returnTo === "/" && config.value.agentflow.tenantMode === "fixed" ? "/chat" : config.value.agentflow.tenantSwitching && result.returnTo === "/" ? agentsPath : result.returnTo;
+          let returnTo = chatOnly.value ? chatPath : result.returnTo;
+          if (returnTo === "/" && !isHostPage("/")) {
+            if (config.value.agentflow.tenantMode === "fixed") returnTo = "/chat";
+            else if (config.value.agentflow.tenantSwitching) returnTo = agentsPath;
+          }
           window.history.replaceState(null, document.title, returnTo);
           const returnPath = new URL(returnTo, incoming.origin).pathname;
-          workspaceRequested.value = returnTo.startsWith(agentsPath) || isAdminSurfacePath(returnPath) || [scopesPath,modelAccessPath,"/configuration/cost","/configuration/usage","/configuration/tools","/configuration/artifacts","/configuration/skills","/configuration/guardrails","/configuration/mentions","/context/knowledge-bases","/context/files","/context/wiki","/context/about-you","/context/brand","/chat",chatPath].includes(returnPath);
+          workspaceRequested.value = isHostPage(returnPath) || returnTo.startsWith(agentsPath) || isAdminSurfacePath(returnPath) || [scopesPath,modelAccessPath,"/configuration/cost","/configuration/usage","/configuration/tools","/configuration/artifacts","/configuration/skills","/configuration/guardrails","/configuration/mentions","/context/knowledge-bases","/context/files","/context/wiki","/context/about-you","/context/brand","/chat",chatPath].includes(returnPath);
           callbackPhase.value = "complete";
         } else {
           callbackPhase.value = "none";
@@ -227,7 +250,7 @@ async function loadConfiguration() {
     if ((mcpCallbackActive.value || workspaceRequested.value) && config.value.mode === 'live') {
       const expected = config.value;
       if (chatOnly.value) {
-        const [entry, result] = await Promise.all([import("./components/chat/MemberWorkspace.vue"), restoreWorkspace(expected)]);
+        const [entry, result] = await Promise.all([import("./components/chat/MemberWorkspace.vue"), restoreWorkspace(expected, client)]);
         if (request !== sessionRequest || pending.value || config.value !== expected) return;
         chatEntry.value = entry.default;
         liveWorkspace.value = result.workspace;
@@ -241,7 +264,7 @@ async function loadConfiguration() {
         void prefetchedEntry.catch(() => {});
       }
       preloadRouteChunk(window.location.pathname);
-      const result = await restoreWorkspace(expected);
+      const result = await restoreWorkspace(expected, client);
       if (request !== sessionRequest || pending.value || config.value !== expected) return;
       if (result.workspace?.tenantAccess) {
         standaloneEntry.value = (prefetchStandalone
@@ -271,7 +294,7 @@ async function startSignIn() {
   sessionRequest++;
   error.value = null;
   try {
-    await signIn(config.value);
+    await signIn(config.value, isHostPage, client);
   } catch {
     pending.value = false;
     error.value = "Sign-in could not start. Please try again.";
@@ -290,6 +313,7 @@ async function returnFromMcp(result:{returnTo:string;context?:WorkspaceContext})
   }
   window.history.replaceState(null,document.title,result.returnTo);workspaceRequested.value=true;mcpCallbackActive.value=false;
 }
+onBeforeUnmount(() => { sessionRequest++; });
 onMounted(loadConfiguration);
 </script>
 
@@ -298,7 +322,7 @@ onMounted(loadConfiguration);
   <div v-if="mcpCallbackActive || !loading || startupComplete" class="startup-destination" :class="{ 'startup-destination-noticed': config?.app.notice }" :inert="startupLoading" :aria-hidden="startupLoading || undefined">
     <DeploymentNotice v-if="config?.app.notice" :text="config.app.notice" />
     <div class="startup-content">
-      <ArtifactDemoSetup v-if="artifactDemo && liveWorkspace?.tenantRole === 'admin' && config?.agentflow.tenantMode === 'fixed'" :client="liveWorkspace.agentflow" :tenant="config.agentflow.tenant!" />
+      <ArtifactDemoSetup v-if="ArtifactDemoSetup && artifactDemo && liveWorkspace?.tenantRole === 'admin' && config?.agentflow.tenantMode === 'fixed'" :client="liveWorkspace.agentflow" :tenant="config.agentflow.tenant!" />
       <McpOauthCallback v-if="mcpCallbackActive" :config="config" :workspace="liveWorkspace" :session-resolved="!loading" :href="incoming.href" @done="returnFromMcp" />
       <component v-else-if="previewEntry && demoWorkspace && demoRepository && demoContext && demoScopeDirectory" :is="previewEntry" :repository="demoRepository" :active-context="demoContext" :scope-directory="demoScopeDirectory" :demo-repositories="demoWorkspaceRepositories ?? undefined" @apply-context="applyDemoContext" />
       <component v-else-if="standaloneEntry && liveWorkspace?.tenantAccess && workspaceRequested" :is="standaloneEntry" :key="sessionRequest" :workspace="liveWorkspace" @sign-out="endSession" />

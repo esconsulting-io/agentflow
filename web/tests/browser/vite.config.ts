@@ -56,7 +56,14 @@ export default defineConfig({
       const resolved = await this.resolve(source, importer, { skipSelf: true });
       return resolved && probes.get(resolved.id.split("?")[0]) || null;
     },
-  }, vue(), agentFlowConversationAssets(), costPreviewPlugin(), localAuthRuntime()],
+  }, process.env.AGENTFLOW_TEST_ELEMENTS === "source" && {
+    name: "native-screen-probes",
+    enforce: "pre",
+    resolveId(id) {
+      if (id === "vue") return fileURLToPath(new URL("../../scripts/dom-target/index.mjs", import.meta.url));
+    },
+  }, vue(process.env.AGENTFLOW_TEST_ELEMENTS === "source" ? { template: { compilerOptions: { hoistStatic: false } } } : {}),
+  agentFlowConversationAssets(), costPreviewPlugin(), localAuthRuntime()],
   server: {
     host: "127.0.0.1", port: localPort, strictPort: true,
     // Auth0 releases its callback before this lazy workspace is requested. Transform its

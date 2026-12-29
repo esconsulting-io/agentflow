@@ -317,6 +317,39 @@ test("sdk/config.agents.delete.restricted", async ({ page, context }) => {
   expect(warnings).toEqual([]);
 });
 
+test("deleting a scoped agent leaves binding cleanup to Core", async ({page, context}) => {
+  const api = await open(context, page, fixture => {
+    const scope = {scope_type: "product", scope_id: productId};
+    seedOwnership(fixture.state, specialistId, scope);
+    seedOwnership(fixture.state, billingId, scope);
+  }, productQuery);
+  const since = mark(api);
+  await confirmDelete(page);
+  await expect(page.getByRole("table", {name: "Agents", exact: true})).toBeVisible();
+  expect(writeSequence(api, since)).toEqual([deleteSpecialist]);
+  expect(agentExists(api.state, specialistId)).toBe(false);
+  expect(api.state.effective.resource_bindings.map(binding => binding.resource_id)).toEqual([billingId]);
+});
+
+test("deleting a scoped agent never writes bindings even with stale scope data", async ({ page, context }) => {
+  const scope = { scope_type: "product", scope_id: productId };
+  const api = await open(context, page, fixture => seedOwnership(fixture.state, specialistId, scope), productQuery);
+  const stale = [...api.state.effective.resource_bindings];
+  let restored = false;
+  api.setBeforeRequest(async () => {
+    if (!restored && !agentExists(api.state, specialistId)) {
+      api.state.effective.resource_bindings = [...stale];
+      restored = true;
+    }
+  });
+  const since = mark(api);
+  await confirmDelete(page);
+  await expect(page.getByRole("table", { name: "Agents", exact: true })).toBeVisible();
+  expect(restored).toBe(true);
+  expect(writeSequence(api, since)).toEqual([deleteSpecialist]);
+  expect(api.state.effective.resource_bindings).toEqual(stale);
+});
+
 test("sdk/config.agents.delete.busy", async ({ page, context }) => {
   const warnings = acornWarnings(page);
   /** While the delete is in flight: nothing else can be started, and no second delete is sent. */
@@ -958,12 +991,12 @@ test("p17/deleting an agent whose scope setup is still pending leaves only the d
   await confirmDelete(page, name);
   await expectDeleted(page, `${name} was deleted.`, ["SDK Coordinator", "SDK Specialist"]);
   expect(agentExists(api.state, createdId)).toBe(false);
-  // The list says one thing about it: that it was deleted. P07's notice and its action are gone, and nothing else was written.
   await expect(pendingNotice).toHaveCount(0);
   await expect(main(page).getByRole("button", { name: "Finish scope setup", exact: true })).toHaveCount(0);
   await expect(main(page).locator('acorn-inline-alert:not([tone="success"])')).toHaveCount(0);
   await expect(main(page).getByText(/scope setup/i)).toHaveCount(0);
   expect(writeSequence(api, since)).toEqual([`DELETE /api/v1/agents/${createdId}`]);
+  expect(api.state.effective.resource_bindings.some(binding => binding.resource_id === createdId)).toBe(false);
 });
 
 // ---- Fix C: the low follow-ups left at merge (PR #38: N4 and the F4 residue) ---------------------
