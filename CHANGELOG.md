@@ -33,6 +33,26 @@ The first public release. It contains:
   includes Slack's own reasons (field and message). A bot with `im:history` gets the App Home Messages tab, so people
   can DM it and reply to its DMs.
 
+## [0.30.0] - 2026-12-29
+
+> **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
+>
+> - From `0.15.0`: the previous server does not start on the upgraded schema; applies migrations declared not backward compatible: `0516_agent_search_schema`, `0517_pdf_vision_default`, `0519_assignment_approval`; leaves fewer rows in `agent_tools`.
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.30.0 -->
+
+### What's Changed
+#### Other changes
+* Complete the evaluation workflow from comparison to a new agent in Chat by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/92
+* Keep Record List scrollable with edge fades and adopt Bugspray 0.5.10 by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/93
+* Adopt Acorn 0.87.153 for shared artifact readers and keyboard focus by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/94
+* Fix Record List scroll fades and verify Acorn 0.87.153 chat and keyboard behavior by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/95
+* Verify chat questions stay attached to the composer by @AndySwansburg in https://github.com/esconsulting-io/agentflow/pull/96
+* Verify the 500 ms clipped-text hover delay in the Agents table by @AndySwansburg in https://github.com/esconsulting-io/agentflow/pull/97
+
+
+**Full Changelog**: https://github.com/esconsulting-io/agentflow/compare/v0.30.0.dev4...v0.30.0
+
 ## [0.30.0rc1] - 2026-12-28
 
 > **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
