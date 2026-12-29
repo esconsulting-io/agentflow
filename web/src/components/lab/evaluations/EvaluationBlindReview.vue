@@ -81,8 +81,8 @@ watchEffect(() => { if (current.value) complete.value = false; }, { flush: "sync
       <template v-else-if="!current && source === 'ai'">
         <AcornText v-if="error" role="alert"><p>{{ error }}</p></AcornText>
         <AcornStack direction="inline" gap="--acorn-space-sm">
-          <AcornButton size="sm"><button type="button" :disabled="saving" @click="finish('development')">Improve judge</button></AcornButton>
           <AcornButton size="sm" variant="secondary"><button type="button" :disabled="saving" @click="finish('holdout')">Reserve reviews for testing</button></AcornButton>
+          <AcornButton size="sm"><button type="button" :disabled="saving" @click="finish('development')">Improve judge</button></AcornButton>
         </AcornStack>
       </template>
       <AcornText v-else-if="!current" role="status"><p>No answers left to review.</p></AcornText>

@@ -34,7 +34,7 @@ from scripts.eval.benchmark import audit_run
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.mock_services import MockLLMService
 
-pytestmark = [pytest.mark.integration, pytest.mark.database]
+pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.prepared_catalog("OPENAI_API_KEY")]
 
 
 class _JudgeWireLLM(MockLLMService):
@@ -148,10 +148,11 @@ async def test_run_judge_dispatches_every_judge_attempt_and_rerun_and_is_reporte
                 "candidates": [{"model_id": "openai/gpt-5.4-mini", "reasoning": {"mode": "omitted"}}],
             }
 
-            preflights = [
-                (await client.post("/api/v1/evals/runs/preflight", json=body | extra)).json()["judge"]
-                for extra in ({"judge": requested}, {})
-            ]
+            preflights = []
+            for extra in ({"judge": requested}, {}):
+                response = await client.post("/api/v1/evals/runs/preflight", json=body | extra)
+                assert response.status_code == 200, response.text
+                preflights.append(response.json()["judge"])
             assert preflights == [requested, configured]
 
             created = await client.post(

@@ -123,7 +123,6 @@ const evaluationRepository: ChatRepository = {
   },
 };
 const startupPending = ref(true);
-// Focused chat loads the agent catalog and saved conversation concurrently.
 function focusedRepository(repository: ChatRepository): ChatRepository {
   let catalog: ReturnType<ChatRepository['list']> | undefined;
   return {

@@ -134,6 +134,7 @@ async def test_the_improver_receives_exactly_its_tools_and_prompt_blocks(improve
         "ui_core",
         "direct_invocation",
         "available_artifacts",
+        "available_skills",
         "current_user",
         "eval_improver_routes",
         "response_preferences",
