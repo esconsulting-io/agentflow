@@ -12,4 +12,6 @@ The server owns `calculation`, including displayed values and the evaluated XLSX
 
 For a new Excel workbook, emit the spreadsheet tag directly. Use an artifact reference only to show an existing workbook. The spreadsheet sidebar already downloads the workbook as XLSX with formulas and cached values. CSV contains one sheet's saved calculated values, including blank coordinates, without formulas or formatting. Formula-like text is prefixed with an apostrophe so spreadsheet apps treat it as data. After a follow-up edit, export the updated revision only when an export is needed.
 
+An empty worksheet uses `"cells": {}`. Preserve user-added tabs when editing the workbook.
+
 MVP bounds: up to 16 worksheets, 5000 supplied cells per worksheet, 20000 supplied/visible cells total, and 1000 rows × 50 columns per sheet (including spills). This creates authored workbooks; importing arbitrary XLSX files, macros, external data connections and Excel add-ins are outside this MVP. No external workbook data is fetched by formulas.

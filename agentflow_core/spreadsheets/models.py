@@ -77,7 +77,7 @@ class FormulaCell(CellPresentation):
 
 class Worksheet(_Model):
     name: str = Field(min_length=1, max_length=31, pattern=r"^[^\[\]:*?/\\]+$")
-    cells: dict[CellAddress, ValueCell | FormulaCell] = Field(min_length=1, max_length=5000)
+    cells: dict[CellAddress, ValueCell | FormulaCell] = Field(max_length=5000)
 
     @model_validator(mode="after")
     def bounded_cells(self) -> "Worksheet":
