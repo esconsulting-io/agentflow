@@ -393,7 +393,7 @@ async def test_timeline_preserves_filtered_data_with_one_lease_and_decodes_after
         )
         await session.commit()
     try:
-        expected_conversation = await ConversationStore(db).get_conversation(conversation_id)
+        expected_conversation = await ConversationStore(db).get_conversation(conversation_id, user_id=user_id)
         expected = (
             await ExecutionMetricStore(db).get_conversation_metrics(conversation_id),
             await AttachmentStore(db).get_conversation_attachments(conversation_id),
