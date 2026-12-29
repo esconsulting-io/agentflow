@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import case, select
 
 from agentflow_core.database import conversation_part_queries, conversation_run_store, row_mapping
 from agentflow_core.database.attachment_store import AttachmentStore
@@ -87,8 +87,26 @@ class ConversationTimelineStore:
         if scope_partition_keys is not None:
             conversation_query = conversation_query.where(Conversation.scope_partition_key.in_(scope_partition_keys))
         if require_user_grant:
+            # Return the viewer's effective grant in the same snapshot as the timeline.
+            # A tenant-wide read does not imply a personal grant.
             conversation_query = conversation_query.where(
                 ConversationGrantStore.conversation_grant_exists(user_id=user_id, required_access_level="viewer")
+            ).add_columns(
+                case(
+                    (
+                        ConversationGrantStore.conversation_grant_exists(
+                            user_id=user_id, required_access_level="owner"
+                        ),
+                        "owner",
+                    ),
+                    (
+                        ConversationGrantStore.conversation_grant_exists(
+                            user_id=user_id, required_access_level="editor"
+                        ),
+                        "editor",
+                    ),
+                    else_="viewer",
+                )
             )
         # Owns its session: the snapshot isolation level must be set before the first statement.
         async with session_scope(self.db, None) as session:
@@ -169,6 +187,7 @@ class ConversationTimelineStore:
                 has_positive_feedback=conversation[2],
                 has_negative_feedback=conversation[3],
                 has_active_generation=conversation[4],
+                access_level=conversation[5] if require_user_grant else None,
             ),
             metrics=[TimelineMetric.model_validate(row) for row in metrics],
             attachments=[TimelineAttachment.model_validate(row) for row in attachments],

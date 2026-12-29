@@ -282,8 +282,13 @@ async def create_conversation(
                 context_refs=payload.context_refs,
             )
             created = True
+        metadata = _conversation_metadata_payload(conversation)
+        # Shared tenant settings omit the user ID. Report ownership explicitly so
+        # the client can send the first message without inferring it from settings.
+        if metadata["access_level"] is None and metadata["owner_user_id"] == current_user.user_id:
+            metadata["access_level"] = "owner"
         return ConversationCreateResponse(
-            conversation=_conversation_metadata_payload(conversation),
+            conversation=metadata,
             created=created,
         )
     except ValueError as e:
