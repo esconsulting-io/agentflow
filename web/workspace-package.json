@@ -1,0 +1,15 @@
+{
+  "name": "@es-agentflow/workspace",
+  "version": "0.1.0-rc.3",
+  "description": "AgentFlow workspace and chat web components with optional React and Vue adapters",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/esconsulting-io/agentflow.git",
+    "directory": "web"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org",
+    "access": "public",
+    "tag": "next"
+  }
+}

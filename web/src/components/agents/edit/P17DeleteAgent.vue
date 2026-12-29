@@ -5,7 +5,7 @@
 //   - one line above the Agents table after a delete (AgentsTable.vue reads `done` from ./P17Delete.ts).
 // The `overlays` mount, which exists on every page of the workspace, keeps that state truthful as
 // the user moves, and holds one leave guard. No other region renders anything of P17's.
-import { onScopeDispose, watch } from "vue";
+import { nextTick, onScopeDispose, watch } from "vue";
 import type { AgentSceneRegion } from "../scene-context";
 import { useAgentScene } from "../scene-context";
 import { closeConfirmation, dropAcceptedDeletes, settleUnconfirmedDeletes, useP17DeleteState } from "./P17Delete";
@@ -42,7 +42,12 @@ if (props.region === "overlays") {
   // An agent Core said it deleted is not shown again once its page is left, even if no list read has succeeded since:
   // it leaves the catalog first (no request), and then the lists are read.
   watch(() => workspace.route.value.kind === "list" && workspace.catalogState.value === "ready", listed => { if (listed) { dropAcceptedDeletes(scene, state.value, parents.stateFor);void settleUnconfirmedDeletes(scene, state.value, parents.stateFor); } });
-  watch(() => workspace.route.value.agentId, () => { if (workspace.catalogState.value === "ready") dropAcceptedDeletes(scene, state.value, parents.stateFor); });
+  watch(() => workspace.route.value.agentId, async id => {
+    await nextTick();
+    if (workspace.route.value.agentId === id && workspace.catalogState.value === "ready") {
+      dropAcceptedDeletes(scene, state.value, parents.stateFor);
+    }
+  });
 }
 </script>
 

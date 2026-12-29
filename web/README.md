@@ -16,6 +16,29 @@ Agents is implemented at `/configuration/agents`, with a five-column table and s
 
 Agent Lab is available in explicit preview mode at `/lab/experiments` and `/lab/explorer`. Experiments has searchable, sortable saved comparisons and the approved full-work-area detail with pinned baseline, numbered runs, aligned saved turns and one shared composer. Explorer has owner/feedback filters, load more and a read-only conversation companion. Both load sample records through a validated, abortable repository; live Lab SDK reads and authoritative Explorer permissions remain future work. Sending, candidate configuration, mode changes and experiment creation are disabled.
 
+## Shared web components
+
+The [workspace and chat examples](examples/element-hosts/README.md) show vanilla JavaScript, React 19 and Vue 3 integrations with the same two custom elements. The workspace renders the admin screens in the host. Chat uses the same conversation surface whether embedded on its own or opened inside the workspace. Once the version in the examples has been published, install that exact version from public npm as `@es-agentflow/workspace`.
+
+Standalone uses Vue for its own site. The elements build compiles the same screen templates and binds their helper imports to the plain JavaScript DOM renderer in `scripts/dom-target`. Its modules manage reactive state, template helpers, DOM properties, event listeners, and component lifetimes. Only the optional Vue adapter imports Vue in the distribution. All builds share the pinned Acorn components. Check the generated helper calls when upgrading the compiler or Acorn. New helpers need native implementations and browser coverage.
+
+Run `pnpm test:elements` to build the library, install its tarball outside this checkout and exercise each host in Chromium. Run `pnpm test:elements:browser` for the [shared admin, chat and access scenarios](scripts/element-browser-tests.txt) against the built vanilla entry. Use `AGENTFLOW_TEST_ELEMENTS=1 AGENTFLOW_LOCAL_TEST_PORT=5196 pnpm test:browser <spec>` to exercise other Standalone scenarios against that build. The local server replaces the site entry with the built package for these runs. For the test-only panel scenes, `pnpm test:elements:panels` compiles the native renderer with the local browser fixtures. See the [renderer notes](scripts/dom-target/README.md) for maintenance and test boundaries.
+
+### Workspace releases
+
+The [Workspace package workflow](../.github/workflows/workspace-package.yml) verifies relevant pull requests. To verify any revision manually, run it with the version field empty. CI packs once, tests that tarball in isolated hosts and runs the shared Playwright scenarios on Standalone, vanilla JavaScript, React and Vue. These jobs have read-only repository access. Pushes and merges never publish the workspace package.
+
+Before enabling releases, a package and repository administrator must complete these steps.
+
+1. Create the `workspace-package` GitHub Actions environment in `esconsulting-io/agentflow`. Restrict deployments to `main` and configure required release reviewers.
+2. For a new npm package, follow the [first publication procedure](../docs/sdk-generation.md#set-up-public-npm) with explicit release authorization. Use the tested `workspace-distribution` artifact from a successful verification run on `main`, public access and the `next` tag. The private GitHub package is independent.
+3. Configure [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/) for `@es-agentflow/workspace`. Allow GitHub Actions to publish directly from `esconsulting-io/agentflow`, workflow `workspace-package.yml`, environment `workspace-package`. No stored npm token is needed.
+4. Set the repository Actions variable `WORKSPACE_PACKAGES_PUBLISH` to `true`. Remove it to disable releases.
+
+For each release, update [workspace-package.json](workspace-package.json) and the example pin together in a reviewed PR. Use a fresh version and align the example SDK and Acorn pins with [package.json](package.json). Run the element checks above and wait for green CI. After merge and explicit release authorization, dispatch **Workspace package** on `main` with the exact version. Confirm the run's commit and version before approving the environment.
+
+Only the publish job can request an OIDC token. It verifies the tested archive and publishes it to public npm under `next`. It downloads the exact version, compares SHA-256 digests and checks a clean consumer install. If a post-publication check fails, inspect the registry before retrying. Never overwrite a published version. Each host adopts the release separately.
+
 ## Administration workflows
 
 The authenticated host supports these workflows after server-authorized tenant and scope selection. Each also has an explicit synthetic preview.

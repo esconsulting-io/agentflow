@@ -16,6 +16,6 @@ export default defineConfig({
   webServer: {
     command: "node scripts/serve-browser-tests.mjs",
     url: localOrigin,
-    reuseExistingServer: !process.env.CI,
+    reuseExistingServer: !process.env.CI && !process.env.AGENTFLOW_TEST_ELEMENTS,
   },
 });

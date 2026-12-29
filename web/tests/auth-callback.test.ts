@@ -22,6 +22,24 @@ function client() {
   };
 }
 
+test("host sign-in and callback share the supplied client and keep the registered record URL", async () => {
+  const unexpected = (): never => { throw new Error("A second client would lose the host session"); };
+  const path = "/records/12?view=full#evidence";
+  let returnTo = "";
+  const supplied = {
+    ...client(),
+    async loginWithRedirect(options: { appState: { returnTo: string } }) {
+      returnTo = options.appState.returnTo;
+    },
+    async handleRedirectCallback() { return { appState: { returnTo } }; },
+  };
+  const session = createAuthSession<typeof supplied>(unexpected, unexpected);
+  const matches = (pathname: string) => pathname === "/records/12";
+  await session.signIn(config, new URL(path, origin), matches, supplied);
+  const result = await createCallbackHandler(unexpected)(config, url, origin, matches, supplied);
+  assert.deepEqual(result, { status: "authenticated", returnTo: path });
+});
+
 test("callback shares the sign-in client and coalesces initialization without replaying a consumed code", async () => {
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });

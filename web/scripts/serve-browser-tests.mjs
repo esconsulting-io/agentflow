@@ -9,9 +9,44 @@ const { build, preview } = await import('vite');
 const root = fileURLToPath(new URL('..', import.meta.url));
 const configFile = join(root, 'tests/browser/vite.config.ts');
 const outDir = join(tmpdir(), `agentflow-browser-build-${localPort}`);
+const host = process.env.AGENTFLOW_TEST_ELEMENTS;
+if (host && !["1", "react", "vue", "source"].includes(host)) {
+  throw new Error("AGENTFLOW_TEST_ELEMENTS must be 1, react, vue or source.");
+}
 
 await build({
   configFile,
+  plugins: host && host !== "source" ? [{
+    name: "packaged-workspace",
+    enforce: "pre",
+    load(id) {
+      if (id !== join(root, "src/main.ts")) return;
+      const styles = `
+        import "../dist/elements/styles.css";
+        import "./standalone.css";
+      `;
+      if (host === "react") return styles + `
+        import { createElement } from "react";
+        import { createRoot } from "react-dom/client";
+        import { AgentFlowWorkspace, createWorkspaceRuntime } from "../dist/elements/react.js";
+        const runtime = createWorkspaceRuntime();
+        createRoot(document.getElementById("app")).render(createElement(AgentFlowWorkspace, { runtime }));
+      `;
+      if (host === "vue") return styles + `
+        import { createApp, h } from "vue";
+        import { AgentFlowWorkspace, createWorkspaceRuntime } from "../dist/elements/vue.js";
+        const runtime = createWorkspaceRuntime();
+        createApp(() => h(AgentFlowWorkspace, { runtime })).mount("#app");
+      `;
+      return styles + `
+        import { registerWorkspace, createWorkspaceRuntime } from "../dist/elements/vanilla.js";
+        registerWorkspace();
+        const workspace = document.createElement("agentflow-workspace");
+        workspace.runtime = createWorkspaceRuntime();
+        document.getElementById("app").append(workspace);
+      `;
+    },
+  }] : [],
   mode: 'development',
   build: {
     outDir,
@@ -19,7 +54,7 @@ await build({
     minify: 'oxc',
     cssMinify: false,
     rolldownOptions: {
-      input: {
+      input: host === "source" ? { index: join(root, "index.html") } : {
         index: join(root, 'index.html'),
         focus: join(root, 'src/lib/tools-focus.ts'),
         harnessRuntime: join(root, 'tests/browser/probes/harness-runtime.ts'),

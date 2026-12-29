@@ -15,8 +15,8 @@ import { principalId, tokenGrants } from "./agents/grant.ts";
 const session = createAuthSession<SignInClient>((options) => new Auth0Client(options) as SignInClient, createOidcClient);
 const callback = createCallbackHandler(session.getClient);
 
-export function completeCallback(config: RuntimeConfig, url: string) {
-  return callback(config, url, window.location.origin);
+export function completeCallback(config: RuntimeConfig, url: string, hostPage?: (path: string) => boolean, client?: SignInClient) {
+  return callback(config, url, window.location.origin, hostPage, client);
 }
 
 export interface AuthStatus {
@@ -39,13 +39,14 @@ function tenantLabelFromAccessToken(token: string | undefined, claimNamespace: s
 
 export async function restoreWorkspace(
   config: RuntimeConfig,
+  supplied?: SignInClient,
 ): Promise<AuthStatus> {
   if (config.mode !== "live" || !config.agentflow.enabled || !hasAuthSettings(config)) {
     return { workspace: null, error: "The live workspace is not configured yet." };
   }
 
   try {
-    const client = session.getClient(config, window.location.origin);
+    const client = supplied ?? session.getClient(config, window.location.origin);
 
     if (!await client.isAuthenticated()) await client.checkSession();
     const isAuthenticated = await client.isAuthenticated();
@@ -123,8 +124,8 @@ export async function restoreWorkspace(
   }
 }
 
-export async function signIn(config: RuntimeConfig) {
-  await session.signIn(config, window.location);
+export async function signIn(config: RuntimeConfig, hostPage?: (path: string) => boolean, client?: SignInClient) {
+  await session.signIn(config, window.location, hostPage, client);
 }
 
 export async function signOut(workspace: AuthenticatedWorkspace) {

@@ -1,5 +1,5 @@
 import { createClient, type AuthStrategy } from "@es-agentflow/sdk";
-import { readResponseError } from "./read-recovery.ts";
+import { readResponseError } from "./read-response-error.ts";
 
 export type WorkspaceAuth = AuthStrategy & { principalProvider?: string };
 

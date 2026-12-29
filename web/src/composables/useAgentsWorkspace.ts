@@ -1,4 +1,5 @@
 import { startupLoadingKey, startupReadsKey } from "./startup-readiness";
+import { workspaceHost } from "../elements/host";
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { AGENT_PAGE_SIZE, agentPath, agentSections, agentsContextKey, agentsPath, parseAgentsRoute, validateAgentConfig, visibleAgents } from "../lib/agents";
 import { retainScope } from "../lib/workspace-scope";
@@ -157,10 +158,12 @@ export interface WorkspaceBrowserLeaveGuard{required:boolean;request:(proceed:()
 export function useAgentsWorkspace(source: () => AgentsRepository, options: { session?: SessionBridge; browserLeaveGuard?: () => WorkspaceBrowserLeaveGuard | null; navigationHeading?: () => HTMLElement | null } = {}) {
   const browserLeaveGuard = options.browserLeaveGuard;
   const repository = computed(source);
-  const location = ref(window.location.pathname + window.location.search);
+  const runtime = inject(workspaceHost, null)?.runtime;
+  const location = ref(window.location.pathname + window.location.search + window.location.hash);
   const route = computed(() => {
     const url = new URL(location.value, window.location.origin);
-    return parseAgentsRoute(url.pathname, url.search);
+    const path = runtime?.allowed(url.pathname) === false ? "/unavailable" : url.pathname;
+    return parseAgentsRoute(path, url.search);
   });
   const initialRoute = route.value;
   const listFilters = shallowRef({ query: initialRoute.query, sort: initialRoute.sort, direction: initialRoute.direction });
@@ -362,7 +365,7 @@ export function useAgentsWorkspace(source: () => AgentsRepository, options: { se
       catalogRequest?.abort();detailRequest?.abort();resourceRequest?.abort();catalog.value = null;detail.value = null;resources.value = null;
       window.location.replace(window.location.href);return;
     }
-    location.value = window.location.pathname + window.location.search;
+    location.value = window.location.pathname + window.location.search + window.location.hash;
     syncListFilters();
     menuOpen.value = false;
     if (focus && !route.value.createRequested) void focusHeading();
@@ -377,6 +380,8 @@ export function useAgentsWorkspace(source: () => AgentsRepository, options: { se
   }
   function commitNavigation(path: string, focus = true, replace = false) {
     path = navigationPath(path);
+    if (runtime?.allowed(new URL(path, window.location.origin).pathname) === false) return;
+    if (path !== location.value && runtime?.match(route.value.pathname) && runtime.beforeLeave?.() === false) return;
     if (path === location.value) { menuOpen.value = false;return; }
     if (repository.value.mode === "live" && repository.value.contextKey !== agentsContextKey(new URL(path, window.location.origin).search)) { window.location.assign(path);return; }
     if (replace) window.history.replaceState(window.history.state, "", path);
@@ -865,7 +870,7 @@ export function useAgentsWorkspace(source: () => AgentsRepository, options: { se
     detailState.value = "idle";resourceState.value = "idle";
     draftConfig.value = null;draftInstructions.value = "";editing.value = false;
     pendingLeave = null;leaveOpen.value = false;saveError.value = null;configError.value = null;
-    location.value = window.location.pathname + window.location.search;syncListFilters();menuOpen.value = false;
+    location.value = window.location.pathname + window.location.search + window.location.hash;syncListFilters();menuOpen.value = false;
     void loadCatalog();
   });
   watch([() => route.value.agentId, catalogState], () => { void loadDetail();void loadResources(); }, { immediate: true });

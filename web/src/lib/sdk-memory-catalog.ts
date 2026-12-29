@@ -7,7 +7,7 @@ import {
 import {coreSession,type WorkspaceSession} from './core-session.ts';
 import {readFailure,readResponseError} from './read-recovery.ts';
 import {toRaw} from 'vue';
-import {scopedHeaders} from './scoped-sdk.ts';
+import {requiresPersonalScope,scopedHeaders} from './scoped-sdk.ts';
 import {validateContext,type WorkspaceContext} from './workspace-scope.ts';
 import {MemoryCatalogSessionError,MemoryDeleteError,parseSavedMemory,parseMemoryPage,type MemoryCatalogRepository} from './memory-catalog.ts';
 import {MemoryCreationError,memoryCreationValidation} from './memory-creation.ts';
@@ -33,7 +33,7 @@ export function createSdkMemoryCatalogRepository(options:{client:WorkspaceSessio
    active(signal);
    if(response.status===401||response.status===403){
     const body:unknown=response.status===403?await response.json().catch(()=>null):null;
-    const required=new URL(req.url).pathname.includes('/api/v1/memories')&&body&&typeof body==='object'&&'detail'in body&&body.detail==='A verified selected scope is required for personal Wiki and Memory.';
+    const required=new URL(req.url).pathname.includes('/api/v1/memories')&&requiresPersonalScope(body);
     retire(new MemoryCatalogSessionError(required?'scope-required':'session',legacyHierarchy(context.provider)));throw retirementError;
    }
    if(!response.ok)throw readResponseError('The memory request failed.',response);

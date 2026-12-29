@@ -13,9 +13,7 @@ export function reserveReadRetry() {
   return () => { activeRetries--; };
 }
 
-export function readResponseError(message: string, response: Response) {
-  return Object.assign(new Error(message), { status: response.status, response });
-}
+export { readResponseError } from "./read-response-error.ts";
 
 export function readFailure(reason: unknown): { retryable: boolean; status?: number; retryAfter?: number } {
   let status: number | undefined;

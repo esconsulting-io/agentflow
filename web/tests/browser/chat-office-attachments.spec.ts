@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { unzipSync, zipSync } from 'fflate';
 import { savedChatId, sdkChatApi } from '../fixtures/sdk-chat-api';
@@ -206,17 +206,41 @@ test('invalid and over-budget Office attachments preserve their original downloa
   }
 });
 
+async function controlOfficeWorker(page: Page, action: 'hold' | 'deny') {
+  const assets = new URL('./assets/', import.meta.resolve('@es-agentflow/acorn-ui-agentflow'));
+  const files = (await readdir(assets)).filter(file => /^chat-office-attachment\.worker[-.].*\.js$/.test(file));
+  expect(files).toHaveLength(1);
+  const source = await readFile(new URL(files[0]!, assets), 'base64');
+  const requested = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await page.exposeFunction('waitForOfficePreview', () => {
+    requested.resolve();
+    return release.promise;
+  });
+  await page.addInitScript(({ action, inline }) => {
+    const BrowserWorker = globalThis.Worker;
+    globalThis.Worker = class extends BrowserWorker {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        const office = String(url) === inline || /\/chat-office-attachment\.worker[-.]/.test(String(url));
+        if (office && action === 'deny') throw new DOMException('Worker unavailable.', 'SecurityError');
+        super(url, options);
+        if (!office) return;
+        const post = this.postMessage.bind(this);
+        this.postMessage = (input: unknown) => {
+          const bridge = window as Window & { waitForOfficePreview?: () => Promise<void> };
+          void bridge.waitForOfficePreview!().then(() => post(input));
+        };
+      }
+    };
+  }, { action, inline: 'data:text/javascript;base64,' + source });
+  return { requested, release };
+}
+
 test('switching attachments during Word preparation keeps the current file selected', async ({ context, page }) => {
   const name = 'renewal-brief.docx';
   const bytes = await fromFixture(name);
   const { wire } = officeWire('draft', name, word, bytes);
-  const requested = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  await page.route(url => /\/chat-office-attachment\.worker[-.]/.test(url.pathname), async route => {
-    requested.resolve();
-    await release.promise;
-    await route.continue().catch(() => undefined);
-  });
+  const { requested, release } = await controlOfficeWorker(page, 'hold');
   const { close } = await connectLiveChat(context, page, wire);
   try {
     await (await stage(page, name, bytes)).press('Enter');
@@ -305,15 +329,7 @@ test('a workbook with conflicting merged ranges can still be downloaded', async 
 test('Office download remains available when the browser cannot start the preview worker', async ({ context, page }) => {
   const name = 'renewal-brief.docx';
   const bytes = await fromFixture(name);
-  await context.addInitScript(() => {
-    const BrowserWorker = globalThis.Worker;
-    globalThis.Worker = class extends BrowserWorker {
-      constructor(url: string | URL, options?: WorkerOptions) {
-        if (String(url).includes('chat-office-attachment.worker')) throw new DOMException('Worker unavailable.', 'SecurityError');
-        super(url, options);
-      }
-    };
-  });
+  await controlOfficeWorker(page, 'deny');
   const { wire } = officeWire('draft', name, word, bytes);
   const { close } = await connectLiveChat(context, page, wire);
   try {

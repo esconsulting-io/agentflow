@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { h, ref } from 'vue';
+import { computed, h, inject, ref } from 'vue';
 import type { AgentLabSeedRequest } from '@es-agentflow/sdk';
 import { AgentFlowConversation } from '@es-agentflow/acorn-ui-agentflow';
 import { evalImproverId as defaultAgentId, reviewNextStep } from "../../lib/evaluations/contracts";
@@ -9,11 +9,15 @@ import type { ChatArtifactRenderers, ChatRepository, ChatQuestionSetContext } fr
 import type { SplitLayoutElement } from '@es-agentflow/acorn-ui-elements';
 import '@es-agentflow/acorn-ui-agentflow/styles.css';
 import { holdStartupWhile } from '../../composables/startup-readiness';
+import { rendererKey } from '../../elements/host';
 import ChatQuestionSetArtifact from './ChatQuestionSetArtifact.vue';
-import { siteArtifactRenderers } from '../../artifacts/renderers';
+import { sharedArtifactRenderers } from '../../artifacts/shared-renderers';
+
+const createRenderers = inject(rendererKey, sharedArtifactRenderers);
 
 const props = defineProps<{
   repository: ChatRepository;
+  artifactRenderers?: ChatArtifactRenderers;
   mode?: 'workspace' | 'conversation' | 'focused' | 'inbox';
   conversationId?: string;
   artifactSplit?: SplitLayoutElement;
@@ -22,10 +26,10 @@ const props = defineProps<{
   questionSets?: ChatQuestionSetContext;
   showConversationInfo?: boolean;
 }>();
-const emit = defineEmits<{ 'conversation-change': [id: string | null] }>();
+const emit = defineEmits<{ ready: []; 'conversation-change': [id: string | null] }>();
 
-const renderers: ChatArtifactRenderers = {
-  ...siteArtifactRenderers(props.repository),
+const defaults = createRenderers(props.repository);
+const renderers = computed<ChatArtifactRenderers>(() => ({
   evaluation_results: ({ artifact }) => {
     const content = artifact.content;
     if (props.questionSets && content && typeof content === 'object' && 'run_id' in content &&
@@ -34,7 +38,9 @@ const renderers: ChatArtifactRenderers = {
     }
     return artifact.generating ? 'Loading results…' : 'Evaluation unavailable.';
   },
-};
+  ...defaults,
+  ...props.artifactRenderers,
+}));
 const params = new URLSearchParams(window.location.search);
 const run = params.get('judgeRun');
 const review = params.get('reviewRun');
@@ -141,7 +147,7 @@ defineExpose({
     :mode="mode ?? (conversationId ? 'conversation' : 'workspace')"
     :question-set-renderer="ChatQuestionSetArtifact"
     :artifact-renderers="renderers"
-    @ready="startupPending = false"
+    @ready="startupPending = false; emit('ready')"
     @conversation-change="emit('conversation-change', $event)"
   />
 </template>
