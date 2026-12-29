@@ -461,3 +461,67 @@ test('HTML canvas cannot read a figure from another conversation', async ({page,
     await expect(page.getByRole('button', {name: 'Download HTML canvas'})).toBeDisabled();
   } finally { await close(); }
 });
+test('worksheet changes save only authored inputs and guard destructive changes', async ({ context, page }) => {
+  const wire = fixture(['spreadsheet']);
+  const id = 'saved-spreadsheet';
+  const original = artifacts.spreadsheet.content;
+  const title = artifacts.spreadsheet.title;
+  let revision = '2026-12-24T12:00:00Z';
+  const saved = (content: unknown) => ({ id, conversation_id: savedChatId, artifact_type: 'spreadsheet', content_hash: revision, updated_at: revision, content, state: {} });
+  wire.artifacts.set(id, saved({ title, ...original }));
+  const writes: unknown[] = [];
+  const { close } = await connectLiveChat(context, page, wire);
+  try {
+    await context.route('**/artifacts/saved-spreadsheet/content', async route => {
+      const body = route.request().postDataJSON();
+      writes.push(body);
+      if (body.expectedUpdatedAt !== revision) return route.fulfill({ status: 409, json: { detail: 'Workbook changed' } });
+      revision = writes.length === 1 ? '2026-12-24T12:01:00Z' : '2026-12-24T12:02:00Z';
+      const sheets = body.content.sheets.map(({ name }: { name: string }) => name === 'Forecast'
+        ? original.calculation.sheets[0] : { name, row_count: 1, column_count: 1, cells: {} });
+      const updated = saved({ ...body.content, calculation: { sheets } });
+      wire.artifacts.set(id, updated);
+      await route.fulfill({ json: updated });
+    });
+    await waitForChatComposer(page);
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    const open = button('Open Renewal workbook');
+    const manage = button('Manage worksheets');
+    const notes = page.getByRole('tab', { name: 'Notes' });
+    await open.click();
+    await manage.click();
+    await expect(button('Delete Forecast')).toHaveCount(0);
+    const input = page.getByRole('textbox', { name: 'New worksheet name' });
+    await input.fill('forecast');
+    await input.press('Enter');
+    await expect(page.getByText('A worksheet already has this name.')).toBeVisible();
+    await input.fill('Notes');
+    await button('Add worksheet').click();
+    await expect(notes).toBeVisible();
+    expect(writes).toEqual([{ content: { title, sheets: [...original.sheets, { name: 'Notes', cells: {} }] }, expectedUpdatedAt: '2026-12-24T12:00:00Z' }]);
+    await button('Close artifact').click();
+    await open.click();
+    await notes.click();
+    await manage.click();
+    await button('Delete Notes').click();
+    await button('Cancel').click();
+    await expect(notes).toBeVisible();
+    expect(writes).toHaveLength(1);
+    await manage.click();
+    await button('Delete Notes').click();
+    await button('Delete worksheet').click();
+    await expect(page.getByRole('tab', { name: 'Forecast' })).toHaveAttribute('aria-selected', 'true');
+    await expect(notes).toHaveCount(0);
+    expect(writes[1]).toEqual({ content: { title, sheets: original.sheets }, expectedUpdatedAt: '2026-12-24T12:01:00Z' });
+
+    revision = '2026-12-24T12:03:00Z';
+    await manage.click();
+    await input.fill('Outdated');
+    await button('Add worksheet').click();
+    await expect(page.getByText(/Couldn’t confirm the new worksheet/)).toBeVisible();
+    await page.getByRole('dialog', { name: 'Check the workbook' }).getByRole('button', { name: 'Close', exact: true }).last().click();
+    await expect(page.getByRole('tab', { name: 'Forecast' })).toBeVisible();
+    await expect(page.getByRole('tab', { name: 'Outdated' })).toHaveCount(0);
+    expect(writes).toHaveLength(3);
+  } finally { await close(); }
+});
