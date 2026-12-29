@@ -16,7 +16,6 @@ from ..._operations import (
     OPERATION_136,
     OPERATION_137,
     OPERATION_147,
-    OPERATION_359,
     OPERATION_360,
     OPERATION_361,
     OPERATION_362,
@@ -28,6 +27,7 @@ from ..._operations import (
     OPERATION_368,
     OPERATION_369,
     OPERATION_370,
+    OPERATION_371,
 )
 from ..._runtime.client.client import AsyncClientCore
 from ...options import UNSET, RequestOptions
@@ -161,7 +161,7 @@ class AsyncIntegrationsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_359,
+                OPERATION_360,
                 (request_id, entry_id),
                 body=body,
                 media_type=media_type,
@@ -187,7 +187,7 @@ class AsyncIntegrationsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_360,
+                OPERATION_361,
                 (request_id, entry_id),
                 body=body,
                 media_type=media_type,
@@ -210,7 +210,7 @@ class AsyncIntegrationsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_361,
+                OPERATION_362,
                 (request_id,),
                 body=body,
                 media_type=media_type,
@@ -230,7 +230,7 @@ class AsyncIntegrationsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_362,
+                OPERATION_363,
                 (),
                 options=options,
                 response_media_type=response_media_type,
@@ -250,7 +250,7 @@ class AsyncIntegrationsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_363,
+                OPERATION_364,
                 (),
                 body=body,
                 media_type=media_type,
@@ -271,7 +271,7 @@ class AsyncIntegrationsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_364,
+                OPERATION_365,
                 (integration_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -290,7 +290,7 @@ class AsyncIntegrationsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_365,
+                OPERATION_366,
                 (integration_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -311,7 +311,7 @@ class AsyncIntegrationsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_366,
+                OPERATION_367,
                 (integration_id,),
                 body=body,
                 media_type=media_type,
@@ -332,7 +332,7 @@ class AsyncIntegrationsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_367,
+                OPERATION_368,
                 (integration_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -351,7 +351,7 @@ class AsyncIntegrationsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_368,
+                OPERATION_369,
                 (integration_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -372,7 +372,7 @@ class AsyncIntegrationsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_369,
+                OPERATION_370,
                 (integration_id,),
                 body=body,
                 media_type=media_type,
@@ -393,7 +393,7 @@ class AsyncIntegrationsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_370,
+                OPERATION_371,
                 (integration_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -495,7 +495,7 @@ class AsyncIntegrationsWithResponse:
         Call POST /api/v1/integration-actions/{request_id}/entries/{entry_id}/actions/retry.
         """
         return await self._core.execute(
-            OPERATION_359,
+            OPERATION_360,
             (request_id, entry_id),
             body=body,
             media_type=media_type,
@@ -519,7 +519,7 @@ class AsyncIntegrationsWithResponse:
         Call POST /api/v1/integration-actions/{request_id}/entries/{entry_id}/complete.
         """
         return await self._core.execute(
-            OPERATION_360,
+            OPERATION_361,
             (request_id, entry_id),
             body=body,
             media_type=media_type,
@@ -540,7 +540,7 @@ class AsyncIntegrationsWithResponse:
         Call POST /api/v1/integration-actions/{request_id}/stop.
         """
         return await self._core.execute(
-            OPERATION_361,
+            OPERATION_362,
             (request_id,),
             body=body,
             media_type=media_type,
@@ -558,7 +558,7 @@ class AsyncIntegrationsWithResponse:
         Call GET /api/v1/integrations.
         """
         return await self._core.execute(
-            OPERATION_362,
+            OPERATION_363,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -576,7 +576,7 @@ class AsyncIntegrationsWithResponse:
         Call POST /api/v1/integrations.
         """
         return await self._core.execute(
-            OPERATION_363,
+            OPERATION_364,
             (),
             body=body,
             media_type=media_type,
@@ -595,7 +595,7 @@ class AsyncIntegrationsWithResponse:
         Call DELETE /api/v1/integrations/{integration_id}.
         """
         return await self._core.execute(
-            OPERATION_364,
+            OPERATION_365,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -612,7 +612,7 @@ class AsyncIntegrationsWithResponse:
         Call GET /api/v1/integrations/{integration_id}.
         """
         return await self._core.execute(
-            OPERATION_365,
+            OPERATION_366,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -633,7 +633,7 @@ class AsyncIntegrationsWithResponse:
         Call PATCH /api/v1/integrations/{integration_id}.
         """
         return await self._core.execute(
-            OPERATION_366,
+            OPERATION_367,
             (integration_id,),
             body=body,
             media_type=media_type,
@@ -652,7 +652,7 @@ class AsyncIntegrationsWithResponse:
         Call PUT /api/v1/integrations/{integration_id}.
         """
         return await self._core.execute(
-            OPERATION_367,
+            OPERATION_368,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -669,7 +669,7 @@ class AsyncIntegrationsWithResponse:
         Call POST /api/v1/integrations/{integration_id}/install.
         """
         return await self._core.execute(
-            OPERATION_368,
+            OPERATION_369,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -690,7 +690,7 @@ class AsyncIntegrationsWithResponse:
         Call PUT /api/v1/integrations/{integration_id}/operations.
         """
         return await self._core.execute(
-            OPERATION_369,
+            OPERATION_370,
             (integration_id,),
             body=body,
             media_type=media_type,
@@ -709,7 +709,7 @@ class AsyncIntegrationsWithResponse:
         Call POST /api/v1/integrations/{integration_id}/test.
         """
         return await self._core.execute(
-            OPERATION_370,
+            OPERATION_371,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -802,7 +802,7 @@ class AsyncIntegrationsWithRawResponse:
         Call POST /api/v1/integration-actions/{request_id}/entries/{entry_id}/actions/retry.
         """
         return await self._core.execute_raw(
-            OPERATION_359,
+            OPERATION_360,
             (request_id, entry_id),
             body=body,
             media_type=media_type,
@@ -824,7 +824,7 @@ class AsyncIntegrationsWithRawResponse:
         Call POST /api/v1/integration-actions/{request_id}/entries/{entry_id}/complete.
         """
         return await self._core.execute_raw(
-            OPERATION_360,
+            OPERATION_361,
             (request_id, entry_id),
             body=body,
             media_type=media_type,
@@ -845,7 +845,7 @@ class AsyncIntegrationsWithRawResponse:
         Call POST /api/v1/integration-actions/{request_id}/stop.
         """
         return await self._core.execute_raw(
-            OPERATION_361,
+            OPERATION_362,
             (request_id,),
             body=body,
             media_type=media_type,
@@ -863,7 +863,7 @@ class AsyncIntegrationsWithRawResponse:
         Call GET /api/v1/integrations.
         """
         return await self._core.execute_raw(
-            OPERATION_362,
+            OPERATION_363,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -881,7 +881,7 @@ class AsyncIntegrationsWithRawResponse:
         Call POST /api/v1/integrations.
         """
         return await self._core.execute_raw(
-            OPERATION_363,
+            OPERATION_364,
             (),
             body=body,
             media_type=media_type,
@@ -900,7 +900,7 @@ class AsyncIntegrationsWithRawResponse:
         Call DELETE /api/v1/integrations/{integration_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_364,
+            OPERATION_365,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -917,7 +917,7 @@ class AsyncIntegrationsWithRawResponse:
         Call GET /api/v1/integrations/{integration_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_365,
+            OPERATION_366,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -936,7 +936,7 @@ class AsyncIntegrationsWithRawResponse:
         Call PATCH /api/v1/integrations/{integration_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_366,
+            OPERATION_367,
             (integration_id,),
             body=body,
             media_type=media_type,
@@ -955,7 +955,7 @@ class AsyncIntegrationsWithRawResponse:
         Call PUT /api/v1/integrations/{integration_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_367,
+            OPERATION_368,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -972,7 +972,7 @@ class AsyncIntegrationsWithRawResponse:
         Call POST /api/v1/integrations/{integration_id}/install.
         """
         return await self._core.execute_raw(
-            OPERATION_368,
+            OPERATION_369,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -991,7 +991,7 @@ class AsyncIntegrationsWithRawResponse:
         Call PUT /api/v1/integrations/{integration_id}/operations.
         """
         return await self._core.execute_raw(
-            OPERATION_369,
+            OPERATION_370,
             (integration_id,),
             body=body,
             media_type=media_type,
@@ -1010,7 +1010,7 @@ class AsyncIntegrationsWithRawResponse:
         Call POST /api/v1/integrations/{integration_id}/test.
         """
         return await self._core.execute_raw(
-            OPERATION_370,
+            OPERATION_371,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1103,7 +1103,7 @@ class AsyncIntegrationsWithStreamingResponse:
         Call POST /api/v1/integration-actions/{request_id}/entries/{entry_id}/actions/retry.
         """
         return self._core.stream(
-            OPERATION_359,
+            OPERATION_360,
             (request_id, entry_id),
             body=body,
             media_type=media_type,
@@ -1125,7 +1125,7 @@ class AsyncIntegrationsWithStreamingResponse:
         Call POST /api/v1/integration-actions/{request_id}/entries/{entry_id}/complete.
         """
         return self._core.stream(
-            OPERATION_360,
+            OPERATION_361,
             (request_id, entry_id),
             body=body,
             media_type=media_type,
@@ -1146,7 +1146,7 @@ class AsyncIntegrationsWithStreamingResponse:
         Call POST /api/v1/integration-actions/{request_id}/stop.
         """
         return self._core.stream(
-            OPERATION_361,
+            OPERATION_362,
             (request_id,),
             body=body,
             media_type=media_type,
@@ -1164,7 +1164,7 @@ class AsyncIntegrationsWithStreamingResponse:
         Call GET /api/v1/integrations.
         """
         return self._core.stream(
-            OPERATION_362,
+            OPERATION_363,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -1182,7 +1182,7 @@ class AsyncIntegrationsWithStreamingResponse:
         Call POST /api/v1/integrations.
         """
         return self._core.stream(
-            OPERATION_363,
+            OPERATION_364,
             (),
             body=body,
             media_type=media_type,
@@ -1201,7 +1201,7 @@ class AsyncIntegrationsWithStreamingResponse:
         Call DELETE /api/v1/integrations/{integration_id}.
         """
         return self._core.stream(
-            OPERATION_364,
+            OPERATION_365,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1218,7 +1218,7 @@ class AsyncIntegrationsWithStreamingResponse:
         Call GET /api/v1/integrations/{integration_id}.
         """
         return self._core.stream(
-            OPERATION_365,
+            OPERATION_366,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1237,7 +1237,7 @@ class AsyncIntegrationsWithStreamingResponse:
         Call PATCH /api/v1/integrations/{integration_id}.
         """
         return self._core.stream(
-            OPERATION_366,
+            OPERATION_367,
             (integration_id,),
             body=body,
             media_type=media_type,
@@ -1256,7 +1256,7 @@ class AsyncIntegrationsWithStreamingResponse:
         Call PUT /api/v1/integrations/{integration_id}.
         """
         return self._core.stream(
-            OPERATION_367,
+            OPERATION_368,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1273,7 +1273,7 @@ class AsyncIntegrationsWithStreamingResponse:
         Call POST /api/v1/integrations/{integration_id}/install.
         """
         return self._core.stream(
-            OPERATION_368,
+            OPERATION_369,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1292,7 +1292,7 @@ class AsyncIntegrationsWithStreamingResponse:
         Call PUT /api/v1/integrations/{integration_id}/operations.
         """
         return self._core.stream(
-            OPERATION_369,
+            OPERATION_370,
             (integration_id,),
             body=body,
             media_type=media_type,
@@ -1311,7 +1311,7 @@ class AsyncIntegrationsWithStreamingResponse:
         Call POST /api/v1/integrations/{integration_id}/test.
         """
         return self._core.stream(
-            OPERATION_370,
+            OPERATION_371,
             (integration_id,),
             options=options,
             response_media_type=response_media_type,

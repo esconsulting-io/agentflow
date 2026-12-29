@@ -12,13 +12,13 @@ from typing import Literal
 from agentflow.generated import models
 
 from ..._operations import (
-    OPERATION_519,
     OPERATION_520,
     OPERATION_521,
     OPERATION_522,
     OPERATION_523,
     OPERATION_524,
-    OPERATION_526,
+    OPERATION_525,
+    OPERATION_527,
 )
 from ..._runtime.client.client import ClientCore
 from ...options import RequestOptions
@@ -67,7 +67,7 @@ class TenantResource:
         Call GET /api/v1/tenant/brand-assets.
         """
         return self._core.execute(
-            OPERATION_519,
+            OPERATION_520,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -85,7 +85,7 @@ class TenantResource:
         Call PUT /api/v1/tenant/brand-assets.
         """
         return self._core.execute(
-            OPERATION_520,
+            OPERATION_521,
             (),
             body=body,
             media_type=media_type,
@@ -103,7 +103,7 @@ class TenantResource:
         Call GET /api/v1/tenant/service-tier.
         """
         return self._core.execute(
-            OPERATION_521,
+            OPERATION_522,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -121,7 +121,7 @@ class TenantResource:
         Call PUT /api/v1/tenant/service-tier.
         """
         return self._core.execute(
-            OPERATION_522,
+            OPERATION_523,
             (),
             body=body,
             media_type=media_type,
@@ -139,7 +139,7 @@ class TenantResource:
         Call GET /api/v1/tenant/web-search-provider.
         """
         return self._core.execute(
-            OPERATION_523,
+            OPERATION_524,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -157,7 +157,7 @@ class TenantResource:
         Call PUT /api/v1/tenant/web-search-provider.
         """
         return self._core.execute(
-            OPERATION_524,
+            OPERATION_525,
             (),
             body=body,
             media_type=media_type,
@@ -176,7 +176,7 @@ class TenantResource:
         Call GET /api/v1/tenants/{tenant}/provisioning-status.
         """
         return self._core.execute(
-            OPERATION_526,
+            OPERATION_527,
             (tenant,),
             options=options,
             response_media_type=response_media_type,
@@ -201,7 +201,7 @@ class TenantWithResponse:
         Call GET /api/v1/tenant/brand-assets.
         """
         return self._core.execute(
-            OPERATION_519,
+            OPERATION_520,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -219,7 +219,7 @@ class TenantWithResponse:
         Call PUT /api/v1/tenant/brand-assets.
         """
         return self._core.execute(
-            OPERATION_520,
+            OPERATION_521,
             (),
             body=body,
             media_type=media_type,
@@ -237,7 +237,7 @@ class TenantWithResponse:
         Call GET /api/v1/tenant/service-tier.
         """
         return self._core.execute(
-            OPERATION_521,
+            OPERATION_522,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -255,7 +255,7 @@ class TenantWithResponse:
         Call PUT /api/v1/tenant/service-tier.
         """
         return self._core.execute(
-            OPERATION_522,
+            OPERATION_523,
             (),
             body=body,
             media_type=media_type,
@@ -275,7 +275,7 @@ class TenantWithResponse:
         Call GET /api/v1/tenant/web-search-provider.
         """
         return self._core.execute(
-            OPERATION_523,
+            OPERATION_524,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -295,7 +295,7 @@ class TenantWithResponse:
         Call PUT /api/v1/tenant/web-search-provider.
         """
         return self._core.execute(
-            OPERATION_524,
+            OPERATION_525,
             (),
             body=body,
             media_type=media_type,
@@ -316,7 +316,7 @@ class TenantWithResponse:
         Call GET /api/v1/tenants/{tenant}/provisioning-status.
         """
         return self._core.execute(
-            OPERATION_526,
+            OPERATION_527,
             (tenant,),
             options=options,
             response_media_type=response_media_type,
@@ -341,7 +341,7 @@ class TenantWithRawResponse:
         Call GET /api/v1/tenant/brand-assets.
         """
         return self._core.execute_raw(
-            OPERATION_519,
+            OPERATION_520,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -359,7 +359,7 @@ class TenantWithRawResponse:
         Call PUT /api/v1/tenant/brand-assets.
         """
         return self._core.execute_raw(
-            OPERATION_520,
+            OPERATION_521,
             (),
             body=body,
             media_type=media_type,
@@ -377,7 +377,7 @@ class TenantWithRawResponse:
         Call GET /api/v1/tenant/service-tier.
         """
         return self._core.execute_raw(
-            OPERATION_521,
+            OPERATION_522,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -395,7 +395,7 @@ class TenantWithRawResponse:
         Call PUT /api/v1/tenant/service-tier.
         """
         return self._core.execute_raw(
-            OPERATION_522,
+            OPERATION_523,
             (),
             body=body,
             media_type=media_type,
@@ -413,7 +413,7 @@ class TenantWithRawResponse:
         Call GET /api/v1/tenant/web-search-provider.
         """
         return self._core.execute_raw(
-            OPERATION_523,
+            OPERATION_524,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -431,7 +431,7 @@ class TenantWithRawResponse:
         Call PUT /api/v1/tenant/web-search-provider.
         """
         return self._core.execute_raw(
-            OPERATION_524,
+            OPERATION_525,
             (),
             body=body,
             media_type=media_type,
@@ -450,7 +450,7 @@ class TenantWithRawResponse:
         Call GET /api/v1/tenants/{tenant}/provisioning-status.
         """
         return self._core.execute_raw(
-            OPERATION_526,
+            OPERATION_527,
             (tenant,),
             options=options,
             response_media_type=response_media_type,
@@ -475,7 +475,7 @@ class TenantWithStreamingResponse:
         Call GET /api/v1/tenant/brand-assets.
         """
         return self._core.stream(
-            OPERATION_519,
+            OPERATION_520,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -493,7 +493,7 @@ class TenantWithStreamingResponse:
         Call PUT /api/v1/tenant/brand-assets.
         """
         return self._core.stream(
-            OPERATION_520,
+            OPERATION_521,
             (),
             body=body,
             media_type=media_type,
@@ -511,7 +511,7 @@ class TenantWithStreamingResponse:
         Call GET /api/v1/tenant/service-tier.
         """
         return self._core.stream(
-            OPERATION_521,
+            OPERATION_522,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -529,7 +529,7 @@ class TenantWithStreamingResponse:
         Call PUT /api/v1/tenant/service-tier.
         """
         return self._core.stream(
-            OPERATION_522,
+            OPERATION_523,
             (),
             body=body,
             media_type=media_type,
@@ -547,7 +547,7 @@ class TenantWithStreamingResponse:
         Call GET /api/v1/tenant/web-search-provider.
         """
         return self._core.stream(
-            OPERATION_523,
+            OPERATION_524,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -565,7 +565,7 @@ class TenantWithStreamingResponse:
         Call PUT /api/v1/tenant/web-search-provider.
         """
         return self._core.stream(
-            OPERATION_524,
+            OPERATION_525,
             (),
             body=body,
             media_type=media_type,
@@ -584,7 +584,7 @@ class TenantWithStreamingResponse:
         Call GET /api/v1/tenants/{tenant}/provisioning-status.
         """
         return self._core.stream(
-            OPERATION_526,
+            OPERATION_527,
             (tenant,),
             options=options,
             response_media_type=response_media_type,

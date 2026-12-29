@@ -663,8 +663,10 @@ _PERSISTED_ERROR_MESSAGES = {"DatabaseBusyError": DATABASE_BUSY_MESSAGE, "NoChat
 
 
 def error_part_content(error_type: str) -> str:
-    if error_type in {"BudgetLimitReached", "UserBudgetLimitReached", "RunBudgetReached"}:
-        return f"**Error**: {classify_agent_chat_error(error_type=error_type)['user_message']}"
+    if error_type in {"BudgetLimitReached", "UserBudgetLimitReached", "RunBudgetReached"} and (
+        message := classify_agent_chat_error(error_type=error_type).get("user_message")
+    ):
+        return f"**Error**: {message}"
     # Only persist public copy here. Exception messages can contain provider or database details.
     return f"**Error**: {_PERSISTED_ERROR_MESSAGES.get(error_type, 'Agent run failed.')}"
 

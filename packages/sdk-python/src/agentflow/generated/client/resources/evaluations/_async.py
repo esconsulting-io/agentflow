@@ -46,6 +46,7 @@ from ..._operations import (
     OPERATION_341,
     OPERATION_342,
     OPERATION_343,
+    OPERATION_344,
 )
 from ..._runtime.client.client import AsyncClientCore
 from ...options import UNSET, RequestOptions
@@ -58,6 +59,7 @@ from ...types.evaluations import (
     ChatWithAgentForEvalApiV1EvalsAgentIdChatPostResponse,
     CreateEvaluationQuestionSetApiV1EvalsQuestionSetsPostResponse,
     CreateEvaluationRunApiV1EvalsRunsPostResponse,
+    CreateReviewSetApiV1EvalsRunsRunIdReviewSetPostResponse,
     DeleteEvaluationQuestionSetApiV1EvalsQuestionSetsQuestionSetIdDeleteResponse,
     EvaluationMonthlyBudgetApiV1EvalsMonthlyBudgetGetResponse,
     GetEvaluationQuestionSetApiV1EvalsQuestionSetsQuestionSetIdGetResponse,
@@ -815,6 +817,29 @@ class AsyncEvaluationsResource:
             )
         ).data
 
+    async def create_review_set_api_v1_evals_runs__run_id__review_set_post(
+        self,
+        *,
+        run_id: str,
+        body: models.ReviewSetRequest,
+        media_type: Literal['application/json'] | None = None,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> CreateReviewSetApiV1EvalsRunsRunIdReviewSetPostResponse:
+        """
+        Call POST /api/v1/evals/runs/{run_id}/review-set.
+        """
+        return (
+            await self._core.execute(
+                OPERATION_343,
+                (run_id,),
+                body=body,
+                media_type=media_type,
+                options=options,
+                response_media_type=response_media_type,
+            )
+        ).data
+
     async def chat_with_agent_for_eval_api_v1_evals__agent_id__chat_post(
         self,
         *,
@@ -829,7 +854,7 @@ class AsyncEvaluationsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_343,
+                OPERATION_344,
                 (agent_id,),
                 body=body,
                 media_type=media_type,
@@ -1515,6 +1540,27 @@ class AsyncEvaluationsWithResponse:
             response_media_type=response_media_type,
         )
 
+    async def create_review_set_api_v1_evals_runs__run_id__review_set_post(
+        self,
+        *,
+        run_id: str,
+        body: models.ReviewSetRequest,
+        media_type: Literal['application/json'] | None = None,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> Response[CreateReviewSetApiV1EvalsRunsRunIdReviewSetPostResponse]:
+        """
+        Call POST /api/v1/evals/runs/{run_id}/review-set.
+        """
+        return await self._core.execute(
+            OPERATION_343,
+            (run_id,),
+            body=body,
+            media_type=media_type,
+            options=options,
+            response_media_type=response_media_type,
+        )
+
     async def chat_with_agent_for_eval_api_v1_evals__agent_id__chat_post(
         self,
         *,
@@ -1528,7 +1574,7 @@ class AsyncEvaluationsWithResponse:
         Call POST /api/v1/evals/{agent_id}/chat.
         """
         return await self._core.execute(
-            OPERATION_343,
+            OPERATION_344,
             (agent_id,),
             body=body,
             media_type=media_type,
@@ -2183,6 +2229,27 @@ class AsyncEvaluationsWithRawResponse:
             response_media_type=response_media_type,
         )
 
+    async def create_review_set_api_v1_evals_runs__run_id__review_set_post(
+        self,
+        *,
+        run_id: str,
+        body: models.ReviewSetRequest,
+        media_type: Literal['application/json'] | None = None,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> AsyncRawResponse:
+        """
+        Call POST /api/v1/evals/runs/{run_id}/review-set.
+        """
+        return await self._core.execute_raw(
+            OPERATION_343,
+            (run_id,),
+            body=body,
+            media_type=media_type,
+            options=options,
+            response_media_type=response_media_type,
+        )
+
     async def chat_with_agent_for_eval_api_v1_evals__agent_id__chat_post(
         self,
         *,
@@ -2196,7 +2263,7 @@ class AsyncEvaluationsWithRawResponse:
         Call POST /api/v1/evals/{agent_id}/chat.
         """
         return await self._core.execute_raw(
-            OPERATION_343,
+            OPERATION_344,
             (agent_id,),
             body=body,
             media_type=media_type,
@@ -2851,6 +2918,27 @@ class AsyncEvaluationsWithStreamingResponse:
             response_media_type=response_media_type,
         )
 
+    def create_review_set_api_v1_evals_runs__run_id__review_set_post(
+        self,
+        *,
+        run_id: str,
+        body: models.ReviewSetRequest,
+        media_type: Literal['application/json'] | None = None,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> AbstractAsyncContextManager[AsyncRawResponse]:
+        """
+        Call POST /api/v1/evals/runs/{run_id}/review-set.
+        """
+        return self._core.stream(
+            OPERATION_343,
+            (run_id,),
+            body=body,
+            media_type=media_type,
+            options=options,
+            response_media_type=response_media_type,
+        )
+
     def chat_with_agent_for_eval_api_v1_evals__agent_id__chat_post(
         self,
         *,
@@ -2864,7 +2952,7 @@ class AsyncEvaluationsWithStreamingResponse:
         Call POST /api/v1/evals/{agent_id}/chat.
         """
         return self._core.stream(
-            OPERATION_343,
+            OPERATION_344,
             (agent_id,),
             body=body,
             media_type=media_type,

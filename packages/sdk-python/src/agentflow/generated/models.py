@@ -7806,6 +7806,24 @@ class RetainedSourceSettings(BaseModel):
     voice: str = Field(..., title='Voice')
 
 
+class AiLabels(StrEnum):
+    pass_ = 'pass'
+    fail = 'fail'
+
+
+class Split(StrEnum):
+    development = 'development'
+    holdout = 'holdout'
+
+
+class ReviewSetRequest(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    ai_labels: dict[str, AiLabels] | None = Field(None, title='Ai Labels')
+    split: Split = Field(..., title='Split')
+
+
 class ExecutionRole(StrEnum):
     agent = 'agent'
     sub_agent = 'sub_agent'
@@ -16176,6 +16194,12 @@ ApiV1EvalsRunsRunIdRerunFailedPostHeaderIdempotencyKeyParameter = TypeAliasType(
 ApiV1EvalsRunsRunIdRerunFailedPreflightPostPathRunIdParameter = TypeAliasType(
     "ApiV1EvalsRunsRunIdRerunFailedPreflightPostPathRunIdParameter",
     Annotated[Annotated[str, Field(min_length=1)], Field(..., title='Run Id')],
+)
+
+
+ApiV1EvalsRunsRunIdReviewSetPostPathRunIdParameter = TypeAliasType(
+    "ApiV1EvalsRunsRunIdReviewSetPostPathRunIdParameter",
+    Annotated[str, Field(..., title='Run Id')],
 )
 
 

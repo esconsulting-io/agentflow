@@ -9,7 +9,7 @@ from contextlib import AbstractAsyncContextManager
 from functools import cached_property
 from typing import Literal
 
-from ..._operations import OPERATION_484, OPERATION_525
+from ..._operations import OPERATION_485, OPERATION_526
 from ..._runtime.client.client import AsyncClientCore
 from ...options import UNSET, RequestOptions
 from ...responses import AsyncRawResponse, Response
@@ -57,7 +57,7 @@ class AsyncAccessResource:
         """
         return (
             await self._core.execute(
-                OPERATION_484,
+                OPERATION_485,
                 (parent_type, parent_id, x_agentflow_tenant, snc_tenant),
                 options=options,
                 response_media_type=response_media_type,
@@ -77,7 +77,7 @@ class AsyncAccessResource:
         """
         return (
             await self._core.execute(
-                OPERATION_525,
+                OPERATION_526,
                 (cursor, limit),
                 options=options,
                 response_media_type=response_media_type,
@@ -107,7 +107,7 @@ class AsyncAccessWithResponse:
         Call GET /api/v1/scopes.
         """
         return await self._core.execute(
-            OPERATION_484,
+            OPERATION_485,
             (parent_type, parent_id, x_agentflow_tenant, snc_tenant),
             options=options,
             response_media_type=response_media_type,
@@ -125,7 +125,7 @@ class AsyncAccessWithResponse:
         Call GET /api/v1/tenants.
         """
         return await self._core.execute(
-            OPERATION_525,
+            OPERATION_526,
             (cursor, limit),
             options=options,
             response_media_type=response_media_type,
@@ -154,7 +154,7 @@ class AsyncAccessWithRawResponse:
         Call GET /api/v1/scopes.
         """
         return await self._core.execute_raw(
-            OPERATION_484,
+            OPERATION_485,
             (parent_type, parent_id, x_agentflow_tenant, snc_tenant),
             options=options,
             response_media_type=response_media_type,
@@ -172,7 +172,7 @@ class AsyncAccessWithRawResponse:
         Call GET /api/v1/tenants.
         """
         return await self._core.execute_raw(
-            OPERATION_525,
+            OPERATION_526,
             (cursor, limit),
             options=options,
             response_media_type=response_media_type,
@@ -201,7 +201,7 @@ class AsyncAccessWithStreamingResponse:
         Call GET /api/v1/scopes.
         """
         return self._core.stream(
-            OPERATION_484,
+            OPERATION_485,
             (parent_type, parent_id, x_agentflow_tenant, snc_tenant),
             options=options,
             response_media_type=response_media_type,
@@ -219,7 +219,7 @@ class AsyncAccessWithStreamingResponse:
         Call GET /api/v1/tenants.
         """
         return self._core.stream(
-            OPERATION_525,
+            OPERATION_526,
             (cursor, limit),
             options=options,
             response_media_type=response_media_type,

@@ -376,6 +376,7 @@ from .types.evaluations import (
     ChatWithAgentForEvalApiV1EvalsAgentIdChatPostResponse,
     CreateEvaluationQuestionSetApiV1EvalsQuestionSetsPostResponse,
     CreateEvaluationRunApiV1EvalsRunsPostResponse,
+    CreateReviewSetApiV1EvalsRunsRunIdReviewSetPostResponse,
     DeleteEvaluationQuestionSetApiV1EvalsQuestionSetsQuestionSetIdDeleteResponse,
     EvaluationMonthlyBudgetApiV1EvalsMonthlyBudgetGetResponse,
     GetEvaluationQuestionSetApiV1EvalsQuestionSetsQuestionSetIdGetResponse,
@@ -5042,7 +5043,7 @@ OPERATION_122: Final[
                 kind='multipart',
                 form=MultipartForm(
                     parts=(
-                        PartPlan('conversation_id', codec=model_bindings.codec_2658),
+                        PartPlan('conversation_id', codec=model_bindings.codec_2662),
                         PartPlan('file', text=True),
                     ),
                     additional=PartPlan('', 'json'),
@@ -8027,9 +8028,9 @@ OPERATION_205: Final[
                 kind='multipart',
                 form=MultipartForm(
                     parts=(
-                        PartPlan('conversation_id', codec=model_bindings.codec_2659),
+                        PartPlan('conversation_id', codec=model_bindings.codec_2663),
                         PartPlan('file', text=True),
-                        PartPlan('source', codec=model_bindings.codec_2660),
+                        PartPlan('source', codec=model_bindings.codec_2664),
                     ),
                     additional=PartPlan('', 'json'),
                 ),
@@ -8421,38 +8422,38 @@ OPERATION_218: Final[OperationPlan[UploadBatchFileApiV1BatchesUploadPostResponse
                     kind='multipart',
                     form=MultipartForm(
                         parts=(
-                            PartPlan('categories', codec=model_bindings.codec_2661),
+                            PartPlan('categories', codec=model_bindings.codec_2665),
                             PartPlan(
                                 'extraction_instructions',
-                                codec=model_bindings.codec_2662,
+                                codec=model_bindings.codec_2666,
                             ),
-                            PartPlan('fields', codec=model_bindings.codec_2663),
+                            PartPlan('fields', codec=model_bindings.codec_2667),
                             PartPlan('file', text=True),
                             PartPlan(
-                                'include_context', codec=model_bindings.codec_2664
+                                'include_context', codec=model_bindings.codec_2668
                             ),
-                            PartPlan('max_concurrent', codec=model_bindings.codec_2665),
-                            PartPlan('max_tokens', codec=model_bindings.codec_2666),
-                            PartPlan('model', codec=model_bindings.codec_2667),
-                            PartPlan('multi_label', codec=model_bindings.codec_2668),
-                            PartPlan('operation', codec=model_bindings.codec_2669),
+                            PartPlan('max_concurrent', codec=model_bindings.codec_2669),
+                            PartPlan('max_tokens', codec=model_bindings.codec_2670),
+                            PartPlan('model', codec=model_bindings.codec_2671),
+                            PartPlan('multi_label', codec=model_bindings.codec_2672),
+                            PartPlan('operation', codec=model_bindings.codec_2673),
                             PartPlan(
-                                'response_format', codec=model_bindings.codec_2670
-                            ),
-                            PartPlan(
-                                'runtime_categories', codec=model_bindings.codec_2671
+                                'response_format', codec=model_bindings.codec_2674
                             ),
                             PartPlan(
-                                'summary_instructions', codec=model_bindings.codec_2672
+                                'runtime_categories', codec=model_bindings.codec_2675
                             ),
-                            PartPlan('system_prompt', codec=model_bindings.codec_2673),
-                            PartPlan('temperature', codec=model_bindings.codec_2674),
-                            PartPlan('template', codec=model_bindings.codec_2675),
                             PartPlan(
-                                'user_prompt_template', codec=model_bindings.codec_2676
+                                'summary_instructions', codec=model_bindings.codec_2676
                             ),
-                            PartPlan('webhook_secret', codec=model_bindings.codec_2677),
-                            PartPlan('webhook_url', codec=model_bindings.codec_2678),
+                            PartPlan('system_prompt', codec=model_bindings.codec_2677),
+                            PartPlan('temperature', codec=model_bindings.codec_2678),
+                            PartPlan('template', codec=model_bindings.codec_2679),
+                            PartPlan(
+                                'user_prompt_template', codec=model_bindings.codec_2680
+                            ),
+                            PartPlan('webhook_secret', codec=model_bindings.codec_2681),
+                            PartPlan('webhook_url', codec=model_bindings.codec_2682),
                         ),
                         additional=PartPlan('', 'json'),
                     ),
@@ -12721,11 +12722,11 @@ OPERATION_342: Final[
 )
 
 OPERATION_343: Final[
-    OperationPlan[ChatWithAgentForEvalApiV1EvalsAgentIdChatPostResponse]
+    OperationPlan[CreateReviewSetApiV1EvalsRunsRunIdReviewSetPostResponse]
 ] = OperationPlan(
-    operation_id='chat_with_agent_for_eval_api_v1_evals__agent_id__chat_post',
+    operation_id='create_review_set_api_v1_evals_runs__run_id__review_set_post',
     method='POST',
-    path='/api/v1/evals/{agent_id}/chat',
+    path='/api/v1/evals/runs/{run_id}/review-set',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
         (model_branch('200', 'application/json', 'json', model_bindings.codec_1586),),
@@ -12734,7 +12735,7 @@ OPERATION_343: Final[
     parameters=(
         ParameterSpec(
             plan=ParameterPlan(
-                location='path', name='agent_id', style='simple', required=True
+                location='path', name='run_id', style='simple', required=True
             ),
             codec=model_bindings.codec_1584,
         ),
@@ -12753,7 +12754,40 @@ OPERATION_343: Final[
     security=security.OPERATION_343,
 )
 
-OPERATION_344: Final[OperationPlan[GetProductFeaturesApiV1FeaturesGetResponse]] = (
+OPERATION_344: Final[
+    OperationPlan[ChatWithAgentForEvalApiV1EvalsAgentIdChatPostResponse]
+] = OperationPlan(
+    operation_id='chat_with_agent_for_eval_api_v1_evals__agent_id__chat_post',
+    method='POST',
+    path='/api/v1/evals/{agent_id}/chat',
+    servers=_SERVERS_0,
+    responses=ResponseDecoder(
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1590),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_1591),),
+    ),
+    parameters=(
+        ParameterSpec(
+            plan=ParameterPlan(
+                location='path', name='agent_id', style='simple', required=True
+            ),
+            codec=model_bindings.codec_1588,
+        ),
+    ),
+    body=RequestBody(
+        media=(
+            BodyMedia(
+                media_type='application/json',
+                kind='json',
+                codec=model_bindings.codec_1589,
+            ),
+        ),
+        default='application/json',
+        required=True,
+    ),
+    security=security.OPERATION_344,
+)
+
+OPERATION_345: Final[OperationPlan[GetProductFeaturesApiV1FeaturesGetResponse]] = (
     OperationPlan(
         operation_id='get_product_features_api_v1_features_get',
         method='GET',
@@ -12762,23 +12796,23 @@ OPERATION_344: Final[OperationPlan[GetProductFeaturesApiV1FeaturesGetResponse]] 
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_1588
+                    '200', 'application/json', 'json', model_bindings.codec_1592
                 ),
             ),
             (),
         ),
-        security=security.OPERATION_344,
+        security=security.OPERATION_345,
     )
 )
 
-OPERATION_345: Final[OperationPlan[UploadFileApiV1FilesPostResponse]] = OperationPlan(
+OPERATION_346: Final[OperationPlan[UploadFileApiV1FilesPostResponse]] = OperationPlan(
     operation_id='upload_file_api_v1_files_post',
     method='POST',
     path='/api/v1/files',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1589),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_1590),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1593),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_1594),),
     ),
     body=RequestBody(
         media=(
@@ -12787,31 +12821,31 @@ OPERATION_345: Final[OperationPlan[UploadFileApiV1FilesPostResponse]] = Operatio
                 kind='multipart',
                 form=MultipartForm(
                     parts=(
-                        PartPlan('categories', codec=model_bindings.codec_2679),
+                        PartPlan('categories', codec=model_bindings.codec_2683),
                         PartPlan(
-                            'extraction_instructions', codec=model_bindings.codec_2680
+                            'extraction_instructions', codec=model_bindings.codec_2684
                         ),
-                        PartPlan('fields', codec=model_bindings.codec_2681),
+                        PartPlan('fields', codec=model_bindings.codec_2685),
                         PartPlan('file', text=True),
-                        PartPlan('include_context', codec=model_bindings.codec_2682),
-                        PartPlan('max_concurrent', codec=model_bindings.codec_2683),
-                        PartPlan('max_tokens', codec=model_bindings.codec_2684),
-                        PartPlan('model', codec=model_bindings.codec_2685),
-                        PartPlan('multi_label', codec=model_bindings.codec_2686),
-                        PartPlan('operation', codec=model_bindings.codec_2687),
-                        PartPlan('response_format', codec=model_bindings.codec_2688),
-                        PartPlan('runtime_categories', codec=model_bindings.codec_2689),
+                        PartPlan('include_context', codec=model_bindings.codec_2686),
+                        PartPlan('max_concurrent', codec=model_bindings.codec_2687),
+                        PartPlan('max_tokens', codec=model_bindings.codec_2688),
+                        PartPlan('model', codec=model_bindings.codec_2689),
+                        PartPlan('multi_label', codec=model_bindings.codec_2690),
+                        PartPlan('operation', codec=model_bindings.codec_2691),
+                        PartPlan('response_format', codec=model_bindings.codec_2692),
+                        PartPlan('runtime_categories', codec=model_bindings.codec_2693),
                         PartPlan(
-                            'summary_instructions', codec=model_bindings.codec_2690
+                            'summary_instructions', codec=model_bindings.codec_2694
                         ),
-                        PartPlan('system_prompt', codec=model_bindings.codec_2691),
-                        PartPlan('temperature', codec=model_bindings.codec_2692),
-                        PartPlan('template', codec=model_bindings.codec_2693),
+                        PartPlan('system_prompt', codec=model_bindings.codec_2695),
+                        PartPlan('temperature', codec=model_bindings.codec_2696),
+                        PartPlan('template', codec=model_bindings.codec_2697),
                         PartPlan(
-                            'user_prompt_template', codec=model_bindings.codec_2694
+                            'user_prompt_template', codec=model_bindings.codec_2698
                         ),
-                        PartPlan('webhook_secret', codec=model_bindings.codec_2695),
-                        PartPlan('webhook_url', codec=model_bindings.codec_2696),
+                        PartPlan('webhook_secret', codec=model_bindings.codec_2699),
+                        PartPlan('webhook_url', codec=model_bindings.codec_2700),
                     ),
                     additional=PartPlan('', 'json'),
                 ),
@@ -12820,10 +12854,10 @@ OPERATION_345: Final[OperationPlan[UploadFileApiV1FilesPostResponse]] = Operatio
         default='multipart/form-data',
         required=True,
     ),
-    security=security.OPERATION_345,
+    security=security.OPERATION_346,
 )
 
-OPERATION_346: Final[OperationPlan[ListGuardrailsApiV1GuardrailsGetResponse]] = (
+OPERATION_347: Final[OperationPlan[ListGuardrailsApiV1GuardrailsGetResponse]] = (
     OperationPlan(
         operation_id='list_guardrails_api_v1_guardrails_get',
         method='GET',
@@ -12832,15 +12866,15 @@ OPERATION_346: Final[OperationPlan[ListGuardrailsApiV1GuardrailsGetResponse]] = 
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_1593
+                    '200', 'application/json', 'json', model_bindings.codec_1597
                 ),
             ),
             (
                 model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_1594
+                    '403', 'application/json', 'json', model_bindings.codec_1598
                 ),
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_1595
+                    '422', 'application/json', 'json', model_bindings.codec_1599
                 ),
             ),
         ),
@@ -12853,7 +12887,7 @@ OPERATION_346: Final[OperationPlan[ListGuardrailsApiV1GuardrailsGetResponse]] = 
                     explode=True,
                     kind='boolean',
                 ),
-                codec=model_bindings.codec_1591,
+                codec=model_bindings.codec_1595,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
@@ -12863,14 +12897,14 @@ OPERATION_346: Final[OperationPlan[ListGuardrailsApiV1GuardrailsGetResponse]] = 
                     explode=True,
                     kind='integer',
                 ),
-                codec=model_bindings.codec_1592,
+                codec=model_bindings.codec_1596,
             ),
         ),
-        security=security.OPERATION_346,
+        security=security.OPERATION_347,
     )
 )
 
-OPERATION_347: Final[OperationPlan[PostGuardrailApiV1GuardrailsPostResponse]] = (
+OPERATION_348: Final[OperationPlan[PostGuardrailApiV1GuardrailsPostResponse]] = (
     OperationPlan(
         operation_id='post_guardrail_api_v1_guardrails_post',
         method='POST',
@@ -12879,15 +12913,15 @@ OPERATION_347: Final[OperationPlan[PostGuardrailApiV1GuardrailsPostResponse]] = 
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '201', 'application/json', 'json', model_bindings.codec_1597
+                    '201', 'application/json', 'json', model_bindings.codec_1601
                 ),
             ),
             (
                 model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_1598
+                    '403', 'application/json', 'json', model_bindings.codec_1602
                 ),
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_1599
+                    '422', 'application/json', 'json', model_bindings.codec_1603
                 ),
             ),
         ),
@@ -12896,17 +12930,17 @@ OPERATION_347: Final[OperationPlan[PostGuardrailApiV1GuardrailsPostResponse]] = 
                 BodyMedia(
                     media_type='application/json',
                     kind='json',
-                    codec=model_bindings.codec_1596,
+                    codec=model_bindings.codec_1600,
                 ),
             ),
             default='application/json',
             required=True,
         ),
-        security=security.OPERATION_347,
+        security=security.OPERATION_348,
     )
 )
 
-OPERATION_348: Final[
+OPERATION_349: Final[
     OperationPlan[CreateGuardrailFromDraftApiV1GuardrailsFromDraftPostResponse]
 ] = OperationPlan(
     operation_id='create_guardrail_from_draft_api_v1_guardrails_from_draft_post',
@@ -12914,13 +12948,13 @@ OPERATION_348: Final[
     path='/api/v1/guardrails/from-draft',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('201', 'application/json', 'json', model_bindings.codec_1601),),
+        (model_branch('201', 'application/json', 'json', model_bindings.codec_1605),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1602),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_1603),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_1604),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1605),
-            model_branch('503', 'application/json', 'json', model_bindings.codec_1606),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1606),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_1607),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_1608),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1609),
+            model_branch('503', 'application/json', 'json', model_bindings.codec_1610),
         ),
     ),
     body=RequestBody(
@@ -12928,16 +12962,16 @@ OPERATION_348: Final[
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_1600,
+                codec=model_bindings.codec_1604,
             ),
         ),
         default='application/json',
         required=True,
     ),
-    security=security.OPERATION_348,
+    security=security.OPERATION_349,
 )
 
-OPERATION_349: Final[
+OPERATION_350: Final[
     OperationPlan[GetGuardrailModelsApiV1GuardrailsModelsGetResponse]
 ] = OperationPlan(
     operation_id='get_guardrail_models_api_v1_guardrails_models_get',
@@ -12945,10 +12979,10 @@ OPERATION_349: Final[
     path='/api/v1/guardrails/models',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1608),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1612),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1609),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1610),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1613),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1614),
         ),
     ),
     parameters=(
@@ -12960,13 +12994,13 @@ OPERATION_349: Final[
                 explode=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_1607,
+            codec=model_bindings.codec_1611,
         ),
     ),
-    security=security.OPERATION_349,
+    security=security.OPERATION_350,
 )
 
-OPERATION_350: Final[
+OPERATION_351: Final[
     OperationPlan[RemoveGuardrailApiV1GuardrailsGuardrailIdDeleteResponse]
 ] = OperationPlan(
     operation_id='remove_guardrail_api_v1_guardrails__guardrail_id__delete',
@@ -12976,10 +13010,10 @@ OPERATION_350: Final[
     responses=ResponseDecoder(
         (empty_branch('204'),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1612),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_1613),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_1614),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1615),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1616),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_1617),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_1618),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1619),
         ),
     ),
     parameters=(
@@ -12987,13 +13021,13 @@ OPERATION_350: Final[
             plan=ParameterPlan(
                 location='path', name='guardrail_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1611,
+            codec=model_bindings.codec_1615,
         ),
     ),
-    security=security.OPERATION_350,
+    security=security.OPERATION_351,
 )
 
-OPERATION_351: Final[
+OPERATION_352: Final[
     OperationPlan[GetGuardrailApiV1GuardrailsGuardrailIdGetResponse]
 ] = OperationPlan(
     operation_id='get_guardrail_api_v1_guardrails__guardrail_id__get',
@@ -13001,11 +13035,11 @@ OPERATION_351: Final[
     path='/api/v1/guardrails/{guardrail_id}',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1617),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1621),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1618),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_1619),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1620),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1622),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_1623),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1624),
         ),
     ),
     parameters=(
@@ -13013,13 +13047,13 @@ OPERATION_351: Final[
             plan=ParameterPlan(
                 location='path', name='guardrail_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1616,
+            codec=model_bindings.codec_1620,
         ),
     ),
-    security=security.OPERATION_351,
+    security=security.OPERATION_352,
 )
 
-OPERATION_352: Final[
+OPERATION_353: Final[
     OperationPlan[UpdateGuardrailApiV1GuardrailsGuardrailIdPatchResponse]
 ] = OperationPlan(
     operation_id='update_guardrail_api_v1_guardrails__guardrail_id__patch',
@@ -13027,12 +13061,12 @@ OPERATION_352: Final[
     path='/api/v1/guardrails/{guardrail_id}',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1623),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1627),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1624),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_1625),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_1626),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1627),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1628),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_1629),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_1630),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1631),
         ),
     ),
     parameters=(
@@ -13040,7 +13074,7 @@ OPERATION_352: Final[
             plan=ParameterPlan(
                 location='path', name='guardrail_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1621,
+            codec=model_bindings.codec_1625,
         ),
     ),
     body=RequestBody(
@@ -13048,42 +13082,42 @@ OPERATION_352: Final[
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_1622,
+                codec=model_bindings.codec_1626,
             ),
         ),
         default='application/json',
         required=True,
     ),
-    security=security.OPERATION_352,
+    security=security.OPERATION_353,
 )
 
-OPERATION_353: Final[OperationPlan[ListIconsApiV1IconsGetResponse]] = OperationPlan(
+OPERATION_354: Final[OperationPlan[ListIconsApiV1IconsGetResponse]] = OperationPlan(
     operation_id='list_icons_api_v1_icons_get',
     method='GET',
     path='/api/v1/icons',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1628),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1632),),
         (
-            model_branch('401', 'application/json', 'json', model_bindings.codec_1629),
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1630),
+            model_branch('401', 'application/json', 'json', model_bindings.codec_1633),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1634),
         ),
     ),
-    security=security.OPERATION_353,
+    security=security.OPERATION_354,
 )
 
-OPERATION_354: Final[OperationPlan[UploadIconApiV1IconsPostResponse]] = OperationPlan(
+OPERATION_355: Final[OperationPlan[UploadIconApiV1IconsPostResponse]] = OperationPlan(
     operation_id='upload_icon_api_v1_icons_post',
     method='POST',
     path='/api/v1/icons',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('201', 'application/json', 'json', model_bindings.codec_1631),),
+        (model_branch('201', 'application/json', 'json', model_bindings.codec_1635),),
         (
-            model_branch('401', 'application/json', 'json', model_bindings.codec_1632),
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1633),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_1634),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1635),
+            model_branch('401', 'application/json', 'json', model_bindings.codec_1636),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1637),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_1638),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1639),
         ),
     ),
     body=RequestBody(
@@ -13094,7 +13128,7 @@ OPERATION_354: Final[OperationPlan[UploadIconApiV1IconsPostResponse]] = Operatio
                 form=MultipartForm(
                     parts=(
                         PartPlan('file', text=True),
-                        PartPlan('name', codec=model_bindings.codec_2697),
+                        PartPlan('name', codec=model_bindings.codec_2701),
                     ),
                     additional=PartPlan('', 'json'),
                 ),
@@ -13103,10 +13137,10 @@ OPERATION_354: Final[OperationPlan[UploadIconApiV1IconsPostResponse]] = Operatio
         default='multipart/form-data',
         required=True,
     ),
-    security=security.OPERATION_354,
+    security=security.OPERATION_355,
 )
 
-OPERATION_355: Final[OperationPlan[DeleteIconApiV1IconsAssetIdDeleteResponse]] = (
+OPERATION_356: Final[OperationPlan[DeleteIconApiV1IconsAssetIdDeleteResponse]] = (
     OperationPlan(
         operation_id='delete_icon_api_v1_icons__asset_id__delete',
         method='DELETE',
@@ -13116,19 +13150,19 @@ OPERATION_355: Final[OperationPlan[DeleteIconApiV1IconsAssetIdDeleteResponse]] =
             (empty_branch('204'),),
             (
                 model_branch(
-                    '401', 'application/json', 'json', model_bindings.codec_1637
+                    '401', 'application/json', 'json', model_bindings.codec_1641
                 ),
                 model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_1638
+                    '403', 'application/json', 'json', model_bindings.codec_1642
                 ),
                 model_branch(
-                    '404', 'application/json', 'json', model_bindings.codec_1639
+                    '404', 'application/json', 'json', model_bindings.codec_1643
                 ),
                 model_branch(
-                    '409', 'application/json', 'json', model_bindings.codec_1640
+                    '409', 'application/json', 'json', model_bindings.codec_1644
                 ),
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_1641
+                    '422', 'application/json', 'json', model_bindings.codec_1645
                 ),
             ),
         ),
@@ -13137,14 +13171,14 @@ OPERATION_355: Final[OperationPlan[DeleteIconApiV1IconsAssetIdDeleteResponse]] =
                 plan=ParameterPlan(
                     location='path', name='asset_id', style='simple', required=True
                 ),
-                codec=model_bindings.codec_1636,
+                codec=model_bindings.codec_1640,
             ),
         ),
-        security=security.OPERATION_355,
+        security=security.OPERATION_356,
     )
 )
 
-OPERATION_356: Final[OperationPlan[RenameIconApiV1IconsAssetIdPatchResponse]] = (
+OPERATION_357: Final[OperationPlan[RenameIconApiV1IconsAssetIdPatchResponse]] = (
     OperationPlan(
         operation_id='rename_icon_api_v1_icons__asset_id__patch',
         method='PATCH',
@@ -13153,21 +13187,21 @@ OPERATION_356: Final[OperationPlan[RenameIconApiV1IconsAssetIdPatchResponse]] = 
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_1644
+                    '200', 'application/json', 'json', model_bindings.codec_1648
                 ),
             ),
             (
                 model_branch(
-                    '401', 'application/json', 'json', model_bindings.codec_1645
+                    '401', 'application/json', 'json', model_bindings.codec_1649
                 ),
                 model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_1646
+                    '403', 'application/json', 'json', model_bindings.codec_1650
                 ),
                 model_branch(
-                    '404', 'application/json', 'json', model_bindings.codec_1647
+                    '404', 'application/json', 'json', model_bindings.codec_1651
                 ),
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_1648
+                    '422', 'application/json', 'json', model_bindings.codec_1652
                 ),
             ),
         ),
@@ -13176,7 +13210,7 @@ OPERATION_356: Final[OperationPlan[RenameIconApiV1IconsAssetIdPatchResponse]] = 
                 plan=ParameterPlan(
                     location='path', name='asset_id', style='simple', required=True
                 ),
-                codec=model_bindings.codec_1642,
+                codec=model_bindings.codec_1646,
             ),
         ),
         body=RequestBody(
@@ -13184,17 +13218,17 @@ OPERATION_356: Final[OperationPlan[RenameIconApiV1IconsAssetIdPatchResponse]] = 
                 BodyMedia(
                     media_type='application/json',
                     kind='json',
-                    codec=model_bindings.codec_1643,
+                    codec=model_bindings.codec_1647,
                 ),
             ),
             default='application/json',
             required=True,
         ),
-        security=security.OPERATION_356,
+        security=security.OPERATION_357,
     )
 )
 
-OPERATION_357: Final[OperationPlan[GetIconImageApiV1IconsAssetIdImageGetResponse]] = (
+OPERATION_358: Final[OperationPlan[GetIconImageApiV1IconsAssetIdImageGetResponse]] = (
     OperationPlan(
         operation_id='get_icon_image_api_v1_icons__asset_id__image_get',
         method='GET',
@@ -13204,16 +13238,16 @@ OPERATION_357: Final[OperationPlan[GetIconImageApiV1IconsAssetIdImageGetResponse
             (binary_branch('200', 'image/png'),),
             (
                 model_branch(
-                    '401', 'application/json', 'json', model_bindings.codec_1650
+                    '401', 'application/json', 'json', model_bindings.codec_1654
                 ),
                 model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_1651
+                    '403', 'application/json', 'json', model_bindings.codec_1655
                 ),
                 model_branch(
-                    '404', 'application/json', 'json', model_bindings.codec_1652
+                    '404', 'application/json', 'json', model_bindings.codec_1656
                 ),
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_1653
+                    '422', 'application/json', 'json', model_bindings.codec_1657
                 ),
             ),
         ),
@@ -13222,14 +13256,14 @@ OPERATION_357: Final[OperationPlan[GetIconImageApiV1IconsAssetIdImageGetResponse
                 plan=ParameterPlan(
                     location='path', name='asset_id', style='simple', required=True
                 ),
-                codec=model_bindings.codec_1649,
+                codec=model_bindings.codec_1653,
             ),
         ),
-        security=security.OPERATION_357,
+        security=security.OPERATION_358,
     )
 )
 
-OPERATION_358: Final[
+OPERATION_359: Final[
     OperationPlan[DismissActionApiV1IntegrationActionsRequestIdDismissPostResponse]
 ] = OperationPlan(
     operation_id='dismiss_action_api_v1_integration_actions__request_id__dismiss_post',
@@ -13237,15 +13271,15 @@ OPERATION_358: Final[
     path='/api/v1/integration-actions/{request_id}/dismiss',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1656),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_1657),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1660),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_1661),),
     ),
     parameters=(
         ParameterSpec(
             plan=ParameterPlan(
                 location='path', name='request_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1654,
+            codec=model_bindings.codec_1658,
         ),
     ),
     body=RequestBody(
@@ -13253,15 +13287,15 @@ OPERATION_358: Final[
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_1655,
+                codec=model_bindings.codec_1659,
             ),
         ),
         default='application/json',
     ),
-    security=security.OPERATION_358,
+    security=security.OPERATION_359,
 )
 
-OPERATION_359: Final[
+OPERATION_360: Final[
     OperationPlan[
         RetryCardActionApiV1IntegrationActionsRequestIdEntriesEntryIdActionsRetryPostResponse
     ]
@@ -13271,13 +13305,13 @@ OPERATION_359: Final[
     path='/api/v1/integration-actions/{request_id}/entries/{entry_id}/actions/retry',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1661),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1665),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1662),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_1663),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_1664),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1665),
-            model_branch('503', 'application/json', 'json', model_bindings.codec_1666),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1666),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_1667),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_1668),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1669),
+            model_branch('503', 'application/json', 'json', model_bindings.codec_1670),
         ),
     ),
     parameters=(
@@ -13285,13 +13319,13 @@ OPERATION_359: Final[
             plan=ParameterPlan(
                 location='path', name='request_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1658,
+            codec=model_bindings.codec_1662,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='path', name='entry_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1659,
+            codec=model_bindings.codec_1663,
         ),
     ),
     body=RequestBody(
@@ -13299,53 +13333,7 @@ OPERATION_359: Final[
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_1660,
-            ),
-        ),
-        default='application/json',
-        required=True,
-    ),
-    security=security.OPERATION_359,
-)
-
-OPERATION_360: Final[
-    OperationPlan[
-        CompleteActionApiV1IntegrationActionsRequestIdEntriesEntryIdCompletePostResponse
-    ]
-] = OperationPlan(
-    operation_id='complete_action_api_v1_integration_actions__request_id__entries__entry_id__complete_post',
-    method='POST',
-    path='/api/v1/integration-actions/{request_id}/entries/{entry_id}/complete',
-    servers=_SERVERS_0,
-    responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1670),),
-        (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1671),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_1672),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_1673),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1674),
-        ),
-    ),
-    parameters=(
-        ParameterSpec(
-            plan=ParameterPlan(
-                location='path', name='request_id', style='simple', required=True
-            ),
-            codec=model_bindings.codec_1667,
-        ),
-        ParameterSpec(
-            plan=ParameterPlan(
-                location='path', name='entry_id', style='simple', required=True
-            ),
-            codec=model_bindings.codec_1668,
-        ),
-    ),
-    body=RequestBody(
-        media=(
-            BodyMedia(
-                media_type='application/json',
-                kind='json',
-                codec=model_bindings.codec_1669,
+                codec=model_bindings.codec_1664,
             ),
         ),
         default='application/json',
@@ -13355,19 +13343,21 @@ OPERATION_360: Final[
 )
 
 OPERATION_361: Final[
-    OperationPlan[StopActionApiV1IntegrationActionsRequestIdStopPostResponse]
+    OperationPlan[
+        CompleteActionApiV1IntegrationActionsRequestIdEntriesEntryIdCompletePostResponse
+    ]
 ] = OperationPlan(
-    operation_id='stop_action_api_v1_integration_actions__request_id__stop_post',
+    operation_id='complete_action_api_v1_integration_actions__request_id__entries__entry_id__complete_post',
     method='POST',
-    path='/api/v1/integration-actions/{request_id}/stop',
+    path='/api/v1/integration-actions/{request_id}/entries/{entry_id}/complete',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1677),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1674),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1678),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_1679),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_1680),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1681),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1675),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_1676),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_1677),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1678),
         ),
     ),
     parameters=(
@@ -13375,7 +13365,13 @@ OPERATION_361: Final[
             plan=ParameterPlan(
                 location='path', name='request_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1675,
+            codec=model_bindings.codec_1671,
+        ),
+        ParameterSpec(
+            plan=ParameterPlan(
+                location='path', name='entry_id', style='simple', required=True
+            ),
+            codec=model_bindings.codec_1672,
         ),
     ),
     body=RequestBody(
@@ -13383,7 +13379,7 @@ OPERATION_361: Final[
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_1676,
+                codec=model_bindings.codec_1673,
             ),
         ),
         default='application/json',
@@ -13392,7 +13388,45 @@ OPERATION_361: Final[
     security=security.OPERATION_361,
 )
 
-OPERATION_362: Final[OperationPlan[ListIntegrationsApiV1IntegrationsGetResponse]] = (
+OPERATION_362: Final[
+    OperationPlan[StopActionApiV1IntegrationActionsRequestIdStopPostResponse]
+] = OperationPlan(
+    operation_id='stop_action_api_v1_integration_actions__request_id__stop_post',
+    method='POST',
+    path='/api/v1/integration-actions/{request_id}/stop',
+    servers=_SERVERS_0,
+    responses=ResponseDecoder(
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1681),),
+        (
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1682),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_1683),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_1684),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1685),
+        ),
+    ),
+    parameters=(
+        ParameterSpec(
+            plan=ParameterPlan(
+                location='path', name='request_id', style='simple', required=True
+            ),
+            codec=model_bindings.codec_1679,
+        ),
+    ),
+    body=RequestBody(
+        media=(
+            BodyMedia(
+                media_type='application/json',
+                kind='json',
+                codec=model_bindings.codec_1680,
+            ),
+        ),
+        default='application/json',
+        required=True,
+    ),
+    security=security.OPERATION_362,
+)
+
+OPERATION_363: Final[OperationPlan[ListIntegrationsApiV1IntegrationsGetResponse]] = (
     OperationPlan(
         operation_id='list_integrations_api_v1_integrations_get',
         method='GET',
@@ -13401,16 +13435,16 @@ OPERATION_362: Final[OperationPlan[ListIntegrationsApiV1IntegrationsGetResponse]
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_1682
+                    '200', 'application/json', 'json', model_bindings.codec_1686
                 ),
             ),
             (),
         ),
-        security=security.OPERATION_362,
+        security=security.OPERATION_363,
     )
 )
 
-OPERATION_363: Final[
+OPERATION_364: Final[
     OperationPlan[CreateCustomApiIntegrationApiV1IntegrationsPostResponse]
 ] = OperationPlan(
     operation_id='create_custom_api_integration_api_v1_integrations_post',
@@ -13418,24 +13452,24 @@ OPERATION_363: Final[
     path='/api/v1/integrations',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('201', 'application/json', 'json', model_bindings.codec_1684),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_1685),),
+        (model_branch('201', 'application/json', 'json', model_bindings.codec_1688),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_1689),),
     ),
     body=RequestBody(
         media=(
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_1683,
+                codec=model_bindings.codec_1687,
             ),
         ),
         default='application/json',
         required=True,
     ),
-    security=security.OPERATION_363,
+    security=security.OPERATION_364,
 )
 
-OPERATION_364: Final[
+OPERATION_365: Final[
     OperationPlan[DeleteIntegrationApiV1IntegrationsIntegrationIdDeleteResponse]
 ] = OperationPlan(
     operation_id='delete_integration_api_v1_integrations__integration_id__delete',
@@ -13443,47 +13477,25 @@ OPERATION_364: Final[
     path='/api/v1/integrations/{integration_id}',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1687),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_1688),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1691),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_1692),),
     ),
     parameters=(
         ParameterSpec(
             plan=ParameterPlan(
                 location='path', name='integration_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1686,
-        ),
-    ),
-    security=security.OPERATION_364,
-)
-
-OPERATION_365: Final[
-    OperationPlan[GetIntegrationApiV1IntegrationsIntegrationIdGetResponse]
-] = OperationPlan(
-    operation_id='get_integration_api_v1_integrations__integration_id__get',
-    method='GET',
-    path='/api/v1/integrations/{integration_id}',
-    servers=_SERVERS_0,
-    responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1690),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_1691),),
-    ),
-    parameters=(
-        ParameterSpec(
-            plan=ParameterPlan(
-                location='path', name='integration_id', style='simple', required=True
-            ),
-            codec=model_bindings.codec_1689,
+            codec=model_bindings.codec_1690,
         ),
     ),
     security=security.OPERATION_365,
 )
 
 OPERATION_366: Final[
-    OperationPlan[UpdateCustomApiIntegrationApiV1IntegrationsIntegrationIdPatchResponse]
+    OperationPlan[GetIntegrationApiV1IntegrationsIntegrationIdGetResponse]
 ] = OperationPlan(
-    operation_id='update_custom_api_integration_api_v1_integrations__integration_id__patch',
-    method='PATCH',
+    operation_id='get_integration_api_v1_integrations__integration_id__get',
+    method='GET',
     path='/api/v1/integrations/{integration_id}',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
@@ -13495,33 +13507,22 @@ OPERATION_366: Final[
             plan=ParameterPlan(
                 location='path', name='integration_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1692,
+            codec=model_bindings.codec_1693,
         ),
-    ),
-    body=RequestBody(
-        media=(
-            BodyMedia(
-                media_type='application/json',
-                kind='json',
-                codec=model_bindings.codec_1693,
-            ),
-        ),
-        default='application/json',
-        required=True,
     ),
     security=security.OPERATION_366,
 )
 
 OPERATION_367: Final[
-    OperationPlan[SaveIntegrationApiV1IntegrationsIntegrationIdPutResponse]
+    OperationPlan[UpdateCustomApiIntegrationApiV1IntegrationsIntegrationIdPatchResponse]
 ] = OperationPlan(
-    operation_id='save_integration_api_v1_integrations__integration_id__put',
-    method='PUT',
+    operation_id='update_custom_api_integration_api_v1_integrations__integration_id__patch',
+    method='PATCH',
     path='/api/v1/integrations/{integration_id}',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1697),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_1698),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1698),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_1699),),
     ),
     parameters=(
         ParameterSpec(
@@ -13531,10 +13532,43 @@ OPERATION_367: Final[
             codec=model_bindings.codec_1696,
         ),
     ),
+    body=RequestBody(
+        media=(
+            BodyMedia(
+                media_type='application/json',
+                kind='json',
+                codec=model_bindings.codec_1697,
+            ),
+        ),
+        default='application/json',
+        required=True,
+    ),
     security=security.OPERATION_367,
 )
 
 OPERATION_368: Final[
+    OperationPlan[SaveIntegrationApiV1IntegrationsIntegrationIdPutResponse]
+] = OperationPlan(
+    operation_id='save_integration_api_v1_integrations__integration_id__put',
+    method='PUT',
+    path='/api/v1/integrations/{integration_id}',
+    servers=_SERVERS_0,
+    responses=ResponseDecoder(
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1701),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_1702),),
+    ),
+    parameters=(
+        ParameterSpec(
+            plan=ParameterPlan(
+                location='path', name='integration_id', style='simple', required=True
+            ),
+            codec=model_bindings.codec_1700,
+        ),
+    ),
+    security=security.OPERATION_368,
+)
+
+OPERATION_369: Final[
     OperationPlan[InstallIntegrationApiV1IntegrationsIntegrationIdInstallPostResponse]
 ] = OperationPlan(
     operation_id='install_integration_api_v1_integrations__integration_id__install_post',
@@ -13542,9 +13576,9 @@ OPERATION_368: Final[
     path='/api/v1/integrations/{integration_id}/install',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1700),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1704),),
         (
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1701),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1705),
             empty_branch('503'),
         ),
     ),
@@ -13553,13 +13587,13 @@ OPERATION_368: Final[
             plan=ParameterPlan(
                 location='path', name='integration_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1699,
+            codec=model_bindings.codec_1703,
         ),
     ),
-    security=security.OPERATION_368,
+    security=security.OPERATION_369,
 )
 
-OPERATION_369: Final[
+OPERATION_370: Final[
     OperationPlan[
         ReplaceCustomApiOperationsApiV1IntegrationsIntegrationIdOperationsPutResponse
     ]
@@ -13569,41 +13603,8 @@ OPERATION_369: Final[
     path='/api/v1/integrations/{integration_id}/operations',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1704),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_1705),),
-    ),
-    parameters=(
-        ParameterSpec(
-            plan=ParameterPlan(
-                location='path', name='integration_id', style='simple', required=True
-            ),
-            codec=model_bindings.codec_1702,
-        ),
-    ),
-    body=RequestBody(
-        media=(
-            BodyMedia(
-                media_type='application/json',
-                kind='json',
-                codec=model_bindings.codec_1703,
-            ),
-        ),
-        default='application/json',
-        required=True,
-    ),
-    security=security.OPERATION_369,
-)
-
-OPERATION_370: Final[
-    OperationPlan[TestIntegrationApiV1IntegrationsIntegrationIdTestPostResponse]
-] = OperationPlan(
-    operation_id='test_integration_api_v1_integrations__integration_id__test_post',
-    method='POST',
-    path='/api/v1/integrations/{integration_id}/test',
-    servers=_SERVERS_0,
-    responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1707),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_1708),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1708),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_1709),),
     ),
     parameters=(
         ParameterSpec(
@@ -13613,10 +13614,43 @@ OPERATION_370: Final[
             codec=model_bindings.codec_1706,
         ),
     ),
+    body=RequestBody(
+        media=(
+            BodyMedia(
+                media_type='application/json',
+                kind='json',
+                codec=model_bindings.codec_1707,
+            ),
+        ),
+        default='application/json',
+        required=True,
+    ),
     security=security.OPERATION_370,
 )
 
 OPERATION_371: Final[
+    OperationPlan[TestIntegrationApiV1IntegrationsIntegrationIdTestPostResponse]
+] = OperationPlan(
+    operation_id='test_integration_api_v1_integrations__integration_id__test_post',
+    method='POST',
+    path='/api/v1/integrations/{integration_id}/test',
+    servers=_SERVERS_0,
+    responses=ResponseDecoder(
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1711),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_1712),),
+    ),
+    parameters=(
+        ParameterSpec(
+            plan=ParameterPlan(
+                location='path', name='integration_id', style='simple', required=True
+            ),
+            codec=model_bindings.codec_1710,
+        ),
+    ),
+    security=security.OPERATION_371,
+)
+
+OPERATION_372: Final[
     OperationPlan[ListKnowledgeBasesApiV1KnowledgeBasesGetResponse]
 ] = OperationPlan(
     operation_id='list_knowledge_bases_api_v1_knowledge_bases_get',
@@ -13624,11 +13658,11 @@ OPERATION_371: Final[
     path='/api/v1/knowledge-bases',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1716),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1720),),
         (
-            model_branch('400', 'application/json', 'json', model_bindings.codec_1717),
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1718),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1719),
+            model_branch('400', 'application/json', 'json', model_bindings.codec_1721),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1722),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1723),
         ),
     ),
     parameters=(
@@ -13640,7 +13674,7 @@ OPERATION_371: Final[
                 explode=True,
                 kind='boolean',
             ),
-            codec=model_bindings.codec_1709,
+            codec=model_bindings.codec_1713,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -13650,19 +13684,19 @@ OPERATION_371: Final[
                 explode=True,
                 kind='boolean',
             ),
-            codec=model_bindings.codec_1710,
+            codec=model_bindings.codec_1714,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='query', name='name', style='form', explode=True
             ),
-            codec=model_bindings.codec_1711,
+            codec=model_bindings.codec_1715,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='query', name='search', style='form', explode=True
             ),
-            codec=model_bindings.codec_1712,
+            codec=model_bindings.codec_1716,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -13672,7 +13706,7 @@ OPERATION_371: Final[
                 explode=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_1713,
+            codec=model_bindings.codec_1717,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -13682,19 +13716,19 @@ OPERATION_371: Final[
                 explode=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_1714,
+            codec=model_bindings.codec_1718,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='query', name='cursor', style='form', explode=True
             ),
-            codec=model_bindings.codec_1715,
+            codec=model_bindings.codec_1719,
         ),
     ),
-    security=security.OPERATION_371,
+    security=security.OPERATION_372,
 )
 
-OPERATION_372: Final[
+OPERATION_373: Final[
     OperationPlan[CreateKbFromFilesApiV1KnowledgeBasesPostResponse]
 ] = OperationPlan(
     operation_id='create_kb_from_files_api_v1_knowledge_bases_post',
@@ -13702,11 +13736,11 @@ OPERATION_372: Final[
     path='/api/v1/knowledge-bases',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('202', 'application/json', 'json', model_bindings.codec_1720),),
+        (model_branch('202', 'application/json', 'json', model_bindings.codec_1724),),
         (
-            model_branch('400', 'application/json', 'json', model_bindings.codec_1721),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1722),
-            model_branch('503', 'application/json', 'json', model_bindings.codec_1723),
+            model_branch('400', 'application/json', 'json', model_bindings.codec_1725),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1726),
+            model_branch('503', 'application/json', 'json', model_bindings.codec_1727),
         ),
     ),
     body=RequestBody(
@@ -13716,42 +13750,42 @@ OPERATION_372: Final[
                 kind='multipart',
                 form=MultipartForm(
                     parts=(
-                        PartPlan('animation_type', codec=model_bindings.codec_2698),
+                        PartPlan('animation_type', codec=model_bindings.codec_2702),
                         PartPlan('archive', text=True),
                         PartPlan('archive_bytes', text=True),
                         PartPlan(
-                            'chunk_context_model', codec=model_bindings.codec_2699
+                            'chunk_context_model', codec=model_bindings.codec_2703
                         ),
-                        PartPlan('chunk_overlap', codec=model_bindings.codec_2700),
-                        PartPlan('chunk_size', codec=model_bindings.codec_2701),
-                        PartPlan('chunking_strategy', codec=model_bindings.codec_2702),
+                        PartPlan('chunk_overlap', codec=model_bindings.codec_2704),
+                        PartPlan('chunk_size', codec=model_bindings.codec_2705),
+                        PartPlan('chunking_strategy', codec=model_bindings.codec_2706),
                         PartPlan(
-                            'default_field_alphas', codec=model_bindings.codec_2703
+                            'default_field_alphas', codec=model_bindings.codec_2707
                         ),
                         PartPlan(
-                            'default_title_alpha', codec=model_bindings.codec_2704
+                            'default_title_alpha', codec=model_bindings.codec_2708
                         ),
-                        PartPlan('description', codec=model_bindings.codec_2705),
-                        PartPlan('embedding_model', codec=model_bindings.codec_2706),
+                        PartPlan('description', codec=model_bindings.codec_2709),
+                        PartPlan('embedding_model', codec=model_bindings.codec_2710),
                         PartPlan(
-                            'enable_llm_enrichment', codec=model_bindings.codec_2707
+                            'enable_llm_enrichment', codec=model_bindings.codec_2711
                         ),
-                        PartPlan('enrichment_schema', codec=model_bindings.codec_2708),
+                        PartPlan('enrichment_schema', codec=model_bindings.codec_2712),
                         PartPlan('files', repeated=True, text=True),
-                        PartPlan('group', codec=model_bindings.codec_2709),
-                        PartPlan('icon', codec=model_bindings.codec_2710),
-                        PartPlan('icon_color', codec=model_bindings.codec_2711),
-                        PartPlan('image_text_model', codec=model_bindings.codec_2712),
-                        PartPlan('kb_metadata', codec=model_bindings.codec_2713),
+                        PartPlan('group', codec=model_bindings.codec_2713),
+                        PartPlan('icon', codec=model_bindings.codec_2714),
+                        PartPlan('icon_color', codec=model_bindings.codec_2715),
+                        PartPlan('image_text_model', codec=model_bindings.codec_2716),
+                        PartPlan('kb_metadata', codec=model_bindings.codec_2717),
                         PartPlan(
-                            'multi_vector_fields', codec=model_bindings.codec_2714
+                            'multi_vector_fields', codec=model_bindings.codec_2718
                         ),
-                        PartPlan('name', codec=model_bindings.codec_2715),
-                        PartPlan('overlap_percentage', codec=model_bindings.codec_2716),
-                        PartPlan('reranker_model', codec=model_bindings.codec_2717),
-                        PartPlan('tags', codec=model_bindings.codec_2718),
-                        PartPlan('vector_db_type', codec=model_bindings.codec_2719),
-                        PartPlan('visibility', codec=model_bindings.codec_2720),
+                        PartPlan('name', codec=model_bindings.codec_2719),
+                        PartPlan('overlap_percentage', codec=model_bindings.codec_2720),
+                        PartPlan('reranker_model', codec=model_bindings.codec_2721),
+                        PartPlan('tags', codec=model_bindings.codec_2722),
+                        PartPlan('vector_db_type', codec=model_bindings.codec_2723),
+                        PartPlan('visibility', codec=model_bindings.codec_2724),
                     ),
                     additional=PartPlan('', 'json'),
                 ),
@@ -13760,10 +13794,10 @@ OPERATION_372: Final[
         default='multipart/form-data',
         required=True,
     ),
-    security=security.OPERATION_372,
+    security=security.OPERATION_373,
 )
 
-OPERATION_373: Final[
+OPERATION_374: Final[
     OperationPlan[
         GetKnowledgeBaseDeletionApiV1KnowledgeBasesDeletionsDeletionIdGetResponse
     ]
@@ -13773,10 +13807,10 @@ OPERATION_373: Final[
     path='/api/v1/knowledge-bases/deletions/{deletion_id}',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1725),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1729),),
         (
-            model_branch('404', 'application/json', 'json', model_bindings.codec_1726),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1727),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_1730),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1731),
         ),
     ),
     parameters=(
@@ -13784,13 +13818,13 @@ OPERATION_373: Final[
             plan=ParameterPlan(
                 location='path', name='deletion_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1724,
+            codec=model_bindings.codec_1728,
         ),
     ),
-    security=security.OPERATION_373,
+    security=security.OPERATION_374,
 )
 
-OPERATION_374: Final[
+OPERATION_375: Final[
     OperationPlan[CreateKnowledgeBaseFromDraftApiV1KnowledgeBasesFromDraftPostResponse]
 ] = OperationPlan(
     operation_id='create_knowledge_base_from_draft_api_v1_knowledge_bases_from_draft_post',
@@ -13798,13 +13832,13 @@ OPERATION_374: Final[
     path='/api/v1/knowledge-bases/from-draft',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('201', 'application/json', 'json', model_bindings.codec_1729),),
+        (model_branch('201', 'application/json', 'json', model_bindings.codec_1733),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1730),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_1731),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_1732),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1733),
-            model_branch('503', 'application/json', 'json', model_bindings.codec_1734),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1734),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_1735),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_1736),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1737),
+            model_branch('503', 'application/json', 'json', model_bindings.codec_1738),
         ),
     ),
     body=RequestBody(
@@ -13812,16 +13846,16 @@ OPERATION_374: Final[
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_1728,
+                codec=model_bindings.codec_1732,
             ),
         ),
         default='application/json',
         required=True,
     ),
-    security=security.OPERATION_374,
+    security=security.OPERATION_375,
 )
 
-OPERATION_375: Final[
+OPERATION_376: Final[
     OperationPlan[CreateKbFromUrlApiV1KnowledgeBasesFromUrlPostResponse]
 ] = OperationPlan(
     operation_id='create_kb_from_url_api_v1_knowledge_bases_from_url_post',
@@ -13829,11 +13863,11 @@ OPERATION_375: Final[
     path='/api/v1/knowledge-bases/from-url',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('202', 'application/json', 'json', model_bindings.codec_1736),),
+        (model_branch('202', 'application/json', 'json', model_bindings.codec_1740),),
         (
-            model_branch('400', 'application/json', 'json', model_bindings.codec_1737),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1738),
-            model_branch('503', 'application/json', 'json', model_bindings.codec_1739),
+            model_branch('400', 'application/json', 'json', model_bindings.codec_1741),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1742),
+            model_branch('503', 'application/json', 'json', model_bindings.codec_1743),
         ),
     ),
     body=RequestBody(
@@ -13841,7 +13875,7 @@ OPERATION_375: Final[
             BodyMedia(
                 media_type='application/x-www-form-urlencoded',
                 kind='form',
-                codec=model_bindings.codec_1735,
+                codec=model_bindings.codec_1739,
                 fields=(
                     FieldPlan('animation_type', 'string'),
                     FieldPlan('chunk_context_model', 'string'),
@@ -13877,10 +13911,10 @@ OPERATION_375: Final[
         default='application/x-www-form-urlencoded',
         required=True,
     ),
-    security=security.OPERATION_375,
+    security=security.OPERATION_376,
 )
 
-OPERATION_376: Final[
+OPERATION_377: Final[
     OperationPlan[
         GetMultipleKbMetadataSchemaApiV1KnowledgeBasesMetadataSchemaPostResponse
     ]
@@ -13890,11 +13924,11 @@ OPERATION_376: Final[
     path='/api/v1/knowledge-bases/metadata-schema',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1741),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1745),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1742),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_1743),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1744),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1746),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_1747),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1748),
         ),
     ),
     body=RequestBody(
@@ -13902,16 +13936,16 @@ OPERATION_376: Final[
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_1740,
+                codec=model_bindings.codec_1744,
             ),
         ),
         default='application/json',
         required=True,
     ),
-    security=security.OPERATION_376,
+    security=security.OPERATION_377,
 )
 
-OPERATION_377: Final[
+OPERATION_378: Final[
     OperationPlan[PreviewKnowledgeBaseApiV1KnowledgeBasesPreviewPostResponse]
 ] = OperationPlan(
     operation_id='preview_knowledge_base_api_v1_knowledge_bases_preview_post',
@@ -13920,10 +13954,10 @@ OPERATION_377: Final[
     servers=_SERVERS_0,
     responses=ResponseDecoder(
         (
-            model_branch('200', 'application/json', 'json', model_bindings.codec_1745),
-            model_branch('200', 'text/event-stream', 'text', model_bindings.codec_1746),
+            model_branch('200', 'application/json', 'json', model_bindings.codec_1749),
+            model_branch('200', 'text/event-stream', 'text', model_bindings.codec_1750),
         ),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_1747),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_1751),),
     ),
     body=RequestBody(
         media=(
@@ -13932,21 +13966,21 @@ OPERATION_377: Final[
                 kind='multipart',
                 form=MultipartForm(
                     parts=(
-                        PartPlan('chunk_overlap', codec=model_bindings.codec_2721),
-                        PartPlan('chunk_size', codec=model_bindings.codec_2722),
-                        PartPlan('chunking_strategy', codec=model_bindings.codec_2723),
+                        PartPlan('chunk_overlap', codec=model_bindings.codec_2725),
+                        PartPlan('chunk_size', codec=model_bindings.codec_2726),
+                        PartPlan('chunking_strategy', codec=model_bindings.codec_2727),
                         PartPlan(
-                            'enable_llm_enrichment', codec=model_bindings.codec_2724
+                            'enable_llm_enrichment', codec=model_bindings.codec_2728
                         ),
                         PartPlan('files', repeated=True, text=True),
-                        PartPlan('kb_metadata', codec=model_bindings.codec_2725),
+                        PartPlan('kb_metadata', codec=model_bindings.codec_2729),
                         PartPlan(
-                            'max_chunks_per_file', codec=model_bindings.codec_2726
+                            'max_chunks_per_file', codec=model_bindings.codec_2730
                         ),
-                        PartPlan('max_files', codec=model_bindings.codec_2727),
-                        PartPlan('overlap_percentage', codec=model_bindings.codec_2728),
-                        PartPlan('stream', codec=model_bindings.codec_2729),
-                        PartPlan('suggest_settings', codec=model_bindings.codec_2730),
+                        PartPlan('max_files', codec=model_bindings.codec_2731),
+                        PartPlan('overlap_percentage', codec=model_bindings.codec_2732),
+                        PartPlan('stream', codec=model_bindings.codec_2733),
+                        PartPlan('suggest_settings', codec=model_bindings.codec_2734),
                     ),
                     additional=PartPlan('', 'json'),
                 ),
@@ -13955,10 +13989,10 @@ OPERATION_377: Final[
         default='multipart/form-data',
         required=True,
     ),
-    security=security.OPERATION_377,
+    security=security.OPERATION_378,
 )
 
-OPERATION_378: Final[
+OPERATION_379: Final[
     OperationPlan[SearchMultipleKnowledgeBasesApiV1KnowledgeBasesSearchPostResponse]
 ] = OperationPlan(
     operation_id='search_multiple_knowledge_bases_api_v1_knowledge_bases_search_post',
@@ -13966,13 +14000,13 @@ OPERATION_378: Final[
     path='/api/v1/knowledge-bases/search',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1749),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1753),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1750),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_1751),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1752),
-            model_branch('500', 'application/json', 'json', model_bindings.codec_1753),
-            model_branch('504', 'application/json', 'json', model_bindings.codec_1754),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1754),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_1755),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1756),
+            model_branch('500', 'application/json', 'json', model_bindings.codec_1757),
+            model_branch('504', 'application/json', 'json', model_bindings.codec_1758),
         ),
     ),
     body=RequestBody(
@@ -13980,16 +14014,16 @@ OPERATION_378: Final[
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_1748,
+                codec=model_bindings.codec_1752,
             ),
         ),
         default='application/json',
         required=True,
     ),
-    security=security.OPERATION_378,
+    security=security.OPERATION_379,
 )
 
-OPERATION_379: Final[
+OPERATION_380: Final[
     OperationPlan[ListKnowledgeBaseTemplatesApiV1KnowledgeBasesTemplatesGetResponse]
 ] = OperationPlan(
     operation_id='list_knowledge_base_templates_api_v1_knowledge_bases_templates_get',
@@ -13997,8 +14031,8 @@ OPERATION_379: Final[
     path='/api/v1/knowledge-bases/templates',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1756),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_1757),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1760),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_1761),),
     ),
     parameters=(
         ParameterSpec(
@@ -14009,13 +14043,13 @@ OPERATION_379: Final[
                 explode=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_1755,
+            codec=model_bindings.codec_1759,
         ),
     ),
-    security=security.OPERATION_379,
+    security=security.OPERATION_380,
 )
 
-OPERATION_380: Final[
+OPERATION_381: Final[
     OperationPlan[
         PreviewWebsiteKnowledgeBaseApiV1KnowledgeBasesWebsitePreviewPostResponse
     ]
@@ -14025,15 +14059,15 @@ OPERATION_380: Final[
     path='/api/v1/knowledge-bases/website-preview',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1759),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_1760),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1763),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_1764),),
     ),
     body=RequestBody(
         media=(
             BodyMedia(
                 media_type='application/x-www-form-urlencoded',
                 kind='form',
-                codec=model_bindings.codec_1758,
+                codec=model_bindings.codec_1762,
                 fields=(
                     FieldPlan('chunk_overlap', 'integer'),
                     FieldPlan('chunk_size', 'integer'),
@@ -14055,10 +14089,10 @@ OPERATION_380: Final[
         default='application/x-www-form-urlencoded',
         required=True,
     ),
-    security=security.OPERATION_380,
+    security=security.OPERATION_381,
 )
 
-OPERATION_381: Final[
+OPERATION_382: Final[
     OperationPlan[DeleteKnowledgeBaseApiV1KnowledgeBasesKnowledgeBaseIdDeleteResponse]
 ] = OperationPlan(
     operation_id='delete_knowledge_base_api_v1_knowledge_bases__knowledge_base_id__delete',
@@ -14068,10 +14102,10 @@ OPERATION_381: Final[
     responses=ResponseDecoder(
         (empty_branch('204'),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1762),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_1763),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_1764),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1765),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1766),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_1767),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_1768),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1769),
         ),
     ),
     parameters=(
@@ -14079,13 +14113,13 @@ OPERATION_381: Final[
             plan=ParameterPlan(
                 location='path', name='knowledge_base_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1761,
+            codec=model_bindings.codec_1765,
         ),
     ),
-    security=security.OPERATION_381,
+    security=security.OPERATION_382,
 )
 
-OPERATION_382: Final[
+OPERATION_383: Final[
     OperationPlan[GetKnowledgeBaseApiV1KnowledgeBasesKnowledgeBaseIdGetResponse]
 ] = OperationPlan(
     operation_id='get_knowledge_base_api_v1_knowledge_bases__knowledge_base_id__get',
@@ -14093,11 +14127,11 @@ OPERATION_382: Final[
     path='/api/v1/knowledge-bases/{knowledge_base_id}',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1767),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1771),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1768),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_1769),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1770),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1772),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_1773),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1774),
         ),
     ),
     parameters=(
@@ -14105,13 +14139,13 @@ OPERATION_382: Final[
             plan=ParameterPlan(
                 location='path', name='knowledge_base_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1766,
+            codec=model_bindings.codec_1770,
         ),
     ),
-    security=security.OPERATION_382,
+    security=security.OPERATION_383,
 )
 
-OPERATION_383: Final[
+OPERATION_384: Final[
     OperationPlan[UpdateKnowledgeBaseApiV1KnowledgeBasesKnowledgeBaseIdPatchResponse]
 ] = OperationPlan(
     operation_id='update_knowledge_base_api_v1_knowledge_bases__knowledge_base_id__patch',
@@ -14119,14 +14153,14 @@ OPERATION_383: Final[
     path='/api/v1/knowledge-bases/{knowledge_base_id}',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1773),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1777),),
         (
-            model_branch('400', 'application/json', 'json', model_bindings.codec_1774),
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1775),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_1776),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_1777),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1778),
-            model_branch('503', 'application/json', 'json', model_bindings.codec_1779),
+            model_branch('400', 'application/json', 'json', model_bindings.codec_1778),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1779),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_1780),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_1781),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1782),
+            model_branch('503', 'application/json', 'json', model_bindings.codec_1783),
         ),
     ),
     parameters=(
@@ -14134,7 +14168,7 @@ OPERATION_383: Final[
             plan=ParameterPlan(
                 location='path', name='knowledge_base_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1771,
+            codec=model_bindings.codec_1775,
         ),
     ),
     body=RequestBody(
@@ -14142,16 +14176,16 @@ OPERATION_383: Final[
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_1772,
+                codec=model_bindings.codec_1776,
             ),
         ),
         default='application/json',
         required=True,
     ),
-    security=security.OPERATION_383,
+    security=security.OPERATION_384,
 )
 
-OPERATION_384: Final[
+OPERATION_385: Final[
     OperationPlan[
         GetChunkDetailsApiV1KnowledgeBasesKnowledgeBaseIdChunksChunkIdGetResponse
     ]
@@ -14161,11 +14195,11 @@ OPERATION_384: Final[
     path='/api/v1/knowledge-bases/{knowledge_base_id}/chunks/{chunk_id}',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1782),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1786),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1783),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_1784),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1785),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1787),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_1788),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1789),
         ),
     ),
     parameters=(
@@ -14173,19 +14207,19 @@ OPERATION_384: Final[
             plan=ParameterPlan(
                 location='path', name='knowledge_base_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1780,
+            codec=model_bindings.codec_1784,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='path', name='chunk_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1781,
+            codec=model_bindings.codec_1785,
         ),
     ),
-    security=security.OPERATION_384,
+    security=security.OPERATION_385,
 )
 
-OPERATION_385: Final[
+OPERATION_386: Final[
     OperationPlan[BrowseKbContentApiV1KnowledgeBasesKnowledgeBaseIdContentGetResponse]
 ] = OperationPlan(
     operation_id='browse_kb_content_api_v1_knowledge_bases__knowledge_base_id__content_get',
@@ -14193,12 +14227,12 @@ OPERATION_385: Final[
     path='/api/v1/knowledge-bases/{knowledge_base_id}/content',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1791),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1795),),
         (
-            model_branch('400', 'application/json', 'json', model_bindings.codec_1792),
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1793),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_1794),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1795),
+            model_branch('400', 'application/json', 'json', model_bindings.codec_1796),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1797),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_1798),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1799),
         ),
     ),
     parameters=(
@@ -14206,7 +14240,7 @@ OPERATION_385: Final[
             plan=ParameterPlan(
                 location='path', name='knowledge_base_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1786,
+            codec=model_bindings.codec_1790,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -14216,7 +14250,7 @@ OPERATION_385: Final[
                 explode=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_1787,
+            codec=model_bindings.codec_1791,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -14226,25 +14260,25 @@ OPERATION_385: Final[
                 explode=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_1788,
+            codec=model_bindings.codec_1792,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='query', name='source_file', style='form', explode=True
             ),
-            codec=model_bindings.codec_1789,
+            codec=model_bindings.codec_1793,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='query', name='cursor', style='form', explode=True
             ),
-            codec=model_bindings.codec_1790,
+            codec=model_bindings.codec_1794,
         ),
     ),
-    security=security.OPERATION_385,
+    security=security.OPERATION_386,
 )
 
-OPERATION_386: Final[
+OPERATION_387: Final[
     OperationPlan[ListKbDocumentsApiV1KnowledgeBasesKnowledgeBaseIdDocumentsGetResponse]
 ] = OperationPlan(
     operation_id='list_kb_documents_api_v1_knowledge_bases__knowledge_base_id__documents_get',
@@ -14252,11 +14286,11 @@ OPERATION_386: Final[
     path='/api/v1/knowledge-bases/{knowledge_base_id}/documents',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1799),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1803),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1800),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_1801),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1802),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1804),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_1805),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1806),
         ),
     ),
     parameters=(
@@ -14264,7 +14298,7 @@ OPERATION_386: Final[
             plan=ParameterPlan(
                 location='path', name='knowledge_base_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1796,
+            codec=model_bindings.codec_1800,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -14274,19 +14308,19 @@ OPERATION_386: Final[
                 explode=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_1797,
+            codec=model_bindings.codec_1801,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='query', name='cursor', style='form', explode=True
             ),
-            codec=model_bindings.codec_1798,
+            codec=model_bindings.codec_1802,
         ),
     ),
-    security=security.OPERATION_386,
+    security=security.OPERATION_387,
 )
 
-OPERATION_387: Final[
+OPERATION_388: Final[
     OperationPlan[
         UploadKbDocumentsApiV1KnowledgeBasesKnowledgeBaseIdDocumentsPostResponse
     ]
@@ -14296,14 +14330,14 @@ OPERATION_387: Final[
     path='/api/v1/knowledge-bases/{knowledge_base_id}/documents',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('202', 'application/json', 'json', model_bindings.codec_1804),),
+        (model_branch('202', 'application/json', 'json', model_bindings.codec_1808),),
         (
-            model_branch('400', 'application/json', 'json', model_bindings.codec_1805),
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1806),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_1807),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_1808),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1809),
-            model_branch('503', 'application/json', 'json', model_bindings.codec_1810),
+            model_branch('400', 'application/json', 'json', model_bindings.codec_1809),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1810),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_1811),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_1812),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1813),
+            model_branch('503', 'application/json', 'json', model_bindings.codec_1814),
         ),
     ),
     parameters=(
@@ -14311,7 +14345,7 @@ OPERATION_387: Final[
             plan=ParameterPlan(
                 location='path', name='knowledge_base_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1803,
+            codec=model_bindings.codec_1807,
         ),
     ),
     body=RequestBody(
@@ -14322,7 +14356,7 @@ OPERATION_387: Final[
                 form=MultipartForm(
                     parts=(
                         PartPlan('files', repeated=True, text=True),
-                        PartPlan('replacement', codec=model_bindings.codec_2731),
+                        PartPlan('replacement', codec=model_bindings.codec_2735),
                     ),
                     additional=PartPlan('', 'json'),
                 ),
@@ -14331,10 +14365,10 @@ OPERATION_387: Final[
         default='multipart/form-data',
         required=True,
     ),
-    security=security.OPERATION_387,
+    security=security.OPERATION_388,
 )
 
-OPERATION_388: Final[
+OPERATION_389: Final[
     OperationPlan[ListKbFilesApiV1KnowledgeBasesKnowledgeBaseIdFilesGetResponse]
 ] = OperationPlan(
     operation_id='list_kb_files_api_v1_knowledge_bases__knowledge_base_id__files_get',
@@ -14342,11 +14376,11 @@ OPERATION_388: Final[
     path='/api/v1/knowledge-bases/{knowledge_base_id}/files',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1814),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1818),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1815),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_1816),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1817),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1819),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_1820),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1821),
         ),
     ),
     parameters=(
@@ -14354,7 +14388,7 @@ OPERATION_388: Final[
             plan=ParameterPlan(
                 location='path', name='knowledge_base_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1811,
+            codec=model_bindings.codec_1815,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -14364,19 +14398,19 @@ OPERATION_388: Final[
                 explode=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_1812,
+            codec=model_bindings.codec_1816,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='query', name='after', style='form', explode=True
             ),
-            codec=model_bindings.codec_1813,
+            codec=model_bindings.codec_1817,
         ),
     ),
-    security=security.OPERATION_388,
+    security=security.OPERATION_389,
 )
 
-OPERATION_389: Final[
+OPERATION_390: Final[
     OperationPlan[
         GetKbMetadataSchemaApiV1KnowledgeBasesKnowledgeBaseIdMetadataSchemaGetResponse
     ]
@@ -14386,11 +14420,11 @@ OPERATION_389: Final[
     path='/api/v1/knowledge-bases/{knowledge_base_id}/metadata-schema',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1820),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1824),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1821),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_1822),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1823),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1825),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_1826),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1827),
         ),
     ),
     parameters=(
@@ -14398,7 +14432,7 @@ OPERATION_389: Final[
             plan=ParameterPlan(
                 location='path', name='knowledge_base_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1818,
+            codec=model_bindings.codec_1822,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -14408,13 +14442,13 @@ OPERATION_389: Final[
                 explode=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_1819,
+            codec=model_bindings.codec_1823,
         ),
     ),
-    security=security.OPERATION_389,
+    security=security.OPERATION_390,
 )
 
-OPERATION_390: Final[
+OPERATION_391: Final[
     OperationPlan[
         RefreshKnowledgeBaseApiV1KnowledgeBasesKnowledgeBaseIdRefreshPostResponse
     ]
@@ -14424,15 +14458,15 @@ OPERATION_390: Final[
     path='/api/v1/knowledge-bases/{knowledge_base_id}/refresh',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('202', 'application/json', 'json', model_bindings.codec_1825),),
+        (model_branch('202', 'application/json', 'json', model_bindings.codec_1829),),
         (
-            model_branch('400', 'application/json', 'json', model_bindings.codec_1826),
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1827),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_1828),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_1829),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1830),
-            model_branch('500', 'application/json', 'json', model_bindings.codec_1831),
-            model_branch('503', 'application/json', 'json', model_bindings.codec_1832),
+            model_branch('400', 'application/json', 'json', model_bindings.codec_1830),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1831),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_1832),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_1833),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1834),
+            model_branch('500', 'application/json', 'json', model_bindings.codec_1835),
+            model_branch('503', 'application/json', 'json', model_bindings.codec_1836),
         ),
     ),
     parameters=(
@@ -14440,13 +14474,13 @@ OPERATION_390: Final[
             plan=ParameterPlan(
                 location='path', name='knowledge_base_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1824,
+            codec=model_bindings.codec_1828,
         ),
     ),
-    security=security.OPERATION_390,
+    security=security.OPERATION_391,
 )
 
-OPERATION_391: Final[
+OPERATION_392: Final[
     OperationPlan[
         ReindexKnowledgeBaseApiV1KnowledgeBasesKnowledgeBaseIdReindexPostResponse
     ]
@@ -14456,15 +14490,15 @@ OPERATION_391: Final[
     path='/api/v1/knowledge-bases/{knowledge_base_id}/reindex',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('202', 'application/json', 'json', model_bindings.codec_1834),),
+        (model_branch('202', 'application/json', 'json', model_bindings.codec_1838),),
         (
-            model_branch('400', 'application/json', 'json', model_bindings.codec_1835),
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1836),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_1837),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_1838),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1839),
-            model_branch('500', 'application/json', 'json', model_bindings.codec_1840),
-            model_branch('503', 'application/json', 'json', model_bindings.codec_1841),
+            model_branch('400', 'application/json', 'json', model_bindings.codec_1839),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1840),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_1841),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_1842),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1843),
+            model_branch('500', 'application/json', 'json', model_bindings.codec_1844),
+            model_branch('503', 'application/json', 'json', model_bindings.codec_1845),
         ),
     ),
     parameters=(
@@ -14472,13 +14506,13 @@ OPERATION_391: Final[
             plan=ParameterPlan(
                 location='path', name='knowledge_base_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1833,
+            codec=model_bindings.codec_1837,
         ),
     ),
-    security=security.OPERATION_391,
+    security=security.OPERATION_392,
 )
 
-OPERATION_392: Final[
+OPERATION_393: Final[
     OperationPlan[
         SearchKnowledgeBaseApiV1KnowledgeBasesKnowledgeBaseIdSearchPostResponse
     ]
@@ -14488,13 +14522,13 @@ OPERATION_392: Final[
     path='/api/v1/knowledge-bases/{knowledge_base_id}/search',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1844),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1848),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1845),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_1846),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1847),
-            model_branch('500', 'application/json', 'json', model_bindings.codec_1848),
-            model_branch('504', 'application/json', 'json', model_bindings.codec_1849),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1849),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_1850),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1851),
+            model_branch('500', 'application/json', 'json', model_bindings.codec_1852),
+            model_branch('504', 'application/json', 'json', model_bindings.codec_1853),
         ),
     ),
     parameters=(
@@ -14502,7 +14536,7 @@ OPERATION_392: Final[
             plan=ParameterPlan(
                 location='path', name='knowledge_base_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1842,
+            codec=model_bindings.codec_1846,
         ),
     ),
     body=RequestBody(
@@ -14510,16 +14544,16 @@ OPERATION_392: Final[
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_1843,
+                codec=model_bindings.codec_1847,
             ),
         ),
         default='application/json',
         required=True,
     ),
-    security=security.OPERATION_392,
+    security=security.OPERATION_393,
 )
 
-OPERATION_393: Final[
+OPERATION_394: Final[
     OperationPlan[
         ListKnowledgeBaseSourcesApiV1KnowledgeBasesKnowledgeBaseIdSourcesGetResponse
     ]
@@ -14529,12 +14563,12 @@ OPERATION_393: Final[
     path='/api/v1/knowledge-bases/{knowledge_base_id}/sources',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1853),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1857),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1854),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_1855),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_1856),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1857),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1858),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_1859),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_1860),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1861),
         ),
     ),
     parameters=(
@@ -14542,7 +14576,7 @@ OPERATION_393: Final[
             plan=ParameterPlan(
                 location='path', name='knowledge_base_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1850,
+            codec=model_bindings.codec_1854,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -14552,19 +14586,19 @@ OPERATION_393: Final[
                 explode=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_1851,
+            codec=model_bindings.codec_1855,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='query', name='after', style='form', explode=True
             ),
-            codec=model_bindings.codec_1852,
+            codec=model_bindings.codec_1856,
         ),
     ),
-    security=security.OPERATION_393,
+    security=security.OPERATION_394,
 )
 
-OPERATION_394: Final[
+OPERATION_395: Final[
     OperationPlan[
         RetryFailedSourcesApiV1KnowledgeBasesKnowledgeBaseIdSourcesRetryPostResponse
     ]
@@ -14574,13 +14608,13 @@ OPERATION_394: Final[
     path='/api/v1/knowledge-bases/{knowledge_base_id}/sources/retry',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('202', 'application/json', 'json', model_bindings.codec_1860),),
+        (model_branch('202', 'application/json', 'json', model_bindings.codec_1864),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1861),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_1862),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_1863),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1864),
-            model_branch('503', 'application/json', 'json', model_bindings.codec_1865),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1865),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_1866),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_1867),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1868),
+            model_branch('503', 'application/json', 'json', model_bindings.codec_1869),
         ),
     ),
     parameters=(
@@ -14588,7 +14622,7 @@ OPERATION_394: Final[
             plan=ParameterPlan(
                 location='path', name='knowledge_base_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1858,
+            codec=model_bindings.codec_1862,
         ),
     ),
     body=RequestBody(
@@ -14596,16 +14630,16 @@ OPERATION_394: Final[
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_1859,
+                codec=model_bindings.codec_1863,
             ),
         ),
         default='application/json',
         required=True,
     ),
-    security=security.OPERATION_394,
+    security=security.OPERATION_395,
 )
 
-OPERATION_395: Final[
+OPERATION_396: Final[
     OperationPlan[
         RemoveRetainedSourceApiV1KnowledgeBasesKnowledgeBaseIdSourcesDocumentIdDeleteResponse
     ]
@@ -14617,10 +14651,10 @@ OPERATION_395: Final[
     responses=ResponseDecoder(
         (empty_branch('204'),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1869),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_1870),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_1871),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1872),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1873),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_1874),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_1875),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1876),
         ),
     ),
     parameters=(
@@ -14628,13 +14662,13 @@ OPERATION_395: Final[
             plan=ParameterPlan(
                 location='path', name='knowledge_base_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1866,
+            codec=model_bindings.codec_1870,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='path', name='document_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1867,
+            codec=model_bindings.codec_1871,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -14644,13 +14678,13 @@ OPERATION_395: Final[
                 explode=True,
                 required=True,
             ),
-            codec=model_bindings.codec_1868,
+            codec=model_bindings.codec_1872,
         ),
     ),
-    security=security.OPERATION_395,
+    security=security.OPERATION_396,
 )
 
-OPERATION_396: Final[
+OPERATION_397: Final[
     OperationPlan[AutocompletePromptApiV1LlmAutocompletePostResponse]
 ] = OperationPlan(
     operation_id='autocomplete_prompt_api_v1_llm_autocomplete_post',
@@ -14658,33 +14692,7 @@ OPERATION_396: Final[
     path='/api/v1/llm/autocomplete',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1874),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_1875),),
-    ),
-    body=RequestBody(
-        media=(
-            BodyMedia(
-                media_type='application/json',
-                kind='json',
-                codec=model_bindings.codec_1873,
-            ),
-        ),
-        default='application/json',
-        required=True,
-    ),
-    security=security.OPERATION_396,
-)
-
-OPERATION_397: Final[OperationPlan[LlmChatApiV1LlmChatPostResponse]] = OperationPlan(
-    operation_id='llm_chat_api_v1_llm_chat_post',
-    method='POST',
-    path='/api/v1/llm/chat',
-    servers=_SERVERS_0,
-    responses=ResponseDecoder(
-        (
-            model_branch('200', 'application/json', 'json', model_bindings.codec_1877),
-            model_branch('200', 'text/event-stream', 'text', model_bindings.codec_1878),
-        ),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1878),),
         (model_branch('422', 'application/json', 'json', model_bindings.codec_1879),),
     ),
     body=RequestBody(
@@ -14692,7 +14700,7 @@ OPERATION_397: Final[OperationPlan[LlmChatApiV1LlmChatPostResponse]] = Operation
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_1876,
+                codec=model_bindings.codec_1877,
             ),
         ),
         default='application/json',
@@ -14701,7 +14709,33 @@ OPERATION_397: Final[OperationPlan[LlmChatApiV1LlmChatPostResponse]] = Operation
     security=security.OPERATION_397,
 )
 
-OPERATION_398: Final[OperationPlan[GetLlmConfigurationsApiV1LlmConfigGetResponse]] = (
+OPERATION_398: Final[OperationPlan[LlmChatApiV1LlmChatPostResponse]] = OperationPlan(
+    operation_id='llm_chat_api_v1_llm_chat_post',
+    method='POST',
+    path='/api/v1/llm/chat',
+    servers=_SERVERS_0,
+    responses=ResponseDecoder(
+        (
+            model_branch('200', 'application/json', 'json', model_bindings.codec_1881),
+            model_branch('200', 'text/event-stream', 'text', model_bindings.codec_1882),
+        ),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_1883),),
+    ),
+    body=RequestBody(
+        media=(
+            BodyMedia(
+                media_type='application/json',
+                kind='json',
+                codec=model_bindings.codec_1880,
+            ),
+        ),
+        default='application/json',
+        required=True,
+    ),
+    security=security.OPERATION_398,
+)
+
+OPERATION_399: Final[OperationPlan[GetLlmConfigurationsApiV1LlmConfigGetResponse]] = (
     OperationPlan(
         operation_id='get_llm_configurations_api_v1_llm_config_get',
         method='GET',
@@ -14710,16 +14744,16 @@ OPERATION_398: Final[OperationPlan[GetLlmConfigurationsApiV1LlmConfigGetResponse
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_1880
+                    '200', 'application/json', 'json', model_bindings.codec_1884
                 ),
             ),
             (),
         ),
-        security=security.OPERATION_398,
+        security=security.OPERATION_399,
     )
 )
 
-OPERATION_399: Final[OperationPlan[SaveLlmConfigurationApiV1LlmConfigPostResponse]] = (
+OPERATION_400: Final[OperationPlan[SaveLlmConfigurationApiV1LlmConfigPostResponse]] = (
     OperationPlan(
         operation_id='save_llm_configuration_api_v1_llm_config_post',
         method='POST',
@@ -14728,12 +14762,12 @@ OPERATION_399: Final[OperationPlan[SaveLlmConfigurationApiV1LlmConfigPostRespons
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_1882
+                    '200', 'application/json', 'json', model_bindings.codec_1886
                 ),
             ),
             (
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_1883
+                    '422', 'application/json', 'json', model_bindings.codec_1887
                 ),
             ),
         ),
@@ -14742,17 +14776,17 @@ OPERATION_399: Final[OperationPlan[SaveLlmConfigurationApiV1LlmConfigPostRespons
                 BodyMedia(
                     media_type='application/json',
                     kind='json',
-                    codec=model_bindings.codec_1881,
+                    codec=model_bindings.codec_1885,
                 ),
             ),
             default='application/json',
             required=True,
         ),
-        security=security.OPERATION_399,
+        security=security.OPERATION_400,
     )
 )
 
-OPERATION_400: Final[
+OPERATION_401: Final[
     OperationPlan[SetLlmModelAvailabilityApiV1LlmConfigAvailabilityPutResponse]
 ] = OperationPlan(
     operation_id='set_llm_model_availability_api_v1_llm_config_availability_put',
@@ -14760,40 +14794,15 @@ OPERATION_400: Final[
     path='/api/v1/llm/config/availability',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1885),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_1886),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1889),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_1890),),
     ),
     body=RequestBody(
         media=(
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_1884,
-            ),
-        ),
-        default='application/json',
-        required=True,
-    ),
-    security=security.OPERATION_400,
-)
-
-OPERATION_401: Final[
-    OperationPlan[SetLlmCouncilDefaultApiV1LlmConfigCouncilDefaultPutResponse]
-] = OperationPlan(
-    operation_id='set_llm_council_default_api_v1_llm_config_council_default_put',
-    method='PUT',
-    path='/api/v1/llm/config/council-default',
-    servers=_SERVERS_0,
-    responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1888),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_1889),),
-    ),
-    body=RequestBody(
-        media=(
-            BodyMedia(
-                media_type='application/json',
-                kind='json',
-                codec=model_bindings.codec_1887,
+                codec=model_bindings.codec_1888,
             ),
         ),
         default='application/json',
@@ -14803,22 +14812,22 @@ OPERATION_401: Final[
 )
 
 OPERATION_402: Final[
-    OperationPlan[SetDecisionDefaultApiV1LlmConfigDecisionDefaultPutResponse]
+    OperationPlan[SetLlmCouncilDefaultApiV1LlmConfigCouncilDefaultPutResponse]
 ] = OperationPlan(
-    operation_id='set_decision_default_api_v1_llm_config_decision_default_put',
+    operation_id='set_llm_council_default_api_v1_llm_config_council_default_put',
     method='PUT',
-    path='/api/v1/llm/config/decision-default',
+    path='/api/v1/llm/config/council-default',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1891),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_1892),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1892),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_1893),),
     ),
     body=RequestBody(
         media=(
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_1890,
+                codec=model_bindings.codec_1891,
             ),
         ),
         default='application/json',
@@ -14828,22 +14837,22 @@ OPERATION_402: Final[
 )
 
 OPERATION_403: Final[
-    OperationPlan[SetLlmDefaultModelApiV1LlmConfigDefaultModelPutResponse]
+    OperationPlan[SetDecisionDefaultApiV1LlmConfigDecisionDefaultPutResponse]
 ] = OperationPlan(
-    operation_id='set_llm_default_model_api_v1_llm_config_default_model_put',
+    operation_id='set_decision_default_api_v1_llm_config_decision_default_put',
     method='PUT',
-    path='/api/v1/llm/config/default-model',
+    path='/api/v1/llm/config/decision-default',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1894),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_1895),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1895),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_1896),),
     ),
     body=RequestBody(
         media=(
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_1893,
+                codec=model_bindings.codec_1894,
             ),
         ),
         default='application/json',
@@ -14853,24 +14862,22 @@ OPERATION_403: Final[
 )
 
 OPERATION_404: Final[
-    OperationPlan[
-        SetLlmEmbeddingModelAvailabilityApiV1LlmConfigEmbeddingAvailabilityPutResponse
-    ]
+    OperationPlan[SetLlmDefaultModelApiV1LlmConfigDefaultModelPutResponse]
 ] = OperationPlan(
-    operation_id='set_llm_embedding_model_availability_api_v1_llm_config_embedding_availability_put',
+    operation_id='set_llm_default_model_api_v1_llm_config_default_model_put',
     method='PUT',
-    path='/api/v1/llm/config/embedding-availability',
+    path='/api/v1/llm/config/default-model',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1897),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_1898),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1898),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_1899),),
     ),
     body=RequestBody(
         media=(
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_1896,
+                codec=model_bindings.codec_1897,
             ),
         ),
         default='application/json',
@@ -14880,22 +14887,24 @@ OPERATION_404: Final[
 )
 
 OPERATION_405: Final[
-    OperationPlan[SetLlmHelperModelsApiV1LlmConfigHelperModelsPutResponse]
+    OperationPlan[
+        SetLlmEmbeddingModelAvailabilityApiV1LlmConfigEmbeddingAvailabilityPutResponse
+    ]
 ] = OperationPlan(
-    operation_id='set_llm_helper_models_api_v1_llm_config_helper_models_put',
+    operation_id='set_llm_embedding_model_availability_api_v1_llm_config_embedding_availability_put',
     method='PUT',
-    path='/api/v1/llm/config/helper-models',
+    path='/api/v1/llm/config/embedding-availability',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1900),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_1901),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1901),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_1902),),
     ),
     body=RequestBody(
         media=(
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_1899,
+                codec=model_bindings.codec_1900,
             ),
         ),
         default='application/json',
@@ -14905,6 +14914,31 @@ OPERATION_405: Final[
 )
 
 OPERATION_406: Final[
+    OperationPlan[SetLlmHelperModelsApiV1LlmConfigHelperModelsPutResponse]
+] = OperationPlan(
+    operation_id='set_llm_helper_models_api_v1_llm_config_helper_models_put',
+    method='PUT',
+    path='/api/v1/llm/config/helper-models',
+    servers=_SERVERS_0,
+    responses=ResponseDecoder(
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1904),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_1905),),
+    ),
+    body=RequestBody(
+        media=(
+            BodyMedia(
+                media_type='application/json',
+                kind='json',
+                codec=model_bindings.codec_1903,
+            ),
+        ),
+        default='application/json',
+        required=True,
+    ),
+    security=security.OPERATION_406,
+)
+
+OPERATION_407: Final[
     OperationPlan[
         SetLlmImageGenerationDefaultApiV1LlmConfigImageGenerationDefaultPutResponse
     ]
@@ -14914,24 +14948,24 @@ OPERATION_406: Final[
     path='/api/v1/llm/config/image-generation-default',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1903),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_1904),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1907),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_1908),),
     ),
     body=RequestBody(
         media=(
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_1902,
+                codec=model_bindings.codec_1906,
             ),
         ),
         default='application/json',
         required=True,
     ),
-    security=security.OPERATION_406,
+    security=security.OPERATION_407,
 )
 
-OPERATION_407: Final[OperationPlan[SetLlmKeyModeApiV1LlmConfigModePutResponse]] = (
+OPERATION_408: Final[OperationPlan[SetLlmKeyModeApiV1LlmConfigModePutResponse]] = (
     OperationPlan(
         operation_id='set_llm_key_mode_api_v1_llm_config_mode_put',
         method='PUT',
@@ -14940,12 +14974,12 @@ OPERATION_407: Final[OperationPlan[SetLlmKeyModeApiV1LlmConfigModePutResponse]] 
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_1906
+                    '200', 'application/json', 'json', model_bindings.codec_1910
                 ),
             ),
             (
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_1907
+                    '422', 'application/json', 'json', model_bindings.codec_1911
                 ),
             ),
         ),
@@ -14954,17 +14988,17 @@ OPERATION_407: Final[OperationPlan[SetLlmKeyModeApiV1LlmConfigModePutResponse]] 
                 BodyMedia(
                     media_type='application/json',
                     kind='json',
-                    codec=model_bindings.codec_1905,
+                    codec=model_bindings.codec_1909,
                 ),
             ),
             default='application/json',
             required=True,
         ),
-        security=security.OPERATION_407,
+        security=security.OPERATION_408,
     )
 )
 
-OPERATION_408: Final[
+OPERATION_409: Final[
     OperationPlan[GetLlmModelOptionsApiV1LlmConfigModelOptionsGetResponse]
 ] = OperationPlan(
     operation_id='get_llm_model_options_api_v1_llm_config_model_options_get',
@@ -14972,8 +15006,8 @@ OPERATION_408: Final[
     path='/api/v1/llm/config/model-options',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1910),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_1911),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1914),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_1915),),
     ),
     parameters=(
         ParameterSpec(
@@ -14984,63 +15018,24 @@ OPERATION_408: Final[
                 explode=True,
                 kind='boolean',
             ),
-            codec=model_bindings.codec_1908,
+            codec=model_bindings.codec_1912,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='query', name='category', style='form', explode=True
             ),
-            codec=model_bindings.codec_1909,
+            codec=model_bindings.codec_1913,
         ),
-    ),
-    security=security.OPERATION_408,
-)
-
-OPERATION_409: Final[
-    OperationPlan[DiscoverLlmModelOptionsApiV1LlmConfigModelOptionsDiscoverPostResponse]
-] = OperationPlan(
-    operation_id='discover_llm_model_options_api_v1_llm_config_model_options_discover_post',
-    method='POST',
-    path='/api/v1/llm/config/model-options/discover',
-    servers=_SERVERS_0,
-    responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1913),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_1914),),
-    ),
-    body=RequestBody(
-        media=(
-            BodyMedia(
-                media_type='application/json',
-                kind='json',
-                codec=model_bindings.codec_1912,
-            ),
-        ),
-        default='application/json',
-        required=True,
     ),
     security=security.OPERATION_409,
 )
 
 OPERATION_410: Final[
-    OperationPlan[GetPdfVisionSettingsApiV1LlmConfigPdfVisionGetResponse]
+    OperationPlan[DiscoverLlmModelOptionsApiV1LlmConfigModelOptionsDiscoverPostResponse]
 ] = OperationPlan(
-    operation_id='get_pdf_vision_settings_api_v1_llm_config_pdf_vision_get',
-    method='GET',
-    path='/api/v1/llm/config/pdf-vision',
-    servers=_SERVERS_0,
-    responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1915),),
-        (),
-    ),
-    security=security.OPERATION_410,
-)
-
-OPERATION_411: Final[
-    OperationPlan[SetPdfVisionSettingsApiV1LlmConfigPdfVisionPutResponse]
-] = OperationPlan(
-    operation_id='set_pdf_vision_settings_api_v1_llm_config_pdf_vision_put',
-    method='PUT',
-    path='/api/v1/llm/config/pdf-vision',
+    operation_id='discover_llm_model_options_api_v1_llm_config_model_options_discover_post',
+    method='POST',
+    path='/api/v1/llm/config/model-options/discover',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
         (model_branch('200', 'application/json', 'json', model_bindings.codec_1917),),
@@ -15057,10 +15052,49 @@ OPERATION_411: Final[
         default='application/json',
         required=True,
     ),
+    security=security.OPERATION_410,
+)
+
+OPERATION_411: Final[
+    OperationPlan[GetPdfVisionSettingsApiV1LlmConfigPdfVisionGetResponse]
+] = OperationPlan(
+    operation_id='get_pdf_vision_settings_api_v1_llm_config_pdf_vision_get',
+    method='GET',
+    path='/api/v1/llm/config/pdf-vision',
+    servers=_SERVERS_0,
+    responses=ResponseDecoder(
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1919),),
+        (),
+    ),
     security=security.OPERATION_411,
 )
 
-OPERATION_412: Final[OperationPlan[TestApiKeyApiV1LlmConfigTestKeyPostResponse]] = (
+OPERATION_412: Final[
+    OperationPlan[SetPdfVisionSettingsApiV1LlmConfigPdfVisionPutResponse]
+] = OperationPlan(
+    operation_id='set_pdf_vision_settings_api_v1_llm_config_pdf_vision_put',
+    method='PUT',
+    path='/api/v1/llm/config/pdf-vision',
+    servers=_SERVERS_0,
+    responses=ResponseDecoder(
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1921),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_1922),),
+    ),
+    body=RequestBody(
+        media=(
+            BodyMedia(
+                media_type='application/json',
+                kind='json',
+                codec=model_bindings.codec_1920,
+            ),
+        ),
+        default='application/json',
+        required=True,
+    ),
+    security=security.OPERATION_412,
+)
+
+OPERATION_413: Final[OperationPlan[TestApiKeyApiV1LlmConfigTestKeyPostResponse]] = (
     OperationPlan(
         operation_id='test_api_key_api_v1_llm_config_test_key_post',
         method='POST',
@@ -15069,12 +15103,12 @@ OPERATION_412: Final[OperationPlan[TestApiKeyApiV1LlmConfigTestKeyPostResponse]]
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_1920
+                    '200', 'application/json', 'json', model_bindings.codec_1924
                 ),
             ),
             (
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_1921
+                    '422', 'application/json', 'json', model_bindings.codec_1925
                 ),
             ),
         ),
@@ -15083,17 +15117,17 @@ OPERATION_412: Final[OperationPlan[TestApiKeyApiV1LlmConfigTestKeyPostResponse]]
                 BodyMedia(
                     media_type='application/json',
                     kind='json',
-                    codec=model_bindings.codec_1919,
+                    codec=model_bindings.codec_1923,
                 ),
             ),
             default='application/json',
             required=True,
         ),
-        security=security.OPERATION_412,
+        security=security.OPERATION_413,
     )
 )
 
-OPERATION_413: Final[
+OPERATION_414: Final[
     OperationPlan[DeleteLlmConfigurationApiV1LlmConfigConfigUuidDeleteResponse]
 ] = OperationPlan(
     operation_id='delete_llm_configuration_api_v1_llm_config__config_uuid__delete',
@@ -15101,21 +15135,21 @@ OPERATION_413: Final[
     path='/api/v1/llm/config/{config_uuid}',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1923),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_1924),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1927),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_1928),),
     ),
     parameters=(
         ParameterSpec(
             plan=ParameterPlan(
                 location='path', name='config_uuid', style='simple', required=True
             ),
-            codec=model_bindings.codec_1922,
+            codec=model_bindings.codec_1926,
         ),
     ),
-    security=security.OPERATION_413,
+    security=security.OPERATION_414,
 )
 
-OPERATION_414: Final[OperationPlan[EvaluateDecisionsApiV1LlmDecisionsPostResponse]] = (
+OPERATION_415: Final[OperationPlan[EvaluateDecisionsApiV1LlmDecisionsPostResponse]] = (
     OperationPlan(
         operation_id='evaluate_decisions_api_v1_llm_decisions_post',
         method='POST',
@@ -15124,12 +15158,12 @@ OPERATION_414: Final[OperationPlan[EvaluateDecisionsApiV1LlmDecisionsPostRespons
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_1926
+                    '200', 'application/json', 'json', model_bindings.codec_1930
                 ),
             ),
             (
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_1927
+                    '422', 'application/json', 'json', model_bindings.codec_1931
                 ),
             ),
         ),
@@ -15138,17 +15172,17 @@ OPERATION_414: Final[OperationPlan[EvaluateDecisionsApiV1LlmDecisionsPostRespons
                 BodyMedia(
                     media_type='application/json',
                     kind='json',
-                    codec=model_bindings.codec_1925,
+                    codec=model_bindings.codec_1929,
                 ),
             ),
             default='application/json',
             required=True,
         ),
-        security=security.OPERATION_414,
+        security=security.OPERATION_415,
     )
 )
 
-OPERATION_415: Final[
+OPERATION_416: Final[
     OperationPlan[GetDecisionRequestApiV1LlmDecisionsRequestsRequestIdGetResponse]
 ] = OperationPlan(
     operation_id='get_decision_request_api_v1_llm_decisions_requests__request_id__get',
@@ -15156,21 +15190,21 @@ OPERATION_415: Final[
     path='/api/v1/llm/decisions/requests/{request_id}',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1929),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_1930),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1933),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_1934),),
     ),
     parameters=(
         ParameterSpec(
             plan=ParameterPlan(
                 location='path', name='request_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1928,
+            codec=model_bindings.codec_1932,
         ),
     ),
-    security=security.OPERATION_415,
+    security=security.OPERATION_416,
 )
 
-OPERATION_416: Final[
+OPERATION_417: Final[
     OperationPlan[
         StopDecisionRequestApiV1LlmDecisionsRequestsRequestIdCancelPostResponse
     ]
@@ -15180,21 +15214,21 @@ OPERATION_416: Final[
     path='/api/v1/llm/decisions/requests/{request_id}/cancel',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1932),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_1933),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1936),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_1937),),
     ),
     parameters=(
         ParameterSpec(
             plan=ParameterPlan(
                 location='path', name='request_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1931,
+            codec=model_bindings.codec_1935,
         ),
     ),
-    security=security.OPERATION_416,
+    security=security.OPERATION_417,
 )
 
-OPERATION_417: Final[OperationPlan[GetDecisionsApiV1LlmDecisionsJobIdGetResponse]] = (
+OPERATION_418: Final[OperationPlan[GetDecisionsApiV1LlmDecisionsJobIdGetResponse]] = (
     OperationPlan(
         operation_id='get_decisions_api_v1_llm_decisions__job_id__get',
         method='GET',
@@ -15203,12 +15237,12 @@ OPERATION_417: Final[OperationPlan[GetDecisionsApiV1LlmDecisionsJobIdGetResponse
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_1935
+                    '200', 'application/json', 'json', model_bindings.codec_1939
                 ),
             ),
             (
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_1936
+                    '422', 'application/json', 'json', model_bindings.codec_1940
                 ),
             ),
         ),
@@ -15217,41 +15251,19 @@ OPERATION_417: Final[OperationPlan[GetDecisionsApiV1LlmDecisionsJobIdGetResponse
                 plan=ParameterPlan(
                     location='path', name='job_id', style='simple', required=True
                 ),
-                codec=model_bindings.codec_1934,
+                codec=model_bindings.codec_1938,
             ),
         ),
-        security=security.OPERATION_417,
+        security=security.OPERATION_418,
     )
 )
 
-OPERATION_418: Final[
+OPERATION_419: Final[
     OperationPlan[CancelDecisionsApiV1LlmDecisionsJobIdCancelPostResponse]
 ] = OperationPlan(
     operation_id='cancel_decisions_api_v1_llm_decisions__job_id__cancel_post',
     method='POST',
     path='/api/v1/llm/decisions/{job_id}/cancel',
-    servers=_SERVERS_0,
-    responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1938),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_1939),),
-    ),
-    parameters=(
-        ParameterSpec(
-            plan=ParameterPlan(
-                location='path', name='job_id', style='simple', required=True
-            ),
-            codec=model_bindings.codec_1937,
-        ),
-    ),
-    security=security.OPERATION_418,
-)
-
-OPERATION_419: Final[
-    OperationPlan[RetryDecisionItemsApiV1LlmDecisionsJobIdRetryPostResponse]
-] = OperationPlan(
-    operation_id='retry_decision_items_api_v1_llm_decisions__job_id__retry_post',
-    method='POST',
-    path='/api/v1/llm/decisions/{job_id}/retry',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
         (model_branch('200', 'application/json', 'json', model_bindings.codec_1942),),
@@ -15262,40 +15274,37 @@ OPERATION_419: Final[
             plan=ParameterPlan(
                 location='path', name='job_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1940,
+            codec=model_bindings.codec_1941,
         ),
-    ),
-    body=RequestBody(
-        media=(
-            BodyMedia(
-                media_type='application/json',
-                kind='json',
-                codec=model_bindings.codec_1941,
-            ),
-        ),
-        default='application/json',
-        required=True,
     ),
     security=security.OPERATION_419,
 )
 
 OPERATION_420: Final[
-    OperationPlan[FollowUpSuggestionsApiV1LlmFollowUpSuggestionsPostResponse]
+    OperationPlan[RetryDecisionItemsApiV1LlmDecisionsJobIdRetryPostResponse]
 ] = OperationPlan(
-    operation_id='follow_up_suggestions_api_v1_llm_follow_up_suggestions_post',
+    operation_id='retry_decision_items_api_v1_llm_decisions__job_id__retry_post',
     method='POST',
-    path='/api/v1/llm/follow-up-suggestions',
+    path='/api/v1/llm/decisions/{job_id}/retry',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1945),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_1946),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1946),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_1947),),
+    ),
+    parameters=(
+        ParameterSpec(
+            plan=ParameterPlan(
+                location='path', name='job_id', style='simple', required=True
+            ),
+            codec=model_bindings.codec_1944,
+        ),
     ),
     body=RequestBody(
         media=(
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_1944,
+                codec=model_bindings.codec_1945,
             ),
         ),
         default='application/json',
@@ -15305,6 +15314,31 @@ OPERATION_420: Final[
 )
 
 OPERATION_421: Final[
+    OperationPlan[FollowUpSuggestionsApiV1LlmFollowUpSuggestionsPostResponse]
+] = OperationPlan(
+    operation_id='follow_up_suggestions_api_v1_llm_follow_up_suggestions_post',
+    method='POST',
+    path='/api/v1/llm/follow-up-suggestions',
+    servers=_SERVERS_0,
+    responses=ResponseDecoder(
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1949),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_1950),),
+    ),
+    body=RequestBody(
+        media=(
+            BodyMedia(
+                media_type='application/json',
+                kind='json',
+                codec=model_bindings.codec_1948,
+            ),
+        ),
+        default='application/json',
+        required=True,
+    ),
+    security=security.OPERATION_421,
+)
+
+OPERATION_422: Final[
     OperationPlan[GetModelAccessSettingsApiV1LlmModelAccessGetResponse]
 ] = OperationPlan(
     operation_id='get_model_access_settings_api_v1_llm_model_access_get',
@@ -15312,13 +15346,13 @@ OPERATION_421: Final[
     path='/api/v1/llm/model-access',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1947),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1951),),
         (),
     ),
-    security=security.OPERATION_421,
+    security=security.OPERATION_422,
 )
 
-OPERATION_422: Final[OperationPlan[LlmRecommendApiV1LlmRecommendPostResponse]] = (
+OPERATION_423: Final[OperationPlan[LlmRecommendApiV1LlmRecommendPostResponse]] = (
     OperationPlan(
         operation_id='llm_recommend_api_v1_llm_recommend_post',
         method='POST',
@@ -15327,12 +15361,12 @@ OPERATION_422: Final[OperationPlan[LlmRecommendApiV1LlmRecommendPostResponse]] =
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_1949
+                    '200', 'application/json', 'json', model_bindings.codec_1953
                 ),
             ),
             (
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_1950
+                    '422', 'application/json', 'json', model_bindings.codec_1954
                 ),
             ),
         ),
@@ -15341,17 +15375,17 @@ OPERATION_422: Final[OperationPlan[LlmRecommendApiV1LlmRecommendPostResponse]] =
                 BodyMedia(
                     media_type='application/json',
                     kind='json',
-                    codec=model_bindings.codec_1948,
+                    codec=model_bindings.codec_1952,
                 ),
             ),
             default='application/json',
             required=True,
         ),
-        security=security.OPERATION_422,
+        security=security.OPERATION_423,
     )
 )
 
-OPERATION_423: Final[
+OPERATION_424: Final[
     OperationPlan[ListMcpConnectionsApiV1McpConnectionsGetResponse]
 ] = OperationPlan(
     operation_id='list_mcp_connections_api_v1_mcp_connections_get',
@@ -15359,10 +15393,10 @@ OPERATION_423: Final[
     path='/api/v1/mcp-connections',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1952),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1956),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1953),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1954),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1957),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1958),
         ),
     ),
     parameters=(
@@ -15374,13 +15408,13 @@ OPERATION_423: Final[
                 explode=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_1951,
+            codec=model_bindings.codec_1955,
         ),
     ),
-    security=security.OPERATION_423,
+    security=security.OPERATION_424,
 )
 
-OPERATION_424: Final[OperationPlan[ListMcpServersApiV1McpServersGetResponse]] = (
+OPERATION_425: Final[OperationPlan[ListMcpServersApiV1McpServersGetResponse]] = (
     OperationPlan(
         operation_id='list_mcp_servers_api_v1_mcp_servers_get',
         method='GET',
@@ -15389,15 +15423,15 @@ OPERATION_424: Final[OperationPlan[ListMcpServersApiV1McpServersGetResponse]] = 
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_1958
+                    '200', 'application/json', 'json', model_bindings.codec_1962
                 ),
             ),
             (
                 model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_1959
+                    '403', 'application/json', 'json', model_bindings.codec_1963
                 ),
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_1960
+                    '422', 'application/json', 'json', model_bindings.codec_1964
                 ),
             ),
         ),
@@ -15410,13 +15444,13 @@ OPERATION_424: Final[OperationPlan[ListMcpServersApiV1McpServersGetResponse]] = 
                     explode=True,
                     kind='boolean',
                 ),
-                codec=model_bindings.codec_1955,
+                codec=model_bindings.codec_1959,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
                     location='query', name='name', style='form', explode=True
                 ),
-                codec=model_bindings.codec_1956,
+                codec=model_bindings.codec_1960,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
@@ -15426,14 +15460,14 @@ OPERATION_424: Final[OperationPlan[ListMcpServersApiV1McpServersGetResponse]] = 
                     explode=True,
                     kind='integer',
                 ),
-                codec=model_bindings.codec_1957,
+                codec=model_bindings.codec_1961,
             ),
         ),
-        security=security.OPERATION_424,
+        security=security.OPERATION_425,
     )
 )
 
-OPERATION_425: Final[OperationPlan[CreateMcpServerApiV1McpServersPostResponse]] = (
+OPERATION_426: Final[OperationPlan[CreateMcpServerApiV1McpServersPostResponse]] = (
     OperationPlan(
         operation_id='create_mcp_server_api_v1_mcp_servers_post',
         method='POST',
@@ -15442,21 +15476,21 @@ OPERATION_425: Final[OperationPlan[CreateMcpServerApiV1McpServersPostResponse]] 
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '201', 'application/json', 'json', model_bindings.codec_1962
+                    '201', 'application/json', 'json', model_bindings.codec_1966
                 ),
             ),
             (
                 model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_1963
+                    '403', 'application/json', 'json', model_bindings.codec_1967
                 ),
                 model_branch(
-                    '409', 'application/json', 'json', model_bindings.codec_1964
+                    '409', 'application/json', 'json', model_bindings.codec_1968
                 ),
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_1965
+                    '422', 'application/json', 'json', model_bindings.codec_1969
                 ),
                 model_branch(
-                    '503', 'application/json', 'json', model_bindings.codec_1966
+                    '503', 'application/json', 'json', model_bindings.codec_1970
                 ),
             ),
         ),
@@ -15465,17 +15499,17 @@ OPERATION_425: Final[OperationPlan[CreateMcpServerApiV1McpServersPostResponse]] 
                 BodyMedia(
                     media_type='application/json',
                     kind='json',
-                    codec=model_bindings.codec_1961,
+                    codec=model_bindings.codec_1965,
                 ),
             ),
             default='application/json',
             required=True,
         ),
-        security=security.OPERATION_425,
+        security=security.OPERATION_426,
     )
 )
 
-OPERATION_426: Final[OperationPlan[ListMcpCatalogApiV1McpServersCatalogGetResponse]] = (
+OPERATION_427: Final[OperationPlan[ListMcpCatalogApiV1McpServersCatalogGetResponse]] = (
     OperationPlan(
         operation_id='list_mcp_catalog_api_v1_mcp_servers_catalog_get',
         method='GET',
@@ -15484,15 +15518,15 @@ OPERATION_426: Final[OperationPlan[ListMcpCatalogApiV1McpServersCatalogGetRespon
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_1968
+                    '200', 'application/json', 'json', model_bindings.codec_1972
                 ),
             ),
             (
                 model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_1969
+                    '403', 'application/json', 'json', model_bindings.codec_1973
                 ),
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_1970
+                    '422', 'application/json', 'json', model_bindings.codec_1974
                 ),
             ),
         ),
@@ -15505,14 +15539,14 @@ OPERATION_426: Final[OperationPlan[ListMcpCatalogApiV1McpServersCatalogGetRespon
                     explode=True,
                     kind='integer',
                 ),
-                codec=model_bindings.codec_1967,
+                codec=model_bindings.codec_1971,
             ),
         ),
-        security=security.OPERATION_426,
+        security=security.OPERATION_427,
     )
 )
 
-OPERATION_427: Final[
+OPERATION_428: Final[
     OperationPlan[
         InstallMcpCatalogEntryApiV1McpServersCatalogCatalogIdInstallPostResponse
     ]
@@ -15522,12 +15556,12 @@ OPERATION_427: Final[
     path='/api/v1/mcp-servers/catalog/{catalog_id}/install',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1972),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1976),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1973),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_1974),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_1975),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1976),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1977),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_1978),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_1979),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1980),
         ),
     ),
     parameters=(
@@ -15535,13 +15569,13 @@ OPERATION_427: Final[
             plan=ParameterPlan(
                 location='path', name='catalog_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1971,
+            codec=model_bindings.codec_1975,
         ),
     ),
-    security=security.OPERATION_427,
+    security=security.OPERATION_428,
 )
 
-OPERATION_428: Final[OperationPlan[ProbeMcpServerApiV1McpServersProbePostResponse]] = (
+OPERATION_429: Final[OperationPlan[ProbeMcpServerApiV1McpServersProbePostResponse]] = (
     OperationPlan(
         operation_id='probe_mcp_server_api_v1_mcp_servers_probe_post',
         method='POST',
@@ -15550,18 +15584,18 @@ OPERATION_428: Final[OperationPlan[ProbeMcpServerApiV1McpServersProbePostRespons
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_1978
+                    '200', 'application/json', 'json', model_bindings.codec_1982
                 ),
             ),
             (
                 model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_1979
+                    '403', 'application/json', 'json', model_bindings.codec_1983
                 ),
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_1980
+                    '422', 'application/json', 'json', model_bindings.codec_1984
                 ),
                 model_branch(
-                    '504', 'application/json', 'json', model_bindings.codec_1981
+                    '504', 'application/json', 'json', model_bindings.codec_1985
                 ),
             ),
         ),
@@ -15570,17 +15604,17 @@ OPERATION_428: Final[OperationPlan[ProbeMcpServerApiV1McpServersProbePostRespons
                 BodyMedia(
                     media_type='application/json',
                     kind='json',
-                    codec=model_bindings.codec_1977,
+                    codec=model_bindings.codec_1981,
                 ),
             ),
             default='application/json',
             required=True,
         ),
-        security=security.OPERATION_428,
+        security=security.OPERATION_429,
     )
 )
 
-OPERATION_429: Final[
+OPERATION_430: Final[
     OperationPlan[DeleteMcpServerApiV1McpServersMcpServerIdDeleteResponse]
 ] = OperationPlan(
     operation_id='delete_mcp_server_api_v1_mcp_servers__mcp_server_id__delete',
@@ -15590,35 +15624,9 @@ OPERATION_429: Final[
     responses=ResponseDecoder(
         (empty_branch('204'),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1983),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_1984),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1985),
-        ),
-    ),
-    parameters=(
-        ParameterSpec(
-            plan=ParameterPlan(
-                location='path', name='mcp_server_id', style='simple', required=True
-            ),
-            codec=model_bindings.codec_1982,
-        ),
-    ),
-    security=security.OPERATION_429,
-)
-
-OPERATION_430: Final[
-    OperationPlan[GetMcpServerApiV1McpServersMcpServerIdGetResponse]
-] = OperationPlan(
-    operation_id='get_mcp_server_api_v1_mcp_servers__mcp_server_id__get',
-    method='GET',
-    path='/api/v1/mcp-servers/{mcp_server_id}',
-    servers=_SERVERS_0,
-    responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1987),),
-        (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1988),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_1989),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1990),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1987),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_1988),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1989),
         ),
     ),
     parameters=(
@@ -15633,6 +15641,32 @@ OPERATION_430: Final[
 )
 
 OPERATION_431: Final[
+    OperationPlan[GetMcpServerApiV1McpServersMcpServerIdGetResponse]
+] = OperationPlan(
+    operation_id='get_mcp_server_api_v1_mcp_servers__mcp_server_id__get',
+    method='GET',
+    path='/api/v1/mcp-servers/{mcp_server_id}',
+    servers=_SERVERS_0,
+    responses=ResponseDecoder(
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1991),),
+        (
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1992),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_1993),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_1994),
+        ),
+    ),
+    parameters=(
+        ParameterSpec(
+            plan=ParameterPlan(
+                location='path', name='mcp_server_id', style='simple', required=True
+            ),
+            codec=model_bindings.codec_1990,
+        ),
+    ),
+    security=security.OPERATION_431,
+)
+
+OPERATION_432: Final[
     OperationPlan[UpdateMcpServerApiV1McpServersMcpServerIdPatchResponse]
 ] = OperationPlan(
     operation_id='update_mcp_server_api_v1_mcp_servers__mcp_server_id__patch',
@@ -15640,12 +15674,12 @@ OPERATION_431: Final[
     path='/api/v1/mcp-servers/{mcp_server_id}',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_1993),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_1997),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_1994),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_1995),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_1996),
-            model_branch('503', 'application/json', 'json', model_bindings.codec_1997),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_1998),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_1999),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2000),
+            model_branch('503', 'application/json', 'json', model_bindings.codec_2001),
         ),
     ),
     parameters=(
@@ -15653,7 +15687,7 @@ OPERATION_431: Final[
             plan=ParameterPlan(
                 location='path', name='mcp_server_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1991,
+            codec=model_bindings.codec_1995,
         ),
     ),
     body=RequestBody(
@@ -15661,16 +15695,16 @@ OPERATION_431: Final[
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_1992,
+                codec=model_bindings.codec_1996,
             ),
         ),
         default='application/json',
         required=True,
     ),
-    security=security.OPERATION_431,
+    security=security.OPERATION_432,
 )
 
-OPERATION_432: Final[
+OPERATION_433: Final[
     OperationPlan[ListMcpCredentialsApiV1McpServersMcpServerIdCredentialsGetResponse]
 ] = OperationPlan(
     operation_id='list_mcp_credentials_api_v1_mcp_servers__mcp_server_id__credentials_get',
@@ -15678,11 +15712,11 @@ OPERATION_432: Final[
     path='/api/v1/mcp-servers/{mcp_server_id}/credentials',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2000),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2004),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2001),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2002),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2003),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2005),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2006),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2007),
         ),
     ),
     parameters=(
@@ -15690,7 +15724,7 @@ OPERATION_432: Final[
             plan=ParameterPlan(
                 location='path', name='mcp_server_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_1998,
+            codec=model_bindings.codec_2002,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -15700,13 +15734,13 @@ OPERATION_432: Final[
                 explode=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_1999,
+            codec=model_bindings.codec_2003,
         ),
     ),
-    security=security.OPERATION_432,
+    security=security.OPERATION_433,
 )
 
-OPERATION_433: Final[
+OPERATION_434: Final[
     OperationPlan[UpsertMcpCredentialApiV1McpServersMcpServerIdCredentialsPostResponse]
 ] = OperationPlan(
     operation_id='upsert_mcp_credential_api_v1_mcp_servers__mcp_server_id__credentials_post',
@@ -15714,11 +15748,11 @@ OPERATION_433: Final[
     path='/api/v1/mcp-servers/{mcp_server_id}/credentials',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2006),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2010),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2007),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2008),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2009),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2011),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2012),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2013),
         ),
     ),
     parameters=(
@@ -15726,7 +15760,7 @@ OPERATION_433: Final[
             plan=ParameterPlan(
                 location='path', name='mcp_server_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2004,
+            codec=model_bindings.codec_2008,
         ),
     ),
     body=RequestBody(
@@ -15734,16 +15768,16 @@ OPERATION_433: Final[
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_2005,
+                codec=model_bindings.codec_2009,
             ),
         ),
         default='application/json',
         required=True,
     ),
-    security=security.OPERATION_433,
+    security=security.OPERATION_434,
 )
 
-OPERATION_434: Final[
+OPERATION_435: Final[
     OperationPlan[
         ListSelfMcpCredentialsApiV1McpServersMcpServerIdCredentialsSelfGetResponse
     ]
@@ -15753,11 +15787,11 @@ OPERATION_434: Final[
     path='/api/v1/mcp-servers/{mcp_server_id}/credentials/self',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2012),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2016),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2013),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2014),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2015),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2017),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2018),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2019),
         ),
     ),
     parameters=(
@@ -15765,7 +15799,7 @@ OPERATION_434: Final[
             plan=ParameterPlan(
                 location='path', name='mcp_server_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2010,
+            codec=model_bindings.codec_2014,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -15775,13 +15809,13 @@ OPERATION_434: Final[
                 explode=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_2011,
+            codec=model_bindings.codec_2015,
         ),
     ),
-    security=security.OPERATION_434,
+    security=security.OPERATION_435,
 )
 
-OPERATION_435: Final[
+OPERATION_436: Final[
     OperationPlan[
         DeleteMcpCredentialApiV1McpServersMcpServerIdCredentialsCredentialIdDeleteResponse
     ]
@@ -15793,9 +15827,9 @@ OPERATION_435: Final[
     responses=ResponseDecoder(
         (empty_branch('204'),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2018),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2019),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2020),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2022),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2023),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2024),
         ),
     ),
     parameters=(
@@ -15803,19 +15837,19 @@ OPERATION_435: Final[
             plan=ParameterPlan(
                 location='path', name='mcp_server_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2016,
+            codec=model_bindings.codec_2020,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='path', name='credential_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2017,
+            codec=model_bindings.codec_2021,
         ),
     ),
-    security=security.OPERATION_435,
+    security=security.OPERATION_436,
 )
 
-OPERATION_436: Final[
+OPERATION_437: Final[
     OperationPlan[ImportMcpToolApiV1McpServersMcpServerIdImportToolsPostResponse]
 ] = OperationPlan(
     operation_id='import_mcp_tool_api_v1_mcp_servers__mcp_server_id__import_tools_post',
@@ -15823,12 +15857,12 @@ OPERATION_436: Final[
     path='/api/v1/mcp-servers/{mcp_server_id}/import-tools',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('201', 'application/json', 'json', model_bindings.codec_2023),),
+        (model_branch('201', 'application/json', 'json', model_bindings.codec_2027),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2024),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2025),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2026),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2027),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2028),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2029),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2030),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2031),
         ),
     ),
     parameters=(
@@ -15836,7 +15870,7 @@ OPERATION_436: Final[
             plan=ParameterPlan(
                 location='path', name='mcp_server_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2021,
+            codec=model_bindings.codec_2025,
         ),
     ),
     body=RequestBody(
@@ -15844,46 +15878,7 @@ OPERATION_436: Final[
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_2022,
-            ),
-        ),
-        default='application/json',
-        required=True,
-    ),
-    security=security.OPERATION_436,
-)
-
-OPERATION_437: Final[
-    OperationPlan[StartMcpOauthFlowApiV1McpServersMcpServerIdOauthFlowsPostResponse]
-] = OperationPlan(
-    operation_id='start_mcp_oauth_flow_api_v1_mcp_servers__mcp_server_id__oauth_flows_post',
-    method='POST',
-    path='/api/v1/mcp-servers/{mcp_server_id}/oauth-flows',
-    servers=_SERVERS_0,
-    responses=ResponseDecoder(
-        (model_branch('201', 'application/json', 'json', model_bindings.codec_2030),),
-        (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2031),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2032),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2033),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2034),
-            model_branch('503', 'application/json', 'json', model_bindings.codec_2035),
-        ),
-    ),
-    parameters=(
-        ParameterSpec(
-            plan=ParameterPlan(
-                location='path', name='mcp_server_id', style='simple', required=True
-            ),
-            codec=model_bindings.codec_2028,
-        ),
-    ),
-    body=RequestBody(
-        media=(
-            BodyMedia(
-                media_type='application/json',
-                kind='json',
-                codec=model_bindings.codec_2029,
+                codec=model_bindings.codec_2026,
             ),
         ),
         default='application/json',
@@ -15893,18 +15888,20 @@ OPERATION_437: Final[
 )
 
 OPERATION_438: Final[
-    OperationPlan[GetMcpOauthFlowApiV1McpServersMcpServerIdOauthFlowsFlowIdGetResponse]
+    OperationPlan[StartMcpOauthFlowApiV1McpServersMcpServerIdOauthFlowsPostResponse]
 ] = OperationPlan(
-    operation_id='get_mcp_oauth_flow_api_v1_mcp_servers__mcp_server_id__oauth_flows__flow_id__get',
-    method='GET',
-    path='/api/v1/mcp-servers/{mcp_server_id}/oauth-flows/{flow_id}',
+    operation_id='start_mcp_oauth_flow_api_v1_mcp_servers__mcp_server_id__oauth_flows_post',
+    method='POST',
+    path='/api/v1/mcp-servers/{mcp_server_id}/oauth-flows',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2038),),
+        (model_branch('201', 'application/json', 'json', model_bindings.codec_2034),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2039),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2040),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2041),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2035),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2036),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2037),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2038),
+            model_branch('503', 'application/json', 'json', model_bindings.codec_2039),
         ),
     ),
     parameters=(
@@ -15912,19 +15909,56 @@ OPERATION_438: Final[
             plan=ParameterPlan(
                 location='path', name='mcp_server_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2036,
+            codec=model_bindings.codec_2032,
         ),
-        ParameterSpec(
-            plan=ParameterPlan(
-                location='path', name='flow_id', style='simple', required=True
+    ),
+    body=RequestBody(
+        media=(
+            BodyMedia(
+                media_type='application/json',
+                kind='json',
+                codec=model_bindings.codec_2033,
             ),
-            codec=model_bindings.codec_2037,
         ),
+        default='application/json',
+        required=True,
     ),
     security=security.OPERATION_438,
 )
 
 OPERATION_439: Final[
+    OperationPlan[GetMcpOauthFlowApiV1McpServersMcpServerIdOauthFlowsFlowIdGetResponse]
+] = OperationPlan(
+    operation_id='get_mcp_oauth_flow_api_v1_mcp_servers__mcp_server_id__oauth_flows__flow_id__get',
+    method='GET',
+    path='/api/v1/mcp-servers/{mcp_server_id}/oauth-flows/{flow_id}',
+    servers=_SERVERS_0,
+    responses=ResponseDecoder(
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2042),),
+        (
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2043),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2044),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2045),
+        ),
+    ),
+    parameters=(
+        ParameterSpec(
+            plan=ParameterPlan(
+                location='path', name='mcp_server_id', style='simple', required=True
+            ),
+            codec=model_bindings.codec_2040,
+        ),
+        ParameterSpec(
+            plan=ParameterPlan(
+                location='path', name='flow_id', style='simple', required=True
+            ),
+            codec=model_bindings.codec_2041,
+        ),
+    ),
+    security=security.OPERATION_439,
+)
+
+OPERATION_440: Final[
     OperationPlan[
         CompleteMcpOauthFlowApiV1McpServersMcpServerIdOauthFlowsFlowIdCompletePostResponse
     ]
@@ -15934,13 +15968,13 @@ OPERATION_439: Final[
     path='/api/v1/mcp-servers/{mcp_server_id}/oauth-flows/{flow_id}/complete',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2045),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2049),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2046),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2047),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2048),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2049),
-            model_branch('503', 'application/json', 'json', model_bindings.codec_2050),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2050),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2051),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2052),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2053),
+            model_branch('503', 'application/json', 'json', model_bindings.codec_2054),
         ),
     ),
     parameters=(
@@ -15948,13 +15982,13 @@ OPERATION_439: Final[
             plan=ParameterPlan(
                 location='path', name='mcp_server_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2042,
+            codec=model_bindings.codec_2046,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='path', name='flow_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2043,
+            codec=model_bindings.codec_2047,
         ),
     ),
     body=RequestBody(
@@ -15962,16 +15996,16 @@ OPERATION_439: Final[
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_2044,
+                codec=model_bindings.codec_2048,
             ),
         ),
         default='application/json',
         required=True,
     ),
-    security=security.OPERATION_439,
+    security=security.OPERATION_440,
 )
 
-OPERATION_440: Final[
+OPERATION_441: Final[
     OperationPlan[TestMcpServerApiV1McpServersMcpServerIdTestPostResponse]
 ] = OperationPlan(
     operation_id='test_mcp_server_api_v1_mcp_servers__mcp_server_id__test_post',
@@ -15979,12 +16013,12 @@ OPERATION_440: Final[
     path='/api/v1/mcp-servers/{mcp_server_id}/test',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2052),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2056),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2053),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2054),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2055),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2056),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2057),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2058),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2059),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2060),
         ),
     ),
     parameters=(
@@ -15992,13 +16026,13 @@ OPERATION_440: Final[
             plan=ParameterPlan(
                 location='path', name='mcp_server_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2051,
+            codec=model_bindings.codec_2055,
         ),
     ),
-    security=security.OPERATION_440,
+    security=security.OPERATION_441,
 )
 
-OPERATION_441: Final[
+OPERATION_442: Final[
     OperationPlan[ListReviewsApiV1McpServersServerIdCatalogReviewsGetResponse]
 ] = OperationPlan(
     operation_id='list_reviews_api_v1_mcp_servers__server_id__catalog_reviews_get',
@@ -16006,11 +16040,11 @@ OPERATION_441: Final[
     path='/api/v1/mcp-servers/{server_id}/catalog-reviews',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2059),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2063),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2060),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2061),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2062),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2064),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2065),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2066),
         ),
     ),
     parameters=(
@@ -16018,7 +16052,7 @@ OPERATION_441: Final[
             plan=ParameterPlan(
                 location='path', name='server_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2057,
+            codec=model_bindings.codec_2061,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -16028,13 +16062,13 @@ OPERATION_441: Final[
                 explode=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_2058,
+            codec=model_bindings.codec_2062,
         ),
     ),
-    security=security.OPERATION_441,
+    security=security.OPERATION_442,
 )
 
-OPERATION_442: Final[
+OPERATION_443: Final[
     OperationPlan[
         ApproveReviewApiV1McpServersServerIdCatalogReviewsToolIdApprovePostResponse
     ]
@@ -16046,9 +16080,9 @@ OPERATION_442: Final[
     responses=ResponseDecoder(
         (empty_branch('204'),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2066),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2067),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2068),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2070),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2071),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2072),
         ),
     ),
     parameters=(
@@ -16056,13 +16090,13 @@ OPERATION_442: Final[
             plan=ParameterPlan(
                 location='path', name='server_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2063,
+            codec=model_bindings.codec_2067,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='path', name='tool_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2064,
+            codec=model_bindings.codec_2068,
         ),
     ),
     body=RequestBody(
@@ -16070,42 +16104,7 @@ OPERATION_442: Final[
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_2065,
-            ),
-        ),
-        default='application/json',
-        required=True,
-    ),
-    security=security.OPERATION_442,
-)
-
-OPERATION_443: Final[
-    OperationPlan[
-        UpdateMcpDirectorySettingsApiV1McpServersServerIdDirectoryPatchResponse
-    ]
-] = OperationPlan(
-    operation_id='update_mcp_directory_settings_api_v1_mcp_servers__server_id__directory_patch',
-    method='PATCH',
-    path='/api/v1/mcp-servers/{server_id}/directory',
-    servers=_SERVERS_0,
-    responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2071),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_2072),),
-    ),
-    parameters=(
-        ParameterSpec(
-            plan=ParameterPlan(
-                location='path', name='server_id', style='simple', required=True
-            ),
-            codec=model_bindings.codec_2069,
-        ),
-    ),
-    body=RequestBody(
-        media=(
-            BodyMedia(
-                media_type='application/json',
-                kind='json',
-                codec=model_bindings.codec_2070,
+                codec=model_bindings.codec_2069,
             ),
         ),
         default='application/json',
@@ -16115,6 +16114,41 @@ OPERATION_443: Final[
 )
 
 OPERATION_444: Final[
+    OperationPlan[
+        UpdateMcpDirectorySettingsApiV1McpServersServerIdDirectoryPatchResponse
+    ]
+] = OperationPlan(
+    operation_id='update_mcp_directory_settings_api_v1_mcp_servers__server_id__directory_patch',
+    method='PATCH',
+    path='/api/v1/mcp-servers/{server_id}/directory',
+    servers=_SERVERS_0,
+    responses=ResponseDecoder(
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2075),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_2076),),
+    ),
+    parameters=(
+        ParameterSpec(
+            plan=ParameterPlan(
+                location='path', name='server_id', style='simple', required=True
+            ),
+            codec=model_bindings.codec_2073,
+        ),
+    ),
+    body=RequestBody(
+        media=(
+            BodyMedia(
+                media_type='application/json',
+                kind='json',
+                codec=model_bindings.codec_2074,
+            ),
+        ),
+        default='application/json',
+        required=True,
+    ),
+    security=security.OPERATION_444,
+)
+
+OPERATION_445: Final[
     OperationPlan[CompleteDirectMcpOauthCallbackApiV1McpOauthCallbackGetResponse]
 ] = OperationPlan(
     operation_id='complete_direct_mcp_oauth_callback_api_v1_mcp_oauth_callback_get',
@@ -16122,8 +16156,8 @@ OPERATION_444: Final[
     path='/api/v1/mcp/oauth/callback',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'text/html', 'text', model_bindings.codec_2077),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_2078),),
+        (model_branch('200', 'text/html', 'text', model_bindings.codec_2081),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_2082),),
     ),
     parameters=(
         ParameterSpec(
@@ -16134,30 +16168,30 @@ OPERATION_444: Final[
                 explode=True,
                 required=True,
             ),
-            codec=model_bindings.codec_2073,
+            codec=model_bindings.codec_2077,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='query', name='code', style='form', explode=True
             ),
-            codec=model_bindings.codec_2074,
+            codec=model_bindings.codec_2078,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='query', name='error', style='form', explode=True
             ),
-            codec=model_bindings.codec_2075,
+            codec=model_bindings.codec_2079,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='query', name='iss', style='form', explode=True
             ),
-            codec=model_bindings.codec_2076,
+            codec=model_bindings.codec_2080,
         ),
     ),
 )
 
-OPERATION_445: Final[
+OPERATION_446: Final[
     OperationPlan[McpOauthClientMetadataApiV1McpOauthClientMetadataGetResponse]
 ] = OperationPlan(
     operation_id='mcp_oauth_client_metadata_api_v1_mcp_oauth_client_metadata_get',
@@ -16165,12 +16199,12 @@ OPERATION_445: Final[
     path='/api/v1/mcp/oauth/client-metadata',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2079),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2083),),
         (),
     ),
 )
 
-OPERATION_446: Final[OperationPlan[ListMemoriesApiV1MemoriesGetResponse]] = (
+OPERATION_447: Final[OperationPlan[ListMemoriesApiV1MemoriesGetResponse]] = (
     OperationPlan(
         operation_id='list_memories_api_v1_memories_get',
         method='GET',
@@ -16179,12 +16213,12 @@ OPERATION_446: Final[OperationPlan[ListMemoriesApiV1MemoriesGetResponse]] = (
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2086
+                    '200', 'application/json', 'json', model_bindings.codec_2090
                 ),
             ),
             (
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2087
+                    '422', 'application/json', 'json', model_bindings.codec_2091
                 ),
             ),
         ),
@@ -16193,19 +16227,19 @@ OPERATION_446: Final[OperationPlan[ListMemoriesApiV1MemoriesGetResponse]] = (
                 plan=ParameterPlan(
                     location='query', name='scope', style='form', explode=True
                 ),
-                codec=model_bindings.codec_2080,
+                codec=model_bindings.codec_2084,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
                     location='query', name='agent_id', style='form', explode=True
                 ),
-                codec=model_bindings.codec_2081,
+                codec=model_bindings.codec_2085,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
                     location='query', name='kind', style='form', explode=True
                 ),
-                codec=model_bindings.codec_2082,
+                codec=model_bindings.codec_2086,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
@@ -16215,7 +16249,7 @@ OPERATION_446: Final[OperationPlan[ListMemoriesApiV1MemoriesGetResponse]] = (
                     explode=True,
                     kind='integer',
                 ),
-                codec=model_bindings.codec_2083,
+                codec=model_bindings.codec_2087,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
@@ -16225,20 +16259,20 @@ OPERATION_446: Final[OperationPlan[ListMemoriesApiV1MemoriesGetResponse]] = (
                     explode=True,
                     kind='integer',
                 ),
-                codec=model_bindings.codec_2084,
+                codec=model_bindings.codec_2088,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
                     location='query', name='after', style='form', explode=True
                 ),
-                codec=model_bindings.codec_2085,
+                codec=model_bindings.codec_2089,
             ),
         ),
-        security=security.OPERATION_446,
+        security=security.OPERATION_447,
     )
 )
 
-OPERATION_447: Final[OperationPlan[CreateMemoryEndpointApiV1MemoriesPostResponse]] = (
+OPERATION_448: Final[OperationPlan[CreateMemoryEndpointApiV1MemoriesPostResponse]] = (
     OperationPlan(
         operation_id='create_memory_endpoint_api_v1_memories_post',
         method='POST',
@@ -16247,15 +16281,15 @@ OPERATION_447: Final[OperationPlan[CreateMemoryEndpointApiV1MemoriesPostResponse
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2089
+                    '200', 'application/json', 'json', model_bindings.codec_2093
                 ),
                 model_branch(
-                    '201', 'application/json', 'json', model_bindings.codec_2090
+                    '201', 'application/json', 'json', model_bindings.codec_2094
                 ),
             ),
             (
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2091
+                    '422', 'application/json', 'json', model_bindings.codec_2095
                 ),
             ),
         ),
@@ -16264,17 +16298,17 @@ OPERATION_447: Final[OperationPlan[CreateMemoryEndpointApiV1MemoriesPostResponse
                 BodyMedia(
                     media_type='application/json',
                     kind='json',
-                    codec=model_bindings.codec_2088,
+                    codec=model_bindings.codec_2092,
                 ),
             ),
             default='application/json',
             required=True,
         ),
-        security=security.OPERATION_447,
+        security=security.OPERATION_448,
     )
 )
 
-OPERATION_448: Final[
+OPERATION_449: Final[
     OperationPlan[DeleteMemoryEndpointApiV1MemoriesMemoryIdDeleteResponse]
 ] = OperationPlan(
     operation_id='delete_memory_endpoint_api_v1_memories__memory_id__delete',
@@ -16283,31 +16317,6 @@ OPERATION_448: Final[
     servers=_SERVERS_0,
     responses=ResponseDecoder(
         (empty_branch('204'),),
-        (
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2093),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2094),
-        ),
-    ),
-    parameters=(
-        ParameterSpec(
-            plan=ParameterPlan(
-                location='path', name='memory_id', style='simple', required=True
-            ),
-            codec=model_bindings.codec_2092,
-        ),
-    ),
-    security=security.OPERATION_448,
-)
-
-OPERATION_449: Final[
-    OperationPlan[GetMemoryEndpointApiV1MemoriesMemoryIdGetResponse]
-] = OperationPlan(
-    operation_id='get_memory_endpoint_api_v1_memories__memory_id__get',
-    method='GET',
-    path='/api/v1/memories/{memory_id}',
-    servers=_SERVERS_0,
-    responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2096),),
         (
             model_branch('404', 'application/json', 'json', model_bindings.codec_2097),
             model_branch('422', 'application/json', 'json', model_bindings.codec_2098),
@@ -16318,25 +16327,24 @@ OPERATION_449: Final[
             plan=ParameterPlan(
                 location='path', name='memory_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2095,
+            codec=model_bindings.codec_2096,
         ),
     ),
     security=security.OPERATION_449,
 )
 
 OPERATION_450: Final[
-    OperationPlan[UpdateMemoryEndpointApiV1MemoriesMemoryIdPatchResponse]
+    OperationPlan[GetMemoryEndpointApiV1MemoriesMemoryIdGetResponse]
 ] = OperationPlan(
-    operation_id='update_memory_endpoint_api_v1_memories__memory_id__patch',
-    method='PATCH',
+    operation_id='get_memory_endpoint_api_v1_memories__memory_id__get',
+    method='GET',
     path='/api/v1/memories/{memory_id}',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2101),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2100),),
         (
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2102),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2103),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2104),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2101),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2102),
         ),
     ),
     parameters=(
@@ -16347,21 +16355,47 @@ OPERATION_450: Final[
             codec=model_bindings.codec_2099,
         ),
     ),
+    security=security.OPERATION_450,
+)
+
+OPERATION_451: Final[
+    OperationPlan[UpdateMemoryEndpointApiV1MemoriesMemoryIdPatchResponse]
+] = OperationPlan(
+    operation_id='update_memory_endpoint_api_v1_memories__memory_id__patch',
+    method='PATCH',
+    path='/api/v1/memories/{memory_id}',
+    servers=_SERVERS_0,
+    responses=ResponseDecoder(
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2105),),
+        (
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2106),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2107),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2108),
+        ),
+    ),
+    parameters=(
+        ParameterSpec(
+            plan=ParameterPlan(
+                location='path', name='memory_id', style='simple', required=True
+            ),
+            codec=model_bindings.codec_2103,
+        ),
+    ),
     body=RequestBody(
         media=(
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_2100,
+                codec=model_bindings.codec_2104,
             ),
         ),
         default='application/json',
         required=True,
     ),
-    security=security.OPERATION_450,
+    security=security.OPERATION_451,
 )
 
-OPERATION_451: Final[
+OPERATION_452: Final[
     OperationPlan[ListMentionTypeCatalogApiV1MentionTypesGetResponse]
 ] = OperationPlan(
     operation_id='list_mention_type_catalog_api_v1_mention_types_get',
@@ -16369,8 +16403,8 @@ OPERATION_451: Final[
     path='/api/v1/mention-types',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2108),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_2109),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2112),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_2113),),
     ),
     parameters=(
         ParameterSpec(
@@ -16381,13 +16415,13 @@ OPERATION_451: Final[
                 explode=True,
                 kind='boolean',
             ),
-            codec=model_bindings.codec_2105,
+            codec=model_bindings.codec_2109,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='query', name='name', style='form', explode=True
             ),
-            codec=model_bindings.codec_2106,
+            codec=model_bindings.codec_2110,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -16397,13 +16431,13 @@ OPERATION_451: Final[
                 explode=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_2107,
+            codec=model_bindings.codec_2111,
         ),
     ),
-    security=security.OPERATION_451,
+    security=security.OPERATION_452,
 )
 
-OPERATION_452: Final[OperationPlan[CreateMentionTypeApiV1MentionTypesPostResponse]] = (
+OPERATION_453: Final[OperationPlan[CreateMentionTypeApiV1MentionTypesPostResponse]] = (
     OperationPlan(
         operation_id='create_mention_type_api_v1_mention_types_post',
         method='POST',
@@ -16412,21 +16446,21 @@ OPERATION_452: Final[OperationPlan[CreateMentionTypeApiV1MentionTypesPostRespons
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '201', 'application/json', 'json', model_bindings.codec_2111
+                    '201', 'application/json', 'json', model_bindings.codec_2115
                 ),
             ),
             (
                 model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_2112
+                    '403', 'application/json', 'json', model_bindings.codec_2116
                 ),
                 model_branch(
-                    '404', 'application/json', 'json', model_bindings.codec_2113
+                    '404', 'application/json', 'json', model_bindings.codec_2117
                 ),
                 model_branch(
-                    '409', 'application/json', 'json', model_bindings.codec_2114
+                    '409', 'application/json', 'json', model_bindings.codec_2118
                 ),
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2115
+                    '422', 'application/json', 'json', model_bindings.codec_2119
                 ),
             ),
         ),
@@ -16435,17 +16469,17 @@ OPERATION_452: Final[OperationPlan[CreateMentionTypeApiV1MentionTypesPostRespons
                 BodyMedia(
                     media_type='application/json',
                     kind='json',
-                    codec=model_bindings.codec_2110,
+                    codec=model_bindings.codec_2114,
                 ),
             ),
             default='application/json',
             required=True,
         ),
-        security=security.OPERATION_452,
+        security=security.OPERATION_453,
     )
 )
 
-OPERATION_453: Final[
+OPERATION_454: Final[
     OperationPlan[ListMentionDataObjectsApiV1MentionTypesDataObjectsGetResponse]
 ] = OperationPlan(
     operation_id='list_mention_data_objects_api_v1_mention_types_data_objects_get',
@@ -16453,10 +16487,10 @@ OPERATION_453: Final[
     path='/api/v1/mention-types/data-objects',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2117),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2121),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2118),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2119),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2122),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2123),
         ),
     ),
     parameters=(
@@ -16468,13 +16502,13 @@ OPERATION_453: Final[
                 explode=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_2116,
+            codec=model_bindings.codec_2120,
         ),
     ),
-    security=security.OPERATION_453,
+    security=security.OPERATION_454,
 )
 
-OPERATION_454: Final[
+OPERATION_455: Final[
     OperationPlan[
         PreviewMentionDataObjectApiV1MentionTypesDataObjectsPreviewPostResponse
     ]
@@ -16484,11 +16518,11 @@ OPERATION_454: Final[
     path='/api/v1/mention-types/data-objects/preview',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2121),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2125),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2122),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2123),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2124),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2126),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2127),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2128),
         ),
     ),
     body=RequestBody(
@@ -16496,16 +16530,16 @@ OPERATION_454: Final[
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_2120,
+                codec=model_bindings.codec_2124,
             ),
         ),
         default='application/json',
         required=True,
     ),
-    security=security.OPERATION_454,
+    security=security.OPERATION_455,
 )
 
-OPERATION_455: Final[
+OPERATION_456: Final[
     OperationPlan[GetMentionTypeEditorOptionsApiV1MentionTypesEditorOptionsGetResponse]
 ] = OperationPlan(
     operation_id='get_mention_type_editor_options_api_v1_mention_types_editor_options_get',
@@ -16513,13 +16547,13 @@ OPERATION_455: Final[
     path='/api/v1/mention-types/editor-options',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2125),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2129),),
         (),
     ),
-    security=security.OPERATION_455,
+    security=security.OPERATION_456,
 )
 
-OPERATION_456: Final[
+OPERATION_457: Final[
     OperationPlan[ListMentionTypeProvidersApiV1MentionTypesProvidersGetResponse]
 ] = OperationPlan(
     operation_id='list_mention_type_providers_api_v1_mention_types_providers_get',
@@ -16527,8 +16561,8 @@ OPERATION_456: Final[
     path='/api/v1/mention-types/providers',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2127),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_2128),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2131),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_2132),),
     ),
     parameters=(
         ParameterSpec(
@@ -16539,13 +16573,13 @@ OPERATION_456: Final[
                 explode=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_2126,
+            codec=model_bindings.codec_2130,
         ),
     ),
-    security=security.OPERATION_456,
+    security=security.OPERATION_457,
 )
 
-OPERATION_457: Final[
+OPERATION_458: Final[
     OperationPlan[DeleteMentionTypeApiV1MentionTypesMentionTypeIdDeleteResponse]
 ] = OperationPlan(
     operation_id='delete_mention_type_api_v1_mention_types__mention_type_id__delete',
@@ -16555,34 +16589,9 @@ OPERATION_457: Final[
     responses=ResponseDecoder(
         (empty_branch('204'),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2130),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2131),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2132),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2133),
-        ),
-    ),
-    parameters=(
-        ParameterSpec(
-            plan=ParameterPlan(
-                location='path', name='mention_type_id', style='simple', required=True
-            ),
-            codec=model_bindings.codec_2129,
-        ),
-    ),
-    security=security.OPERATION_457,
-)
-
-OPERATION_458: Final[
-    OperationPlan[GetMentionTypeDetailApiV1MentionTypesMentionTypeIdGetResponse]
-] = OperationPlan(
-    operation_id='get_mention_type_detail_api_v1_mention_types__mention_type_id__get',
-    method='GET',
-    path='/api/v1/mention-types/{mention_type_id}',
-    servers=_SERVERS_0,
-    responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2135),),
-        (
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2136),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2134),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2135),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2136),
             model_branch('422', 'application/json', 'json', model_bindings.codec_2137),
         ),
     ),
@@ -16591,26 +16600,24 @@ OPERATION_458: Final[
             plan=ParameterPlan(
                 location='path', name='mention_type_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2134,
+            codec=model_bindings.codec_2133,
         ),
     ),
     security=security.OPERATION_458,
 )
 
 OPERATION_459: Final[
-    OperationPlan[UpdateMentionTypeApiV1MentionTypesMentionTypeIdPatchResponse]
+    OperationPlan[GetMentionTypeDetailApiV1MentionTypesMentionTypeIdGetResponse]
 ] = OperationPlan(
-    operation_id='update_mention_type_api_v1_mention_types__mention_type_id__patch',
-    method='PATCH',
+    operation_id='get_mention_type_detail_api_v1_mention_types__mention_type_id__get',
+    method='GET',
     path='/api/v1/mention-types/{mention_type_id}',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2140),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2139),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2141),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2142),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2143),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2144),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2140),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2141),
         ),
     ),
     parameters=(
@@ -16621,21 +16628,48 @@ OPERATION_459: Final[
             codec=model_bindings.codec_2138,
         ),
     ),
+    security=security.OPERATION_459,
+)
+
+OPERATION_460: Final[
+    OperationPlan[UpdateMentionTypeApiV1MentionTypesMentionTypeIdPatchResponse]
+] = OperationPlan(
+    operation_id='update_mention_type_api_v1_mention_types__mention_type_id__patch',
+    method='PATCH',
+    path='/api/v1/mention-types/{mention_type_id}',
+    servers=_SERVERS_0,
+    responses=ResponseDecoder(
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2144),),
+        (
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2145),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2146),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2147),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2148),
+        ),
+    ),
+    parameters=(
+        ParameterSpec(
+            plan=ParameterPlan(
+                location='path', name='mention_type_id', style='simple', required=True
+            ),
+            codec=model_bindings.codec_2142,
+        ),
+    ),
     body=RequestBody(
         media=(
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_2139,
+                codec=model_bindings.codec_2143,
             ),
         ),
         default='application/json',
         required=True,
     ),
-    security=security.OPERATION_459,
+    security=security.OPERATION_460,
 )
 
-OPERATION_460: Final[
+OPERATION_461: Final[
     OperationPlan[
         SearchMentionTypeOptionsApiV1MentionTypesMentionTypeIdSearchGetResponse
     ]
@@ -16645,11 +16679,11 @@ OPERATION_460: Final[
     path='/api/v1/mention-types/{mention_type_id}/search',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2148),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2152),),
         (
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2149),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2150),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2151),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2153),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2154),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2155),
         ),
     ),
     parameters=(
@@ -16657,11 +16691,11 @@ OPERATION_460: Final[
             plan=ParameterPlan(
                 location='path', name='mention_type_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2145,
+            codec=model_bindings.codec_2149,
         ),
         ParameterSpec(
             plan=ParameterPlan(location='query', name='q', style='form', explode=True),
-            codec=model_bindings.codec_2146,
+            codec=model_bindings.codec_2150,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -16671,13 +16705,13 @@ OPERATION_460: Final[
                 explode=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_2147,
+            codec=model_bindings.codec_2151,
         ),
     ),
-    security=security.OPERATION_460,
+    security=security.OPERATION_461,
 )
 
-OPERATION_461: Final[OperationPlan[MentionHoverApiV1MentionsHoverPostResponse]] = (
+OPERATION_462: Final[OperationPlan[MentionHoverApiV1MentionsHoverPostResponse]] = (
     OperationPlan(
         operation_id='mention_hover_api_v1_mentions_hover_post',
         method='POST',
@@ -16686,12 +16720,12 @@ OPERATION_461: Final[OperationPlan[MentionHoverApiV1MentionsHoverPostResponse]] 
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2153
+                    '200', 'application/json', 'json', model_bindings.codec_2157
                 ),
             ),
             (
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2154
+                    '422', 'application/json', 'json', model_bindings.codec_2158
                 ),
             ),
         ),
@@ -16700,40 +16734,7 @@ OPERATION_461: Final[OperationPlan[MentionHoverApiV1MentionsHoverPostResponse]] 
                 BodyMedia(
                     media_type='application/json',
                     kind='json',
-                    codec=model_bindings.codec_2152,
-                ),
-            ),
-            default='application/json',
-            required=True,
-        ),
-        security=security.OPERATION_461,
-    )
-)
-
-OPERATION_462: Final[OperationPlan[ResolveMentionsApiV1MentionsResolvePostResponse]] = (
-    OperationPlan(
-        operation_id='resolve_mentions_api_v1_mentions_resolve_post',
-        method='POST',
-        path='/api/v1/mentions/resolve',
-        servers=_SERVERS_0,
-        responses=ResponseDecoder(
-            (
-                model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2156
-                ),
-            ),
-            (
-                model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2157
-                ),
-            ),
-        ),
-        body=RequestBody(
-            media=(
-                BodyMedia(
-                    media_type='application/json',
-                    kind='json',
-                    codec=model_bindings.codec_2155,
+                    codec=model_bindings.codec_2156,
                 ),
             ),
             default='application/json',
@@ -16743,11 +16744,11 @@ OPERATION_462: Final[OperationPlan[ResolveMentionsApiV1MentionsResolvePostRespon
     )
 )
 
-OPERATION_463: Final[OperationPlan[ListAvailableModelsApiV1ModelsGetResponse]] = (
+OPERATION_463: Final[OperationPlan[ResolveMentionsApiV1MentionsResolvePostResponse]] = (
     OperationPlan(
-        operation_id='list_available_models_api_v1_models_get',
-        method='GET',
-        path='/api/v1/models',
+        operation_id='resolve_mentions_api_v1_mentions_resolve_post',
+        method='POST',
+        path='/api/v1/mentions/resolve',
         servers=_SERVERS_0,
         responses=ResponseDecoder(
             (
@@ -16761,44 +16762,34 @@ OPERATION_463: Final[OperationPlan[ListAvailableModelsApiV1ModelsGetResponse]] =
                 ),
             ),
         ),
-        parameters=(
-            ParameterSpec(
-                plan=ParameterPlan(
-                    location='query', name='scope', style='form', explode=True
+        body=RequestBody(
+            media=(
+                BodyMedia(
+                    media_type='application/json',
+                    kind='json',
+                    codec=model_bindings.codec_2159,
                 ),
-                codec=model_bindings.codec_2158,
             ),
-            ParameterSpec(
-                plan=ParameterPlan(
-                    location='query',
-                    name='limit',
-                    style='form',
-                    explode=True,
-                    kind='integer',
-                ),
-                codec=model_bindings.codec_2159,
-            ),
+            default='application/json',
+            required=True,
         ),
         security=security.OPERATION_463,
     )
 )
 
-OPERATION_464: Final[OperationPlan[ListPromptBlocksApiV1PromptBlocksGetResponse]] = (
+OPERATION_464: Final[OperationPlan[ListAvailableModelsApiV1ModelsGetResponse]] = (
     OperationPlan(
-        operation_id='list_prompt_blocks_api_v1_prompt_blocks_get',
+        operation_id='list_available_models_api_v1_models_get',
         method='GET',
-        path='/api/v1/prompt-blocks',
+        path='/api/v1/models',
         servers=_SERVERS_0,
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2163
+                    '200', 'application/json', 'json', model_bindings.codec_2164
                 ),
             ),
             (
-                model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_2164
-                ),
                 model_branch(
                     '422', 'application/json', 'json', model_bindings.codec_2165
                 ),
@@ -16807,20 +16798,63 @@ OPERATION_464: Final[OperationPlan[ListPromptBlocksApiV1PromptBlocksGetResponse]
         parameters=(
             ParameterSpec(
                 plan=ParameterPlan(
+                    location='query', name='scope', style='form', explode=True
+                ),
+                codec=model_bindings.codec_2162,
+            ),
+            ParameterSpec(
+                plan=ParameterPlan(
                     location='query',
                     name='limit',
                     style='form',
                     explode=True,
                     kind='integer',
                 ),
-                codec=model_bindings.codec_2162,
+                codec=model_bindings.codec_2163,
             ),
         ),
         security=security.OPERATION_464,
     )
 )
 
-OPERATION_465: Final[OperationPlan[CreatePromptBlockApiV1PromptBlocksPostResponse]] = (
+OPERATION_465: Final[OperationPlan[ListPromptBlocksApiV1PromptBlocksGetResponse]] = (
+    OperationPlan(
+        operation_id='list_prompt_blocks_api_v1_prompt_blocks_get',
+        method='GET',
+        path='/api/v1/prompt-blocks',
+        servers=_SERVERS_0,
+        responses=ResponseDecoder(
+            (
+                model_branch(
+                    '200', 'application/json', 'json', model_bindings.codec_2167
+                ),
+            ),
+            (
+                model_branch(
+                    '403', 'application/json', 'json', model_bindings.codec_2168
+                ),
+                model_branch(
+                    '422', 'application/json', 'json', model_bindings.codec_2169
+                ),
+            ),
+        ),
+        parameters=(
+            ParameterSpec(
+                plan=ParameterPlan(
+                    location='query',
+                    name='limit',
+                    style='form',
+                    explode=True,
+                    kind='integer',
+                ),
+                codec=model_bindings.codec_2166,
+            ),
+        ),
+        security=security.OPERATION_465,
+    )
+)
+
+OPERATION_466: Final[OperationPlan[CreatePromptBlockApiV1PromptBlocksPostResponse]] = (
     OperationPlan(
         operation_id='create_prompt_block_api_v1_prompt_blocks_post',
         method='POST',
@@ -16829,21 +16863,21 @@ OPERATION_465: Final[OperationPlan[CreatePromptBlockApiV1PromptBlocksPostRespons
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '201', 'application/json', 'json', model_bindings.codec_2167
+                    '201', 'application/json', 'json', model_bindings.codec_2171
                 ),
             ),
             (
                 model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_2168
+                    '403', 'application/json', 'json', model_bindings.codec_2172
                 ),
                 model_branch(
-                    '409', 'application/json', 'json', model_bindings.codec_2169
+                    '409', 'application/json', 'json', model_bindings.codec_2173
                 ),
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2170
+                    '422', 'application/json', 'json', model_bindings.codec_2174
                 ),
                 model_branch(
-                    '503', 'application/json', 'json', model_bindings.codec_2171
+                    '503', 'application/json', 'json', model_bindings.codec_2175
                 ),
             ),
         ),
@@ -16852,17 +16886,17 @@ OPERATION_465: Final[OperationPlan[CreatePromptBlockApiV1PromptBlocksPostRespons
                 BodyMedia(
                     media_type='application/json',
                     kind='json',
-                    codec=model_bindings.codec_2166,
+                    codec=model_bindings.codec_2170,
                 ),
             ),
             default='application/json',
             required=True,
         ),
-        security=security.OPERATION_465,
+        security=security.OPERATION_466,
     )
 )
 
-OPERATION_466: Final[
+OPERATION_467: Final[
     OperationPlan[DeletePromptBlockApiV1PromptBlocksPromptBlockIdDeleteResponse]
 ] = OperationPlan(
     operation_id='delete_prompt_block_api_v1_prompt_blocks__prompt_block_id__delete',
@@ -16872,10 +16906,10 @@ OPERATION_466: Final[
     responses=ResponseDecoder(
         (empty_branch('204'),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2175),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2176),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2177),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2178),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2179),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2180),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2181),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2182),
         ),
     ),
     parameters=(
@@ -16883,7 +16917,7 @@ OPERATION_466: Final[
             plan=ParameterPlan(
                 location='path', name='prompt_block_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2172,
+            codec=model_bindings.codec_2176,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -16894,19 +16928,19 @@ OPERATION_466: Final[
                 required=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_2173,
+            codec=model_bindings.codec_2177,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='query', name='owner_agent_id', style='form', explode=True
             ),
-            codec=model_bindings.codec_2174,
+            codec=model_bindings.codec_2178,
         ),
     ),
-    security=security.OPERATION_466,
+    security=security.OPERATION_467,
 )
 
-OPERATION_467: Final[
+OPERATION_468: Final[
     OperationPlan[GetPromptBlockApiV1PromptBlocksPromptBlockIdGetResponse]
 ] = OperationPlan(
     operation_id='get_prompt_block_api_v1_prompt_blocks__prompt_block_id__get',
@@ -16914,11 +16948,11 @@ OPERATION_467: Final[
     path='/api/v1/prompt-blocks/{prompt_block_id}',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2181),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2185),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2182),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2183),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2184),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2186),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2187),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2188),
         ),
     ),
     parameters=(
@@ -16926,19 +16960,19 @@ OPERATION_467: Final[
             plan=ParameterPlan(
                 location='path', name='prompt_block_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2179,
+            codec=model_bindings.codec_2183,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='query', name='owner_agent_id', style='form', explode=True
             ),
-            codec=model_bindings.codec_2180,
+            codec=model_bindings.codec_2184,
         ),
     ),
-    security=security.OPERATION_467,
+    security=security.OPERATION_468,
 )
 
-OPERATION_468: Final[
+OPERATION_469: Final[
     OperationPlan[UpdatePromptBlockApiV1PromptBlocksPromptBlockIdPatchResponse]
 ] = OperationPlan(
     operation_id='update_prompt_block_api_v1_prompt_blocks__prompt_block_id__patch',
@@ -16946,13 +16980,13 @@ OPERATION_468: Final[
     path='/api/v1/prompt-blocks/{prompt_block_id}',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2187),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2191),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2188),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2189),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2190),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2191),
-            model_branch('503', 'application/json', 'json', model_bindings.codec_2192),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2192),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2193),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2194),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2195),
+            model_branch('503', 'application/json', 'json', model_bindings.codec_2196),
         ),
     ),
     parameters=(
@@ -16960,7 +16994,7 @@ OPERATION_468: Final[
             plan=ParameterPlan(
                 location='path', name='prompt_block_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2185,
+            codec=model_bindings.codec_2189,
         ),
     ),
     body=RequestBody(
@@ -16968,16 +17002,16 @@ OPERATION_468: Final[
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_2186,
+                codec=model_bindings.codec_2190,
             ),
         ),
         default='application/json',
         required=True,
     ),
-    security=security.OPERATION_468,
+    security=security.OPERATION_469,
 )
 
-OPERATION_469: Final[
+OPERATION_470: Final[
     OperationPlan[ExportPromptBlockApiV1PromptBlocksPromptBlockIdExportGetResponse]
 ] = OperationPlan(
     operation_id='export_prompt_block_api_v1_prompt_blocks__prompt_block_id__export_get',
@@ -16985,12 +17019,12 @@ OPERATION_469: Final[
     path='/api/v1/prompt-blocks/{prompt_block_id}/export',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2195),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2199),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2196),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2197),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2198),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2199),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2200),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2201),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2202),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2203),
         ),
     ),
     parameters=(
@@ -16998,19 +17032,19 @@ OPERATION_469: Final[
             plan=ParameterPlan(
                 location='path', name='prompt_block_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2193,
+            codec=model_bindings.codec_2197,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='query', name='owner_agent_id', style='form', explode=True
             ),
-            codec=model_bindings.codec_2194,
+            codec=model_bindings.codec_2198,
         ),
     ),
-    security=security.OPERATION_469,
+    security=security.OPERATION_470,
 )
 
-OPERATION_470: Final[
+OPERATION_471: Final[
     OperationPlan[GetPromptBlockImpactApiV1PromptBlocksPromptBlockIdImpactGetResponse]
 ] = OperationPlan(
     operation_id='get_prompt_block_impact_api_v1_prompt_blocks__prompt_block_id__impact_get',
@@ -17018,11 +17052,11 @@ OPERATION_470: Final[
     path='/api/v1/prompt-blocks/{prompt_block_id}/impact',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2202),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2206),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2203),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2204),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2205),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2207),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2208),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2209),
         ),
     ),
     parameters=(
@@ -17030,19 +17064,19 @@ OPERATION_470: Final[
             plan=ParameterPlan(
                 location='path', name='prompt_block_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2200,
+            codec=model_bindings.codec_2204,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='query', name='owner_agent_id', style='form', explode=True
             ),
-            codec=model_bindings.codec_2201,
+            codec=model_bindings.codec_2205,
         ),
     ),
-    security=security.OPERATION_470,
+    security=security.OPERATION_471,
 )
 
-OPERATION_471: Final[
+OPERATION_472: Final[
     OperationPlan[
         InvalidatePromptBlockApiV1PromptBlocksPromptBlockIdInvalidateCachePostResponse
     ]
@@ -17052,11 +17086,11 @@ OPERATION_471: Final[
     path='/api/v1/prompt-blocks/{prompt_block_id}/invalidate-cache',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2207),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2211),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2208),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2209),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2210),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2212),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2213),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2214),
         ),
     ),
     parameters=(
@@ -17064,13 +17098,13 @@ OPERATION_471: Final[
             plan=ParameterPlan(
                 location='path', name='prompt_block_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2206,
+            codec=model_bindings.codec_2210,
         ),
     ),
-    security=security.OPERATION_471,
+    security=security.OPERATION_472,
 )
 
-OPERATION_472: Final[
+OPERATION_473: Final[
     OperationPlan[PreviewPromptBlockApiV1PromptBlocksPromptBlockIdPreviewPostResponse]
 ] = OperationPlan(
     operation_id='preview_prompt_block_api_v1_prompt_blocks__prompt_block_id__preview_post',
@@ -17078,11 +17112,11 @@ OPERATION_472: Final[
     path='/api/v1/prompt-blocks/{prompt_block_id}/preview',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2213),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2217),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2214),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2215),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2216),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2218),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2219),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2220),
         ),
     ),
     parameters=(
@@ -17090,7 +17124,7 @@ OPERATION_472: Final[
             plan=ParameterPlan(
                 location='path', name='prompt_block_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2211,
+            codec=model_bindings.codec_2215,
         ),
     ),
     body=RequestBody(
@@ -17098,15 +17132,15 @@ OPERATION_472: Final[
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_2212,
+                codec=model_bindings.codec_2216,
             ),
         ),
         default='application/json',
     ),
-    security=security.OPERATION_472,
+    security=security.OPERATION_473,
 )
 
-OPERATION_473: Final[
+OPERATION_474: Final[
     OperationPlan[
         RevertPromptBlockOverrideApiV1PromptBlocksPromptBlockIdRevertPostResponse
     ]
@@ -17116,12 +17150,12 @@ OPERATION_473: Final[
     path='/api/v1/prompt-blocks/{prompt_block_id}/revert',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2219),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2223),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2220),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2221),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2222),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2223),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2224),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2225),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2226),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2227),
         ),
     ),
     parameters=(
@@ -17129,7 +17163,7 @@ OPERATION_473: Final[
             plan=ParameterPlan(
                 location='path', name='prompt_block_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2217,
+            codec=model_bindings.codec_2221,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -17140,13 +17174,13 @@ OPERATION_473: Final[
                 required=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_2218,
+            codec=model_bindings.codec_2222,
         ),
     ),
-    security=security.OPERATION_473,
+    security=security.OPERATION_474,
 )
 
-OPERATION_474: Final[
+OPERATION_475: Final[
     OperationPlan[ListPromptVersionsApiV1PromptBlocksPromptBlockIdVersionsGetResponse]
 ] = OperationPlan(
     operation_id='list_prompt_versions_api_v1_prompt_blocks__prompt_block_id__versions_get',
@@ -17154,11 +17188,11 @@ OPERATION_474: Final[
     path='/api/v1/prompt-blocks/{prompt_block_id}/versions',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2228),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2232),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2229),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2230),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2231),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2233),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2234),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2235),
         ),
     ),
     parameters=(
@@ -17166,13 +17200,13 @@ OPERATION_474: Final[
             plan=ParameterPlan(
                 location='path', name='prompt_block_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2224,
+            codec=model_bindings.codec_2228,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='query', name='owner_agent_id', style='form', explode=True
             ),
-            codec=model_bindings.codec_2225,
+            codec=model_bindings.codec_2229,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -17182,7 +17216,7 @@ OPERATION_474: Final[
                 explode=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_2226,
+            codec=model_bindings.codec_2230,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -17192,13 +17226,13 @@ OPERATION_474: Final[
                 explode=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_2227,
+            codec=model_bindings.codec_2231,
         ),
     ),
-    security=security.OPERATION_474,
+    security=security.OPERATION_475,
 )
 
-OPERATION_475: Final[
+OPERATION_476: Final[
     OperationPlan[
         GetPromptVersionApiV1PromptBlocksPromptBlockIdVersionsRevisionGetResponse
     ]
@@ -17208,12 +17242,12 @@ OPERATION_475: Final[
     path='/api/v1/prompt-blocks/{prompt_block_id}/versions/{revision}',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2235),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2239),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2236),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2237),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2238),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2239),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2240),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2241),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2242),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2243),
         ),
     ),
     parameters=(
@@ -17221,7 +17255,7 @@ OPERATION_475: Final[
             plan=ParameterPlan(
                 location='path', name='prompt_block_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2232,
+            codec=model_bindings.codec_2236,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -17231,19 +17265,19 @@ OPERATION_475: Final[
                 required=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_2233,
+            codec=model_bindings.codec_2237,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='query', name='owner_agent_id', style='form', explode=True
             ),
-            codec=model_bindings.codec_2234,
+            codec=model_bindings.codec_2238,
         ),
     ),
-    security=security.OPERATION_475,
+    security=security.OPERATION_476,
 )
 
-OPERATION_476: Final[
+OPERATION_477: Final[
     OperationPlan[
         ComparePromptVersionApiV1PromptBlocksPromptBlockIdVersionsRevisionComparisonGetResponse
     ]
@@ -17253,12 +17287,12 @@ OPERATION_476: Final[
     path='/api/v1/prompt-blocks/{prompt_block_id}/versions/{revision}/comparison',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2243),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2247),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2244),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2245),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2246),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2247),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2248),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2249),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2250),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2251),
         ),
     ),
     parameters=(
@@ -17266,7 +17300,7 @@ OPERATION_476: Final[
             plan=ParameterPlan(
                 location='path', name='prompt_block_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2240,
+            codec=model_bindings.codec_2244,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -17276,19 +17310,19 @@ OPERATION_476: Final[
                 required=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_2241,
+            codec=model_bindings.codec_2245,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='query', name='owner_agent_id', style='form', explode=True
             ),
-            codec=model_bindings.codec_2242,
+            codec=model_bindings.codec_2246,
         ),
     ),
-    security=security.OPERATION_476,
+    security=security.OPERATION_477,
 )
 
-OPERATION_477: Final[
+OPERATION_478: Final[
     OperationPlan[
         RestorePromptVersionApiV1PromptBlocksPromptBlockIdVersionsRevisionRestorePostResponse
     ]
@@ -17298,12 +17332,12 @@ OPERATION_477: Final[
     path='/api/v1/prompt-blocks/{prompt_block_id}/versions/{revision}/restore',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2252),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2256),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2253),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2254),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2255),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2256),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2257),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2258),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2259),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2260),
         ),
     ),
     parameters=(
@@ -17311,7 +17345,7 @@ OPERATION_477: Final[
             plan=ParameterPlan(
                 location='path', name='prompt_block_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2248,
+            codec=model_bindings.codec_2252,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -17321,13 +17355,13 @@ OPERATION_477: Final[
                 required=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_2249,
+            codec=model_bindings.codec_2253,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='query', name='owner_agent_id', style='form', explode=True
             ),
-            codec=model_bindings.codec_2250,
+            codec=model_bindings.codec_2254,
         ),
     ),
     body=RequestBody(
@@ -17335,40 +17369,7 @@ OPERATION_477: Final[
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_2251,
-            ),
-        ),
-        default='application/json',
-        required=True,
-    ),
-    security=security.OPERATION_477,
-)
-
-OPERATION_478: Final[
-    OperationPlan[RespondToQuestionApiV1QuestionsQuestionIdRespondPostResponse]
-] = OperationPlan(
-    operation_id='respond_to_question_api_v1_questions__question_id__respond_post',
-    method='POST',
-    path='/api/v1/questions/{question_id}/respond',
-    servers=_SERVERS_0,
-    responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2259),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_2260),),
-    ),
-    parameters=(
-        ParameterSpec(
-            plan=ParameterPlan(
-                location='path', name='question_id', style='simple', required=True
-            ),
-            codec=model_bindings.codec_2257,
-        ),
-    ),
-    body=RequestBody(
-        media=(
-            BodyMedia(
-                media_type='application/json',
-                kind='json',
-                codec=model_bindings.codec_2258,
+                codec=model_bindings.codec_2255,
             ),
         ),
         default='application/json',
@@ -17378,22 +17379,30 @@ OPERATION_478: Final[
 )
 
 OPERATION_479: Final[
-    OperationPlan[CancelDurableClientRequestApiV1RunsClientRequestCancelPostResponse]
+    OperationPlan[RespondToQuestionApiV1QuestionsQuestionIdRespondPostResponse]
 ] = OperationPlan(
-    operation_id='cancel_durable_client_request_api_v1_runs_client_request_cancel_post',
+    operation_id='respond_to_question_api_v1_questions__question_id__respond_post',
     method='POST',
-    path='/api/v1/runs/client-request/cancel',
+    path='/api/v1/questions/{question_id}/respond',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2262),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_2263),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2263),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_2264),),
+    ),
+    parameters=(
+        ParameterSpec(
+            plan=ParameterPlan(
+                location='path', name='question_id', style='simple', required=True
+            ),
+            codec=model_bindings.codec_2261,
+        ),
     ),
     body=RequestBody(
         media=(
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_2261,
+                codec=model_bindings.codec_2262,
             ),
         ),
         default='application/json',
@@ -17403,22 +17412,22 @@ OPERATION_479: Final[
 )
 
 OPERATION_480: Final[
-    OperationPlan[PrepareDurableClientRequestApiV1RunsClientRequestPreparePostResponse]
+    OperationPlan[CancelDurableClientRequestApiV1RunsClientRequestCancelPostResponse]
 ] = OperationPlan(
-    operation_id='prepare_durable_client_request_api_v1_runs_client_request_prepare_post',
+    operation_id='cancel_durable_client_request_api_v1_runs_client_request_cancel_post',
     method='POST',
-    path='/api/v1/runs/client-request/prepare',
+    path='/api/v1/runs/client-request/cancel',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2265),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_2266),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2266),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_2267),),
     ),
     body=RequestBody(
         media=(
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_2264,
+                codec=model_bindings.codec_2265,
             ),
         ),
         default='application/json',
@@ -17427,27 +17436,52 @@ OPERATION_480: Final[
     security=security.OPERATION_480,
 )
 
-OPERATION_481: Final[OperationPlan[GetRunApiV1RunsRunIdGetResponse]] = OperationPlan(
+OPERATION_481: Final[
+    OperationPlan[PrepareDurableClientRequestApiV1RunsClientRequestPreparePostResponse]
+] = OperationPlan(
+    operation_id='prepare_durable_client_request_api_v1_runs_client_request_prepare_post',
+    method='POST',
+    path='/api/v1/runs/client-request/prepare',
+    servers=_SERVERS_0,
+    responses=ResponseDecoder(
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2269),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_2270),),
+    ),
+    body=RequestBody(
+        media=(
+            BodyMedia(
+                media_type='application/json',
+                kind='json',
+                codec=model_bindings.codec_2268,
+            ),
+        ),
+        default='application/json',
+        required=True,
+    ),
+    security=security.OPERATION_481,
+)
+
+OPERATION_482: Final[OperationPlan[GetRunApiV1RunsRunIdGetResponse]] = OperationPlan(
     operation_id='get_run_api_v1_runs__run_id__get',
     method='GET',
     path='/api/v1/runs/{run_id}',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2268),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_2269),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2272),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_2273),),
     ),
     parameters=(
         ParameterSpec(
             plan=ParameterPlan(
                 location='path', name='run_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2267,
+            codec=model_bindings.codec_2271,
         ),
     ),
-    security=security.OPERATION_481,
+    security=security.OPERATION_482,
 )
 
-OPERATION_482: Final[
+OPERATION_483: Final[
     OperationPlan[CancelConversationRunApiV1RunsRunIdCancelPostResponse]
 ] = OperationPlan(
     operation_id='cancel_conversation_run_api_v1_runs__run_id__cancel_post',
@@ -17455,21 +17489,21 @@ OPERATION_482: Final[
     path='/api/v1/runs/{run_id}/cancel',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2271),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_2272),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2275),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_2276),),
     ),
     parameters=(
         ParameterSpec(
             plan=ParameterPlan(
                 location='path', name='run_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2270,
+            codec=model_bindings.codec_2274,
         ),
     ),
-    security=security.OPERATION_482,
+    security=security.OPERATION_483,
 )
 
-OPERATION_483: Final[OperationPlan[GetRunEventsApiV1RunsRunIdEventsGetResponse]] = (
+OPERATION_484: Final[OperationPlan[GetRunEventsApiV1RunsRunIdEventsGetResponse]] = (
     OperationPlan(
         operation_id='get_run_events_api_v1_runs__run_id__events_get',
         method='GET',
@@ -17478,12 +17512,12 @@ OPERATION_483: Final[OperationPlan[GetRunEventsApiV1RunsRunIdEventsGetResponse]]
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'text/event-stream', 'text', model_bindings.codec_2276
+                    '200', 'text/event-stream', 'text', model_bindings.codec_2280
                 ),
             ),
             (
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2277
+                    '422', 'application/json', 'json', model_bindings.codec_2281
                 ),
             ),
         ),
@@ -17492,26 +17526,26 @@ OPERATION_483: Final[OperationPlan[GetRunEventsApiV1RunsRunIdEventsGetResponse]]
                 plan=ParameterPlan(
                     location='path', name='run_id', style='simple', required=True
                 ),
-                codec=model_bindings.codec_2273,
+                codec=model_bindings.codec_2277,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
                     location='query', name='after', style='form', explode=True
                 ),
-                codec=model_bindings.codec_2274,
+                codec=model_bindings.codec_2278,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
                     location='header', name='Last-Event-ID', style='simple'
                 ),
-                codec=model_bindings.codec_2275,
+                codec=model_bindings.codec_2279,
             ),
         ),
-        security=security.OPERATION_483,
+        security=security.OPERATION_484,
     )
 )
 
-OPERATION_484: Final[OperationPlan[ListMemberScopesApiV1ScopesGetResponse]] = (
+OPERATION_485: Final[OperationPlan[ListMemberScopesApiV1ScopesGetResponse]] = (
     OperationPlan(
         operation_id='list_member_scopes_api_v1_scopes_get',
         method='GET',
@@ -17520,27 +17554,27 @@ OPERATION_484: Final[OperationPlan[ListMemberScopesApiV1ScopesGetResponse]] = (
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2282
+                    '200', 'application/json', 'json', model_bindings.codec_2286
                 ),
             ),
             (
                 model_branch(
-                    '400', 'application/json', 'json', model_bindings.codec_2283
+                    '400', 'application/json', 'json', model_bindings.codec_2287
                 ),
                 model_branch(
-                    '401', 'application/json', 'json', model_bindings.codec_2284
+                    '401', 'application/json', 'json', model_bindings.codec_2288
                 ),
                 model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_2285
+                    '403', 'application/json', 'json', model_bindings.codec_2289
                 ),
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2286
+                    '422', 'application/json', 'json', model_bindings.codec_2290
                 ),
                 model_branch(
-                    '501', 'application/json', 'json', model_bindings.codec_2287
+                    '501', 'application/json', 'json', model_bindings.codec_2291
                 ),
                 model_branch(
-                    '503', 'application/json', 'json', model_bindings.codec_2288
+                    '503', 'application/json', 'json', model_bindings.codec_2292
                 ),
             ),
         ),
@@ -17549,32 +17583,32 @@ OPERATION_484: Final[OperationPlan[ListMemberScopesApiV1ScopesGetResponse]] = (
                 plan=ParameterPlan(
                     location='query', name='parent_type', style='form', explode=True
                 ),
-                codec=model_bindings.codec_2278,
+                codec=model_bindings.codec_2282,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
                     location='query', name='parent_id', style='form', explode=True
                 ),
-                codec=model_bindings.codec_2279,
+                codec=model_bindings.codec_2283,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
                     location='header', name='x-agentflow-tenant', style='simple'
                 ),
-                codec=model_bindings.codec_2280,
+                codec=model_bindings.codec_2284,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
                     location='header', name='snc-tenant', style='simple'
                 ),
-                codec=model_bindings.codec_2281,
+                codec=model_bindings.codec_2285,
             ),
         ),
-        security=security.OPERATION_484,
+        security=security.OPERATION_485,
     )
 )
 
-OPERATION_485: Final[
+OPERATION_486: Final[
     OperationPlan[ListSessionScopeOptionsApiV1ScopesOptionsGetResponse]
 ] = OperationPlan(
     operation_id='list_session_scope_options_api_v1_scopes_options_get',
@@ -17582,8 +17616,8 @@ OPERATION_485: Final[
     path='/api/v1/scopes/options',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2294),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_2295),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2298),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_2299),),
     ),
     parameters=(
         ParameterSpec(
@@ -17594,13 +17628,13 @@ OPERATION_485: Final[
                 explode=True,
                 required=True,
             ),
-            codec=model_bindings.codec_2289,
+            codec=model_bindings.codec_2293,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='query', name='level_id', style='form', explode=True
             ),
-            codec=model_bindings.codec_2290,
+            codec=model_bindings.codec_2294,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -17610,7 +17644,7 @@ OPERATION_485: Final[
                 explode=True,
                 required=True,
             ),
-            codec=model_bindings.codec_2291,
+            codec=model_bindings.codec_2295,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -17620,17 +17654,17 @@ OPERATION_485: Final[
                 explode=True,
                 required=True,
             ),
-            codec=model_bindings.codec_2292,
+            codec=model_bindings.codec_2296,
         ),
         ParameterSpec(
             plan=ParameterPlan(location='query', name='q', style='form', explode=True),
-            codec=model_bindings.codec_2293,
+            codec=model_bindings.codec_2297,
         ),
     ),
-    security=security.OPERATION_485,
+    security=security.OPERATION_486,
 )
 
-OPERATION_486: Final[OperationPlan[GetSettingsApiV1SettingsGetResponse]] = (
+OPERATION_487: Final[OperationPlan[GetSettingsApiV1SettingsGetResponse]] = (
     OperationPlan(
         operation_id='get_settings_api_v1_settings_get',
         method='GET',
@@ -17639,12 +17673,12 @@ OPERATION_486: Final[OperationPlan[GetSettingsApiV1SettingsGetResponse]] = (
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2297
+                    '200', 'application/json', 'json', model_bindings.codec_2301
                 ),
             ),
             (
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2298
+                    '422', 'application/json', 'json', model_bindings.codec_2302
                 ),
             ),
         ),
@@ -17653,14 +17687,14 @@ OPERATION_486: Final[OperationPlan[GetSettingsApiV1SettingsGetResponse]] = (
                 plan=ParameterPlan(
                     location='query', name='client_timezone', style='form', explode=True
                 ),
-                codec=model_bindings.codec_2296,
+                codec=model_bindings.codec_2300,
             ),
         ),
-        security=security.OPERATION_486,
+        security=security.OPERATION_487,
     )
 )
 
-OPERATION_487: Final[OperationPlan[UpdateSettingsApiV1SettingsPatchResponse]] = (
+OPERATION_488: Final[OperationPlan[UpdateSettingsApiV1SettingsPatchResponse]] = (
     OperationPlan(
         operation_id='update_settings_api_v1_settings_patch',
         method='PATCH',
@@ -17669,12 +17703,12 @@ OPERATION_487: Final[OperationPlan[UpdateSettingsApiV1SettingsPatchResponse]] = 
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2300
+                    '200', 'application/json', 'json', model_bindings.codec_2304
                 ),
             ),
             (
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2301
+                    '422', 'application/json', 'json', model_bindings.codec_2305
                 ),
             ),
         ),
@@ -17683,17 +17717,17 @@ OPERATION_487: Final[OperationPlan[UpdateSettingsApiV1SettingsPatchResponse]] = 
                 BodyMedia(
                     media_type='application/json',
                     kind='json',
-                    codec=model_bindings.codec_2299,
+                    codec=model_bindings.codec_2303,
                 ),
             ),
             default='application/json',
             required=True,
         ),
-        security=security.OPERATION_487,
+        security=security.OPERATION_488,
     )
 )
 
-OPERATION_488: Final[
+OPERATION_489: Final[
     OperationPlan[GetDefaultSettingsApiV1SettingsDefaultsGetResponse]
 ] = OperationPlan(
     operation_id='get_default_settings_api_v1_settings_defaults_get',
@@ -17701,12 +17735,12 @@ OPERATION_488: Final[
     path='/api/v1/settings/defaults',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2302),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2306),),
         (),
     ),
 )
 
-OPERATION_489: Final[OperationPlan[ResetSettingsApiV1SettingsResetPostResponse]] = (
+OPERATION_490: Final[OperationPlan[ResetSettingsApiV1SettingsResetPostResponse]] = (
     OperationPlan(
         operation_id='reset_settings_api_v1_settings_reset_post',
         method='POST',
@@ -17715,16 +17749,16 @@ OPERATION_489: Final[OperationPlan[ResetSettingsApiV1SettingsResetPostResponse]]
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2303
+                    '200', 'application/json', 'json', model_bindings.codec_2307
                 ),
             ),
             (),
         ),
-        security=security.OPERATION_489,
+        security=security.OPERATION_490,
     )
 )
 
-OPERATION_490: Final[OperationPlan[ListCatalogSkillsApiV1SkillsGetResponse]] = (
+OPERATION_491: Final[OperationPlan[ListCatalogSkillsApiV1SkillsGetResponse]] = (
     OperationPlan(
         operation_id='list_catalog_skills_api_v1_skills_get',
         method='GET',
@@ -17733,15 +17767,15 @@ OPERATION_490: Final[OperationPlan[ListCatalogSkillsApiV1SkillsGetResponse]] = (
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2308
+                    '200', 'application/json', 'json', model_bindings.codec_2312
                 ),
             ),
             (
                 model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_2309
+                    '403', 'application/json', 'json', model_bindings.codec_2313
                 ),
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2310
+                    '422', 'application/json', 'json', model_bindings.codec_2314
                 ),
             ),
         ),
@@ -17754,7 +17788,7 @@ OPERATION_490: Final[OperationPlan[ListCatalogSkillsApiV1SkillsGetResponse]] = (
                     explode=True,
                     kind='boolean',
                 ),
-                codec=model_bindings.codec_2304,
+                codec=model_bindings.codec_2308,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
@@ -17764,13 +17798,13 @@ OPERATION_490: Final[OperationPlan[ListCatalogSkillsApiV1SkillsGetResponse]] = (
                     explode=True,
                     kind='boolean',
                 ),
-                codec=model_bindings.codec_2305,
+                codec=model_bindings.codec_2309,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
                     location='query', name='name', style='form', explode=True
                 ),
-                codec=model_bindings.codec_2306,
+                codec=model_bindings.codec_2310,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
@@ -17780,26 +17814,26 @@ OPERATION_490: Final[OperationPlan[ListCatalogSkillsApiV1SkillsGetResponse]] = (
                     explode=True,
                     kind='integer',
                 ),
-                codec=model_bindings.codec_2307,
+                codec=model_bindings.codec_2311,
             ),
         ),
-        security=security.OPERATION_490,
+        security=security.OPERATION_491,
     )
 )
 
-OPERATION_491: Final[OperationPlan[CreateSkillApiV1SkillsPostResponse]] = OperationPlan(
+OPERATION_492: Final[OperationPlan[CreateSkillApiV1SkillsPostResponse]] = OperationPlan(
     operation_id='create_skill_api_v1_skills_post',
     method='POST',
     path='/api/v1/skills',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('201', 'application/json', 'json', model_bindings.codec_2312),),
+        (model_branch('201', 'application/json', 'json', model_bindings.codec_2316),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2313),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2314),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2315),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2316),
-            model_branch('503', 'application/json', 'json', model_bindings.codec_2317),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2317),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2318),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2319),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2320),
+            model_branch('503', 'application/json', 'json', model_bindings.codec_2321),
         ),
     ),
     body=RequestBody(
@@ -17807,16 +17841,16 @@ OPERATION_491: Final[OperationPlan[CreateSkillApiV1SkillsPostResponse]] = Operat
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_2311,
+                codec=model_bindings.codec_2315,
             ),
         ),
         default='application/json',
         required=True,
     ),
-    security=security.OPERATION_491,
+    security=security.OPERATION_492,
 )
 
-OPERATION_492: Final[
+OPERATION_493: Final[
     OperationPlan[GetSkillPreviewApiV1SkillsDraftsDraftIdPreviewGetResponse]
 ] = OperationPlan(
     operation_id='get_skill_preview_api_v1_skills_drafts__draft_id__preview_get',
@@ -17824,11 +17858,11 @@ OPERATION_492: Final[
     path='/api/v1/skills/drafts/{draft_id}/preview',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2320),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2324),),
         (
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2321),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2322),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2323),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2325),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2326),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2327),
         ),
     ),
     parameters=(
@@ -17836,19 +17870,19 @@ OPERATION_492: Final[
             plan=ParameterPlan(
                 location='path', name='draft_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2318,
+            codec=model_bindings.codec_2322,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='query', name='request_id', style='form', explode=True
             ),
-            codec=model_bindings.codec_2319,
+            codec=model_bindings.codec_2323,
         ),
     ),
-    security=security.OPERATION_492,
+    security=security.OPERATION_493,
 )
 
-OPERATION_493: Final[
+OPERATION_494: Final[
     OperationPlan[StartSkillPreviewApiV1SkillsDraftsDraftIdPreviewPostResponse]
 ] = OperationPlan(
     operation_id='start_skill_preview_api_v1_skills_drafts__draft_id__preview_post',
@@ -17856,12 +17890,12 @@ OPERATION_493: Final[
     path='/api/v1/skills/drafts/{draft_id}/preview',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('202', 'application/json', 'json', model_bindings.codec_2326),),
+        (model_branch('202', 'application/json', 'json', model_bindings.codec_2330),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2327),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2328),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2329),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2330),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2331),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2332),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2333),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2334),
         ),
     ),
     parameters=(
@@ -17869,7 +17903,7 @@ OPERATION_493: Final[
             plan=ParameterPlan(
                 location='path', name='draft_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2324,
+            codec=model_bindings.codec_2328,
         ),
     ),
     body=RequestBody(
@@ -17877,38 +17911,7 @@ OPERATION_493: Final[
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_2325,
-            ),
-        ),
-        default='application/json',
-        required=True,
-    ),
-    security=security.OPERATION_493,
-)
-
-OPERATION_494: Final[
-    OperationPlan[CreateSkillFromDraftApiV1SkillsFromDraftPostResponse]
-] = OperationPlan(
-    operation_id='create_skill_from_draft_api_v1_skills_from_draft_post',
-    method='POST',
-    path='/api/v1/skills/from-draft',
-    servers=_SERVERS_0,
-    responses=ResponseDecoder(
-        (model_branch('201', 'application/json', 'json', model_bindings.codec_2332),),
-        (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2333),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2334),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2335),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2336),
-            model_branch('503', 'application/json', 'json', model_bindings.codec_2337),
-        ),
-    ),
-    body=RequestBody(
-        media=(
-            BodyMedia(
-                media_type='application/json',
-                kind='json',
-                codec=model_bindings.codec_2331,
+                codec=model_bindings.codec_2329,
             ),
         ),
         default='application/json',
@@ -17917,47 +17920,42 @@ OPERATION_494: Final[
     security=security.OPERATION_494,
 )
 
-OPERATION_495: Final[OperationPlan[PreviewSkillApiV1SkillsPreviewPostResponse]] = (
+OPERATION_495: Final[
+    OperationPlan[CreateSkillFromDraftApiV1SkillsFromDraftPostResponse]
+] = OperationPlan(
+    operation_id='create_skill_from_draft_api_v1_skills_from_draft_post',
+    method='POST',
+    path='/api/v1/skills/from-draft',
+    servers=_SERVERS_0,
+    responses=ResponseDecoder(
+        (model_branch('201', 'application/json', 'json', model_bindings.codec_2336),),
+        (
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2337),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2338),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2339),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2340),
+            model_branch('503', 'application/json', 'json', model_bindings.codec_2341),
+        ),
+    ),
+    body=RequestBody(
+        media=(
+            BodyMedia(
+                media_type='application/json',
+                kind='json',
+                codec=model_bindings.codec_2335,
+            ),
+        ),
+        default='application/json',
+        required=True,
+    ),
+    security=security.OPERATION_495,
+)
+
+OPERATION_496: Final[OperationPlan[PreviewSkillApiV1SkillsPreviewPostResponse]] = (
     OperationPlan(
         operation_id='preview_skill_api_v1_skills_preview_post',
         method='POST',
         path='/api/v1/skills/preview',
-        servers=_SERVERS_0,
-        responses=ResponseDecoder(
-            (
-                model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2339
-                ),
-            ),
-            (
-                model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_2340
-                ),
-                model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2341
-                ),
-            ),
-        ),
-        body=RequestBody(
-            media=(
-                BodyMedia(
-                    media_type='application/json',
-                    kind='json',
-                    codec=model_bindings.codec_2338,
-                ),
-            ),
-            default='application/json',
-            required=True,
-        ),
-        security=security.OPERATION_495,
-    )
-)
-
-OPERATION_496: Final[OperationPlan[ReviewSkillApiV1SkillsReviewPostResponse]] = (
-    OperationPlan(
-        operation_id='review_skill_api_v1_skills_review_post',
-        method='POST',
-        path='/api/v1/skills/review',
         servers=_SERVERS_0,
         responses=ResponseDecoder(
             (
@@ -17989,7 +17987,43 @@ OPERATION_496: Final[OperationPlan[ReviewSkillApiV1SkillsReviewPostResponse]] = 
     )
 )
 
-OPERATION_497: Final[OperationPlan[DeleteSkillApiV1SkillsSkillIdDeleteResponse]] = (
+OPERATION_497: Final[OperationPlan[ReviewSkillApiV1SkillsReviewPostResponse]] = (
+    OperationPlan(
+        operation_id='review_skill_api_v1_skills_review_post',
+        method='POST',
+        path='/api/v1/skills/review',
+        servers=_SERVERS_0,
+        responses=ResponseDecoder(
+            (
+                model_branch(
+                    '200', 'application/json', 'json', model_bindings.codec_2347
+                ),
+            ),
+            (
+                model_branch(
+                    '403', 'application/json', 'json', model_bindings.codec_2348
+                ),
+                model_branch(
+                    '422', 'application/json', 'json', model_bindings.codec_2349
+                ),
+            ),
+        ),
+        body=RequestBody(
+            media=(
+                BodyMedia(
+                    media_type='application/json',
+                    kind='json',
+                    codec=model_bindings.codec_2346,
+                ),
+            ),
+            default='application/json',
+            required=True,
+        ),
+        security=security.OPERATION_497,
+    )
+)
+
+OPERATION_498: Final[OperationPlan[DeleteSkillApiV1SkillsSkillIdDeleteResponse]] = (
     OperationPlan(
         operation_id='delete_skill_api_v1_skills__skill_id__delete',
         method='DELETE',
@@ -17999,46 +18033,13 @@ OPERATION_497: Final[OperationPlan[DeleteSkillApiV1SkillsSkillIdDeleteResponse]]
             (empty_branch('204'),),
             (
                 model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_2347
+                    '403', 'application/json', 'json', model_bindings.codec_2351
                 ),
                 model_branch(
-                    '404', 'application/json', 'json', model_bindings.codec_2348
+                    '404', 'application/json', 'json', model_bindings.codec_2352
                 ),
                 model_branch(
-                    '409', 'application/json', 'json', model_bindings.codec_2349
-                ),
-                model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2350
-                ),
-            ),
-        ),
-        parameters=(
-            ParameterSpec(
-                plan=ParameterPlan(
-                    location='path', name='skill_id', style='simple', required=True
-                ),
-                codec=model_bindings.codec_2346,
-            ),
-        ),
-        security=security.OPERATION_497,
-    )
-)
-
-OPERATION_498: Final[OperationPlan[GetSkillDetailApiV1SkillsSkillIdGetResponse]] = (
-    OperationPlan(
-        operation_id='get_skill_detail_api_v1_skills__skill_id__get',
-        method='GET',
-        path='/api/v1/skills/{skill_id}',
-        servers=_SERVERS_0,
-        responses=ResponseDecoder(
-            (
-                model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2352
-                ),
-            ),
-            (
-                model_branch(
-                    '404', 'application/json', 'json', model_bindings.codec_2353
+                    '409', 'application/json', 'json', model_bindings.codec_2353
                 ),
                 model_branch(
                     '422', 'application/json', 'json', model_bindings.codec_2354
@@ -18050,37 +18051,31 @@ OPERATION_498: Final[OperationPlan[GetSkillDetailApiV1SkillsSkillIdGetResponse]]
                 plan=ParameterPlan(
                     location='path', name='skill_id', style='simple', required=True
                 ),
-                codec=model_bindings.codec_2351,
+                codec=model_bindings.codec_2350,
             ),
         ),
         security=security.OPERATION_498,
     )
 )
 
-OPERATION_499: Final[OperationPlan[UpdateSkillApiV1SkillsSkillIdPatchResponse]] = (
+OPERATION_499: Final[OperationPlan[GetSkillDetailApiV1SkillsSkillIdGetResponse]] = (
     OperationPlan(
-        operation_id='update_skill_api_v1_skills__skill_id__patch',
-        method='PATCH',
+        operation_id='get_skill_detail_api_v1_skills__skill_id__get',
+        method='GET',
         path='/api/v1/skills/{skill_id}',
         servers=_SERVERS_0,
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2357
+                    '200', 'application/json', 'json', model_bindings.codec_2356
                 ),
             ),
             (
                 model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_2358
+                    '404', 'application/json', 'json', model_bindings.codec_2357
                 ),
                 model_branch(
-                    '404', 'application/json', 'json', model_bindings.codec_2359
-                ),
-                model_branch(
-                    '409', 'application/json', 'json', model_bindings.codec_2360
-                ),
-                model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2361
+                    '422', 'application/json', 'json', model_bindings.codec_2358
                 ),
             ),
         ),
@@ -18092,36 +18087,31 @@ OPERATION_499: Final[OperationPlan[UpdateSkillApiV1SkillsSkillIdPatchResponse]] 
                 codec=model_bindings.codec_2355,
             ),
         ),
-        body=RequestBody(
-            media=(
-                BodyMedia(
-                    media_type='application/json',
-                    kind='json',
-                    codec=model_bindings.codec_2356,
-                ),
-            ),
-            default='application/json',
-            required=True,
-        ),
         security=security.OPERATION_499,
     )
 )
 
-OPERATION_500: Final[OperationPlan[ExportSkillApiV1SkillsSkillIdExportGetResponse]] = (
+OPERATION_500: Final[OperationPlan[UpdateSkillApiV1SkillsSkillIdPatchResponse]] = (
     OperationPlan(
-        operation_id='export_skill_api_v1_skills__skill_id__export_get',
-        method='GET',
-        path='/api/v1/skills/{skill_id}/export',
+        operation_id='update_skill_api_v1_skills__skill_id__patch',
+        method='PATCH',
+        path='/api/v1/skills/{skill_id}',
         servers=_SERVERS_0,
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2363
+                    '200', 'application/json', 'json', model_bindings.codec_2361
                 ),
             ),
             (
                 model_branch(
-                    '404', 'application/json', 'json', model_bindings.codec_2364
+                    '403', 'application/json', 'json', model_bindings.codec_2362
+                ),
+                model_branch(
+                    '404', 'application/json', 'json', model_bindings.codec_2363
+                ),
+                model_branch(
+                    '409', 'application/json', 'json', model_bindings.codec_2364
                 ),
                 model_branch(
                     '422', 'application/json', 'json', model_bindings.codec_2365
@@ -18133,14 +18123,58 @@ OPERATION_500: Final[OperationPlan[ExportSkillApiV1SkillsSkillIdExportGetRespons
                 plan=ParameterPlan(
                     location='path', name='skill_id', style='simple', required=True
                 ),
-                codec=model_bindings.codec_2362,
+                codec=model_bindings.codec_2359,
             ),
+        ),
+        body=RequestBody(
+            media=(
+                BodyMedia(
+                    media_type='application/json',
+                    kind='json',
+                    codec=model_bindings.codec_2360,
+                ),
+            ),
+            default='application/json',
+            required=True,
         ),
         security=security.OPERATION_500,
     )
 )
 
-OPERATION_501: Final[
+OPERATION_501: Final[OperationPlan[ExportSkillApiV1SkillsSkillIdExportGetResponse]] = (
+    OperationPlan(
+        operation_id='export_skill_api_v1_skills__skill_id__export_get',
+        method='GET',
+        path='/api/v1/skills/{skill_id}/export',
+        servers=_SERVERS_0,
+        responses=ResponseDecoder(
+            (
+                model_branch(
+                    '200', 'application/json', 'json', model_bindings.codec_2367
+                ),
+            ),
+            (
+                model_branch(
+                    '404', 'application/json', 'json', model_bindings.codec_2368
+                ),
+                model_branch(
+                    '422', 'application/json', 'json', model_bindings.codec_2369
+                ),
+            ),
+        ),
+        parameters=(
+            ParameterSpec(
+                plan=ParameterPlan(
+                    location='path', name='skill_id', style='simple', required=True
+                ),
+                codec=model_bindings.codec_2366,
+            ),
+        ),
+        security=security.OPERATION_501,
+    )
+)
+
+OPERATION_502: Final[
     OperationPlan[GetSkillFileApiV1SkillsSkillIdFilesFilePathGetResponse]
 ] = OperationPlan(
     operation_id='get_skill_file_api_v1_skills__skill_id__files__file_path__get',
@@ -18148,10 +18182,10 @@ OPERATION_501: Final[
     path='/api/v1/skills/{skill_id}/files/{file_path}',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2368),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2372),),
         (
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2369),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2370),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2373),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2374),
         ),
     ),
     parameters=(
@@ -18159,19 +18193,19 @@ OPERATION_501: Final[
             plan=ParameterPlan(
                 location='path', name='skill_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2366,
+            codec=model_bindings.codec_2370,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='path', name='file_path', style='simple', required=True
             ),
-            codec=model_bindings.codec_2367,
+            codec=model_bindings.codec_2371,
         ),
     ),
-    security=security.OPERATION_501,
+    security=security.OPERATION_502,
 )
 
-OPERATION_502: Final[
+OPERATION_503: Final[
     OperationPlan[PreviewSkillGrantsApiV1SkillsSkillIdToolGrantsPreviewPostResponse]
 ] = OperationPlan(
     operation_id='preview_skill_grants_api_v1_skills__skill_id__tool_grants_preview_post',
@@ -18179,12 +18213,12 @@ OPERATION_502: Final[
     path='/api/v1/skills/{skill_id}/tool-grants/preview',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2373),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2377),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2374),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2375),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2376),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2377),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2378),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2379),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2380),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2381),
         ),
     ),
     parameters=(
@@ -18192,7 +18226,7 @@ OPERATION_502: Final[
             plan=ParameterPlan(
                 location='path', name='skill_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2371,
+            codec=model_bindings.codec_2375,
         ),
     ),
     body=RequestBody(
@@ -18200,16 +18234,16 @@ OPERATION_502: Final[
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_2372,
+                codec=model_bindings.codec_2376,
             ),
         ),
         default='application/json',
         required=True,
     ),
-    security=security.OPERATION_502,
+    security=security.OPERATION_503,
 )
 
-OPERATION_503: Final[
+OPERATION_504: Final[
     OperationPlan[ListSkillVersionsApiV1SkillsSkillIdVersionsGetResponse]
 ] = OperationPlan(
     operation_id='list_skill_versions_api_v1_skills__skill_id__versions_get',
@@ -18217,12 +18251,12 @@ OPERATION_503: Final[
     path='/api/v1/skills/{skill_id}/versions',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2381),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2385),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2382),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2383),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2384),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2385),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2386),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2387),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2388),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2389),
         ),
     ),
     parameters=(
@@ -18230,7 +18264,7 @@ OPERATION_503: Final[
             plan=ParameterPlan(
                 location='path', name='skill_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2378,
+            codec=model_bindings.codec_2382,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -18240,7 +18274,7 @@ OPERATION_503: Final[
                 explode=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_2379,
+            codec=model_bindings.codec_2383,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -18250,13 +18284,13 @@ OPERATION_503: Final[
                 explode=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_2380,
+            codec=model_bindings.codec_2384,
         ),
     ),
-    security=security.OPERATION_503,
+    security=security.OPERATION_504,
 )
 
-OPERATION_504: Final[
+OPERATION_505: Final[
     OperationPlan[GetSkillVersionApiV1SkillsSkillIdVersionsRevisionGetResponse]
 ] = OperationPlan(
     operation_id='get_skill_version_api_v1_skills__skill_id__versions__revision__get',
@@ -18264,12 +18298,12 @@ OPERATION_504: Final[
     path='/api/v1/skills/{skill_id}/versions/{revision}',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2388),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2392),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2389),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2390),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2391),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2392),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2393),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2394),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2395),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2396),
         ),
     ),
     parameters=(
@@ -18277,7 +18311,7 @@ OPERATION_504: Final[
             plan=ParameterPlan(
                 location='path', name='skill_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2386,
+            codec=model_bindings.codec_2390,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -18287,13 +18321,13 @@ OPERATION_504: Final[
                 required=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_2387,
+            codec=model_bindings.codec_2391,
         ),
     ),
-    security=security.OPERATION_504,
+    security=security.OPERATION_505,
 )
 
-OPERATION_505: Final[
+OPERATION_506: Final[
     OperationPlan[
         CompareSkillVersionApiV1SkillsSkillIdVersionsRevisionComparisonGetResponse
     ]
@@ -18303,12 +18337,12 @@ OPERATION_505: Final[
     path='/api/v1/skills/{skill_id}/versions/{revision}/comparison',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2395),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2399),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2396),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2397),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2398),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2399),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2400),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2401),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2402),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2403),
         ),
     ),
     parameters=(
@@ -18316,7 +18350,7 @@ OPERATION_505: Final[
             plan=ParameterPlan(
                 location='path', name='skill_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2393,
+            codec=model_bindings.codec_2397,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -18326,13 +18360,13 @@ OPERATION_505: Final[
                 required=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_2394,
+            codec=model_bindings.codec_2398,
         ),
     ),
-    security=security.OPERATION_505,
+    security=security.OPERATION_506,
 )
 
-OPERATION_506: Final[
+OPERATION_507: Final[
     OperationPlan[
         RestoreSkillVersionApiV1SkillsSkillIdVersionsRevisionRestorePostResponse
     ]
@@ -18342,12 +18376,12 @@ OPERATION_506: Final[
     path='/api/v1/skills/{skill_id}/versions/{revision}/restore',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2403),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2407),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2404),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2405),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2406),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2407),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2408),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2409),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2410),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2411),
         ),
     ),
     parameters=(
@@ -18355,7 +18389,7 @@ OPERATION_506: Final[
             plan=ParameterPlan(
                 location='path', name='skill_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2400,
+            codec=model_bindings.codec_2404,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -18365,7 +18399,7 @@ OPERATION_506: Final[
                 required=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_2401,
+            codec=model_bindings.codec_2405,
         ),
     ),
     body=RequestBody(
@@ -18373,16 +18407,16 @@ OPERATION_506: Final[
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_2402,
+                codec=model_bindings.codec_2406,
             ),
         ),
         default='application/json',
         required=True,
     ),
-    security=security.OPERATION_506,
+    security=security.OPERATION_507,
 )
 
-OPERATION_507: Final[OperationPlan[ReceiveSlackEventApiV1SlackEventsPostResponse]] = (
+OPERATION_508: Final[OperationPlan[ReceiveSlackEventApiV1SlackEventsPostResponse]] = (
     OperationPlan(
         operation_id='receive_slack_event_api_v1_slack_events_post',
         method='POST',
@@ -18391,7 +18425,7 @@ OPERATION_507: Final[OperationPlan[ReceiveSlackEventApiV1SlackEventsPostResponse
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2408
+                    '200', 'application/json', 'json', model_bindings.codec_2412
                 ),
             ),
             (),
@@ -18399,7 +18433,7 @@ OPERATION_507: Final[OperationPlan[ReceiveSlackEventApiV1SlackEventsPostResponse
     )
 )
 
-OPERATION_508: Final[
+OPERATION_509: Final[
     OperationPlan[ReceiveSlackInteractivityApiV1SlackInteractivityPostResponse]
 ] = OperationPlan(
     operation_id='receive_slack_interactivity_api_v1_slack_interactivity_post',
@@ -18407,12 +18441,12 @@ OPERATION_508: Final[
     path='/api/v1/slack/interactivity',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2409),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2413),),
         (),
     ),
 )
 
-OPERATION_509: Final[
+OPERATION_510: Final[
     OperationPlan[
         ReceiveTenantSlackCommandApiV1SlackTenantsTenantIdCommandsPostResponse
     ]
@@ -18420,33 +18454,6 @@ OPERATION_509: Final[
     operation_id='receive_tenant_slack_command_api_v1_slack_tenants__tenant_id__commands_post',
     method='POST',
     path='/api/v1/slack/tenants/{tenant_id}/commands',
-    servers=_SERVERS_0,
-    responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2412),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_2413),),
-    ),
-    parameters=(
-        ParameterSpec(
-            plan=ParameterPlan(
-                location='path', name='tenant_id', style='simple', required=True
-            ),
-            codec=model_bindings.codec_2410,
-        ),
-        ParameterSpec(
-            plan=ParameterPlan(
-                location='query', name='bot_id', style='form', explode=True
-            ),
-            codec=model_bindings.codec_2411,
-        ),
-    ),
-)
-
-OPERATION_510: Final[
-    OperationPlan[ReceiveTenantSlackEventApiV1SlackTenantsTenantIdEventsPostResponse]
-] = OperationPlan(
-    operation_id='receive_tenant_slack_event_api_v1_slack_tenants__tenant_id__events_post',
-    method='POST',
-    path='/api/v1/slack/tenants/{tenant_id}/events',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
         (model_branch('200', 'application/json', 'json', model_bindings.codec_2416),),
@@ -18469,13 +18476,11 @@ OPERATION_510: Final[
 )
 
 OPERATION_511: Final[
-    OperationPlan[
-        ReceiveTenantSlackInteractivityApiV1SlackTenantsTenantIdInteractivityPostResponse
-    ]
+    OperationPlan[ReceiveTenantSlackEventApiV1SlackTenantsTenantIdEventsPostResponse]
 ] = OperationPlan(
-    operation_id='receive_tenant_slack_interactivity_api_v1_slack_tenants__tenant_id__interactivity_post',
+    operation_id='receive_tenant_slack_event_api_v1_slack_tenants__tenant_id__events_post',
     method='POST',
-    path='/api/v1/slack/tenants/{tenant_id}/interactivity',
+    path='/api/v1/slack/tenants/{tenant_id}/events',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
         (model_branch('200', 'application/json', 'json', model_bindings.codec_2420),),
@@ -18498,6 +18503,35 @@ OPERATION_511: Final[
 )
 
 OPERATION_512: Final[
+    OperationPlan[
+        ReceiveTenantSlackInteractivityApiV1SlackTenantsTenantIdInteractivityPostResponse
+    ]
+] = OperationPlan(
+    operation_id='receive_tenant_slack_interactivity_api_v1_slack_tenants__tenant_id__interactivity_post',
+    method='POST',
+    path='/api/v1/slack/tenants/{tenant_id}/interactivity',
+    servers=_SERVERS_0,
+    responses=ResponseDecoder(
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2424),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_2425),),
+    ),
+    parameters=(
+        ParameterSpec(
+            plan=ParameterPlan(
+                location='path', name='tenant_id', style='simple', required=True
+            ),
+            codec=model_bindings.codec_2422,
+        ),
+        ParameterSpec(
+            plan=ParameterPlan(
+                location='query', name='bot_id', style='form', explode=True
+            ),
+            codec=model_bindings.codec_2423,
+        ),
+    ),
+)
+
+OPERATION_513: Final[
     OperationPlan[GetCurrentSlackUserLinksApiV1SlackUserLinkGetResponse]
 ] = OperationPlan(
     operation_id='get_current_slack_user_links_api_v1_slack_user_link_get',
@@ -18505,13 +18539,13 @@ OPERATION_512: Final[
     path='/api/v1/slack/user-link',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2422),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2426),),
         (),
     ),
-    security=security.OPERATION_512,
+    security=security.OPERATION_513,
 )
 
-OPERATION_513: Final[
+OPERATION_514: Final[
     OperationPlan[CompleteSlackUserLinkApiV1SlackUserLinkOauthCompletePostResponse]
 ] = OperationPlan(
     operation_id='complete_slack_user_link_api_v1_slack_user_link_oauth_complete_post',
@@ -18519,40 +18553,15 @@ OPERATION_513: Final[
     path='/api/v1/slack/user-link/oauth/complete',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2424),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_2425),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2428),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_2429),),
     ),
     body=RequestBody(
         media=(
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_2423,
-            ),
-        ),
-        default='application/json',
-        required=True,
-    ),
-    security=security.OPERATION_513,
-)
-
-OPERATION_514: Final[
-    OperationPlan[StartSlackUserLinkApiV1SlackUserLinkOauthStartPostResponse]
-] = OperationPlan(
-    operation_id='start_slack_user_link_api_v1_slack_user_link_oauth_start_post',
-    method='POST',
-    path='/api/v1/slack/user-link/oauth/start',
-    servers=_SERVERS_0,
-    responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2427),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_2428),),
-    ),
-    body=RequestBody(
-        media=(
-            BodyMedia(
-                media_type='application/json',
-                kind='json',
-                codec=model_bindings.codec_2426,
+                codec=model_bindings.codec_2427,
             ),
         ),
         default='application/json',
@@ -18562,6 +18571,31 @@ OPERATION_514: Final[
 )
 
 OPERATION_515: Final[
+    OperationPlan[StartSlackUserLinkApiV1SlackUserLinkOauthStartPostResponse]
+] = OperationPlan(
+    operation_id='start_slack_user_link_api_v1_slack_user_link_oauth_start_post',
+    method='POST',
+    path='/api/v1/slack/user-link/oauth/start',
+    servers=_SERVERS_0,
+    responses=ResponseDecoder(
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2431),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_2432),),
+    ),
+    body=RequestBody(
+        media=(
+            BodyMedia(
+                media_type='application/json',
+                kind='json',
+                codec=model_bindings.codec_2430,
+            ),
+        ),
+        default='application/json',
+        required=True,
+    ),
+    security=security.OPERATION_515,
+)
+
+OPERATION_516: Final[
     OperationPlan[UnlinkCurrentSlackUserApiV1SlackUserLinkSlackTeamIdDeleteResponse]
 ] = OperationPlan(
     operation_id='unlink_current_slack_user_api_v1_slack_user_link__slack_team_id__delete',
@@ -18569,28 +18603,28 @@ OPERATION_515: Final[
     path='/api/v1/slack/user-link/{slack_team_id}',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2430),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_2431),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2434),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_2435),),
     ),
     parameters=(
         ParameterSpec(
             plan=ParameterPlan(
                 location='path', name='slack_team_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2429,
+            codec=model_bindings.codec_2433,
         ),
     ),
-    security=security.OPERATION_515,
+    security=security.OPERATION_516,
 )
 
-OPERATION_516: Final[OperationPlan[GetBotsApiV1TeamsBotsGetResponse]] = OperationPlan(
+OPERATION_517: Final[OperationPlan[GetBotsApiV1TeamsBotsGetResponse]] = OperationPlan(
     operation_id='get_bots_api_v1_teams_bots_get',
     method='GET',
     path='/api/v1/teams/bots',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2434),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_2435),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2438),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_2439),),
     ),
     parameters=(
         ParameterSpec(
@@ -18601,7 +18635,7 @@ OPERATION_516: Final[OperationPlan[GetBotsApiV1TeamsBotsGetResponse]] = Operatio
                 explode=True,
                 required=True,
             ),
-            codec=model_bindings.codec_2432,
+            codec=model_bindings.codec_2436,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -18611,53 +18645,20 @@ OPERATION_516: Final[OperationPlan[GetBotsApiV1TeamsBotsGetResponse]] = Operatio
                 explode=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_2433,
+            codec=model_bindings.codec_2437,
         ),
     ),
-    security=security.OPERATION_516,
+    security=security.OPERATION_517,
 )
 
-OPERATION_517: Final[OperationPlan[PutBotApiV1TeamsBotsPostResponse]] = OperationPlan(
+OPERATION_518: Final[OperationPlan[PutBotApiV1TeamsBotsPostResponse]] = OperationPlan(
     operation_id='put_bot_api_v1_teams_bots_post',
     method='POST',
     path='/api/v1/teams/bots',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2437),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_2438),),
-    ),
-    body=RequestBody(
-        media=(
-            BodyMedia(
-                media_type='application/json',
-                kind='json',
-                codec=model_bindings.codec_2436,
-            ),
-        ),
-        default='application/json',
-        required=True,
-    ),
-    security=security.OPERATION_517,
-)
-
-OPERATION_518: Final[
-    OperationPlan[ConnectAccountApiV1TeamsBotsBotIdConnectAccountPostResponse]
-] = OperationPlan(
-    operation_id='connect_account_api_v1_teams_bots__bot_id__connect_account_post',
-    method='POST',
-    path='/api/v1/teams/bots/{bot_id}/connect-account',
-    servers=_SERVERS_0,
-    responses=ResponseDecoder(
-        (empty_branch('204'),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_2441),),
-    ),
-    parameters=(
-        ParameterSpec(
-            plan=ParameterPlan(
-                location='path', name='bot_id', style='simple', required=True
-            ),
-            codec=model_bindings.codec_2439,
-        ),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2441),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_2442),),
     ),
     body=RequestBody(
         media=(
@@ -18674,6 +18675,39 @@ OPERATION_518: Final[
 )
 
 OPERATION_519: Final[
+    OperationPlan[ConnectAccountApiV1TeamsBotsBotIdConnectAccountPostResponse]
+] = OperationPlan(
+    operation_id='connect_account_api_v1_teams_bots__bot_id__connect_account_post',
+    method='POST',
+    path='/api/v1/teams/bots/{bot_id}/connect-account',
+    servers=_SERVERS_0,
+    responses=ResponseDecoder(
+        (empty_branch('204'),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_2445),),
+    ),
+    parameters=(
+        ParameterSpec(
+            plan=ParameterPlan(
+                location='path', name='bot_id', style='simple', required=True
+            ),
+            codec=model_bindings.codec_2443,
+        ),
+    ),
+    body=RequestBody(
+        media=(
+            BodyMedia(
+                media_type='application/json',
+                kind='json',
+                codec=model_bindings.codec_2444,
+            ),
+        ),
+        default='application/json',
+        required=True,
+    ),
+    security=security.OPERATION_519,
+)
+
+OPERATION_520: Final[
     OperationPlan[GetTenantBrandAssetsApiV1TenantBrandAssetsGetResponse]
 ] = OperationPlan(
     operation_id='get_tenant_brand_assets_api_v1_tenant_brand_assets_get',
@@ -18681,57 +18715,18 @@ OPERATION_519: Final[
     path='/api/v1/tenant/brand-assets',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2442),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2446),),
         (),
-    ),
-    security=security.OPERATION_519,
-)
-
-OPERATION_520: Final[
-    OperationPlan[PutTenantBrandAssetsApiV1TenantBrandAssetsPutResponse]
-] = OperationPlan(
-    operation_id='put_tenant_brand_assets_api_v1_tenant_brand_assets_put',
-    method='PUT',
-    path='/api/v1/tenant/brand-assets',
-    servers=_SERVERS_0,
-    responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2444),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_2445),),
-    ),
-    body=RequestBody(
-        media=(
-            BodyMedia(
-                media_type='application/json',
-                kind='json',
-                codec=model_bindings.codec_2443,
-            ),
-        ),
-        default='application/json',
-        required=True,
     ),
     security=security.OPERATION_520,
 )
 
 OPERATION_521: Final[
-    OperationPlan[GetTenantServiceTierSettingApiV1TenantServiceTierGetResponse]
+    OperationPlan[PutTenantBrandAssetsApiV1TenantBrandAssetsPutResponse]
 ] = OperationPlan(
-    operation_id='get_tenant_service_tier_setting_api_v1_tenant_service_tier_get',
-    method='GET',
-    path='/api/v1/tenant/service-tier',
-    servers=_SERVERS_0,
-    responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2446),),
-        (),
-    ),
-    security=security.OPERATION_521,
-)
-
-OPERATION_522: Final[
-    OperationPlan[PutTenantServiceTierSettingApiV1TenantServiceTierPutResponse]
-] = OperationPlan(
-    operation_id='put_tenant_service_tier_setting_api_v1_tenant_service_tier_put',
+    operation_id='put_tenant_brand_assets_api_v1_tenant_brand_assets_put',
     method='PUT',
-    path='/api/v1/tenant/service-tier',
+    path='/api/v1/tenant/brand-assets',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
         (model_branch('200', 'application/json', 'json', model_bindings.codec_2448),),
@@ -18748,33 +18743,29 @@ OPERATION_522: Final[
         default='application/json',
         required=True,
     ),
-    security=security.OPERATION_522,
+    security=security.OPERATION_521,
 )
 
-OPERATION_523: Final[
-    OperationPlan[
-        GetTenantWebSearchProviderSettingApiV1TenantWebSearchProviderGetResponse
-    ]
+OPERATION_522: Final[
+    OperationPlan[GetTenantServiceTierSettingApiV1TenantServiceTierGetResponse]
 ] = OperationPlan(
-    operation_id='get_tenant_web_search_provider_setting_api_v1_tenant_web_search_provider_get',
+    operation_id='get_tenant_service_tier_setting_api_v1_tenant_service_tier_get',
     method='GET',
-    path='/api/v1/tenant/web-search-provider',
+    path='/api/v1/tenant/service-tier',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
         (model_branch('200', 'application/json', 'json', model_bindings.codec_2450),),
         (),
     ),
-    security=security.OPERATION_523,
+    security=security.OPERATION_522,
 )
 
-OPERATION_524: Final[
-    OperationPlan[
-        PutTenantWebSearchProviderSettingApiV1TenantWebSearchProviderPutResponse
-    ]
+OPERATION_523: Final[
+    OperationPlan[PutTenantServiceTierSettingApiV1TenantServiceTierPutResponse]
 ] = OperationPlan(
-    operation_id='put_tenant_web_search_provider_setting_api_v1_tenant_web_search_provider_put',
+    operation_id='put_tenant_service_tier_setting_api_v1_tenant_service_tier_put',
     method='PUT',
-    path='/api/v1/tenant/web-search-provider',
+    path='/api/v1/tenant/service-tier',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
         (model_branch('200', 'application/json', 'json', model_bindings.codec_2452),),
@@ -18791,10 +18782,53 @@ OPERATION_524: Final[
         default='application/json',
         required=True,
     ),
+    security=security.OPERATION_523,
+)
+
+OPERATION_524: Final[
+    OperationPlan[
+        GetTenantWebSearchProviderSettingApiV1TenantWebSearchProviderGetResponse
+    ]
+] = OperationPlan(
+    operation_id='get_tenant_web_search_provider_setting_api_v1_tenant_web_search_provider_get',
+    method='GET',
+    path='/api/v1/tenant/web-search-provider',
+    servers=_SERVERS_0,
+    responses=ResponseDecoder(
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2454),),
+        (),
+    ),
     security=security.OPERATION_524,
 )
 
-OPERATION_525: Final[OperationPlan[ListMemberTenantsApiV1TenantsGetResponse]] = (
+OPERATION_525: Final[
+    OperationPlan[
+        PutTenantWebSearchProviderSettingApiV1TenantWebSearchProviderPutResponse
+    ]
+] = OperationPlan(
+    operation_id='put_tenant_web_search_provider_setting_api_v1_tenant_web_search_provider_put',
+    method='PUT',
+    path='/api/v1/tenant/web-search-provider',
+    servers=_SERVERS_0,
+    responses=ResponseDecoder(
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2456),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_2457),),
+    ),
+    body=RequestBody(
+        media=(
+            BodyMedia(
+                media_type='application/json',
+                kind='json',
+                codec=model_bindings.codec_2455,
+            ),
+        ),
+        default='application/json',
+        required=True,
+    ),
+    security=security.OPERATION_525,
+)
+
+OPERATION_526: Final[OperationPlan[ListMemberTenantsApiV1TenantsGetResponse]] = (
     OperationPlan(
         operation_id='list_member_tenants_api_v1_tenants_get',
         method='GET',
@@ -18803,27 +18837,27 @@ OPERATION_525: Final[OperationPlan[ListMemberTenantsApiV1TenantsGetResponse]] = 
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2456
+                    '200', 'application/json', 'json', model_bindings.codec_2460
                 ),
             ),
             (
                 model_branch(
-                    '400', 'application/json', 'json', model_bindings.codec_2457
+                    '400', 'application/json', 'json', model_bindings.codec_2461
                 ),
                 model_branch(
-                    '401', 'application/json', 'json', model_bindings.codec_2458
+                    '401', 'application/json', 'json', model_bindings.codec_2462
                 ),
                 model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_2459
+                    '403', 'application/json', 'json', model_bindings.codec_2463
                 ),
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2460
+                    '422', 'application/json', 'json', model_bindings.codec_2464
                 ),
                 model_branch(
-                    '501', 'application/json', 'json', model_bindings.codec_2461
+                    '501', 'application/json', 'json', model_bindings.codec_2465
                 ),
                 model_branch(
-                    '503', 'application/json', 'json', model_bindings.codec_2462
+                    '503', 'application/json', 'json', model_bindings.codec_2466
                 ),
             ),
         ),
@@ -18836,7 +18870,7 @@ OPERATION_525: Final[OperationPlan[ListMemberTenantsApiV1TenantsGetResponse]] = 
                     explode=True,
                     kind='integer',
                 ),
-                codec=model_bindings.codec_2454,
+                codec=model_bindings.codec_2458,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
@@ -18846,14 +18880,14 @@ OPERATION_525: Final[OperationPlan[ListMemberTenantsApiV1TenantsGetResponse]] = 
                     explode=True,
                     kind='integer',
                 ),
-                codec=model_bindings.codec_2455,
+                codec=model_bindings.codec_2459,
             ),
         ),
-        security=security.OPERATION_525,
+        security=security.OPERATION_526,
     )
 )
 
-OPERATION_526: Final[
+OPERATION_527: Final[
     OperationPlan[
         GetTenantProvisioningStatusApiV1TenantsTenantProvisioningStatusGetResponse
     ]
@@ -18863,21 +18897,21 @@ OPERATION_526: Final[
     path='/api/v1/tenants/{tenant}/provisioning-status',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2464),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_2465),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2468),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_2469),),
     ),
     parameters=(
         ParameterSpec(
             plan=ParameterPlan(
                 location='path', name='tenant', style='simple', required=True
             ),
-            codec=model_bindings.codec_2463,
+            codec=model_bindings.codec_2467,
         ),
     ),
-    security=security.OPERATION_526,
+    security=security.OPERATION_527,
 )
 
-OPERATION_527: Final[
+OPERATION_528: Final[
     OperationPlan[ListToolSystemValuesApiV1ToolSystemValuesGetResponse]
 ] = OperationPlan(
     operation_id='list_tool_system_values_api_v1_tool_system_values_get',
@@ -18885,10 +18919,10 @@ OPERATION_527: Final[
     path='/api/v1/tool-system-values',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2467),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2471),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2468),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2469),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2472),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2473),
         ),
     ),
     parameters=(
@@ -18900,13 +18934,13 @@ OPERATION_527: Final[
                 explode=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_2466,
+            codec=model_bindings.codec_2470,
         ),
     ),
-    security=security.OPERATION_527,
+    security=security.OPERATION_528,
 )
 
-OPERATION_528: Final[OperationPlan[ListToolkitsApiV1ToolkitsGetResponse]] = (
+OPERATION_529: Final[OperationPlan[ListToolkitsApiV1ToolkitsGetResponse]] = (
     OperationPlan(
         operation_id='list_toolkits_api_v1_toolkits_get',
         method='GET',
@@ -18915,12 +18949,12 @@ OPERATION_528: Final[OperationPlan[ListToolkitsApiV1ToolkitsGetResponse]] = (
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2471
+                    '200', 'application/json', 'json', model_bindings.codec_2475
                 ),
             ),
             (
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2472
+                    '422', 'application/json', 'json', model_bindings.codec_2476
                 ),
             ),
         ),
@@ -18933,14 +18967,14 @@ OPERATION_528: Final[OperationPlan[ListToolkitsApiV1ToolkitsGetResponse]] = (
                     explode=True,
                     kind='integer',
                 ),
-                codec=model_bindings.codec_2470,
+                codec=model_bindings.codec_2474,
             ),
         ),
-        security=security.OPERATION_528,
+        security=security.OPERATION_529,
     )
 )
 
-OPERATION_529: Final[OperationPlan[ImportToolkitApiV1ToolkitsImportPostResponse]] = (
+OPERATION_530: Final[OperationPlan[ImportToolkitApiV1ToolkitsImportPostResponse]] = (
     OperationPlan(
         operation_id='import_toolkit_api_v1_toolkits_import_post',
         method='POST',
@@ -18949,12 +18983,12 @@ OPERATION_529: Final[OperationPlan[ImportToolkitApiV1ToolkitsImportPostResponse]
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2474
+                    '200', 'application/json', 'json', model_bindings.codec_2478
                 ),
             ),
             (
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2475
+                    '422', 'application/json', 'json', model_bindings.codec_2479
                 ),
             ),
         ),
@@ -18963,17 +18997,17 @@ OPERATION_529: Final[OperationPlan[ImportToolkitApiV1ToolkitsImportPostResponse]
                 BodyMedia(
                     media_type='application/json',
                     kind='json',
-                    codec=model_bindings.codec_2473,
+                    codec=model_bindings.codec_2477,
                 ),
             ),
             default='application/json',
             required=True,
         ),
-        security=security.OPERATION_529,
+        security=security.OPERATION_530,
     )
 )
 
-OPERATION_530: Final[
+OPERATION_531: Final[
     OperationPlan[ValidateToolkitApiV1ToolkitsValidatePostResponse]
 ] = OperationPlan(
     operation_id='validate_toolkit_api_v1_toolkits_validate_post',
@@ -18981,24 +19015,24 @@ OPERATION_530: Final[
     path='/api/v1/toolkits/validate',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2477),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_2478),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2481),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_2482),),
     ),
     body=RequestBody(
         media=(
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_2476,
+                codec=model_bindings.codec_2480,
             ),
         ),
         default='application/json',
         required=True,
     ),
-    security=security.OPERATION_530,
+    security=security.OPERATION_531,
 )
 
-OPERATION_531: Final[
+OPERATION_532: Final[
     OperationPlan[UninstallToolkitApiV1ToolkitsModuleNameDeleteResponse]
 ] = OperationPlan(
     operation_id='uninstall_toolkit_api_v1_toolkits__module_name__delete',
@@ -19006,21 +19040,21 @@ OPERATION_531: Final[
     path='/api/v1/toolkits/{module_name}',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2480),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_2481),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2484),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_2485),),
     ),
     parameters=(
         ParameterSpec(
             plan=ParameterPlan(
                 location='path', name='module_name', style='simple', required=True
             ),
-            codec=model_bindings.codec_2479,
+            codec=model_bindings.codec_2483,
         ),
     ),
-    security=security.OPERATION_531,
+    security=security.OPERATION_532,
 )
 
-OPERATION_532: Final[
+OPERATION_533: Final[
     OperationPlan[ExportToolkitApiV1ToolkitsModuleNameExportGetResponse]
 ] = OperationPlan(
     operation_id='export_toolkit_api_v1_toolkits__module_name__export_get',
@@ -19028,21 +19062,21 @@ OPERATION_532: Final[
     path='/api/v1/toolkits/{module_name}/export',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2483),),
-        (model_branch('422', 'application/json', 'json', model_bindings.codec_2484),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2487),),
+        (model_branch('422', 'application/json', 'json', model_bindings.codec_2488),),
     ),
     parameters=(
         ParameterSpec(
             plan=ParameterPlan(
                 location='path', name='module_name', style='simple', required=True
             ),
-            codec=model_bindings.codec_2482,
+            codec=model_bindings.codec_2486,
         ),
     ),
-    security=security.OPERATION_532,
+    security=security.OPERATION_533,
 )
 
-OPERATION_533: Final[OperationPlan[ListCatalogToolsApiV1ToolsGetResponse]] = (
+OPERATION_534: Final[OperationPlan[ListCatalogToolsApiV1ToolsGetResponse]] = (
     OperationPlan(
         operation_id='list_catalog_tools_api_v1_tools_get',
         method='GET',
@@ -19051,15 +19085,15 @@ OPERATION_533: Final[OperationPlan[ListCatalogToolsApiV1ToolsGetResponse]] = (
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2488
+                    '200', 'application/json', 'json', model_bindings.codec_2492
                 ),
             ),
             (
                 model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_2489
+                    '403', 'application/json', 'json', model_bindings.codec_2493
                 ),
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2490
+                    '422', 'application/json', 'json', model_bindings.codec_2494
                 ),
             ),
         ),
@@ -19072,13 +19106,13 @@ OPERATION_533: Final[OperationPlan[ListCatalogToolsApiV1ToolsGetResponse]] = (
                     explode=True,
                     kind='boolean',
                 ),
-                codec=model_bindings.codec_2485,
+                codec=model_bindings.codec_2489,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
                     location='query', name='name', style='form', explode=True
                 ),
-                codec=model_bindings.codec_2486,
+                codec=model_bindings.codec_2490,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
@@ -19088,26 +19122,26 @@ OPERATION_533: Final[OperationPlan[ListCatalogToolsApiV1ToolsGetResponse]] = (
                     explode=True,
                     kind='integer',
                 ),
-                codec=model_bindings.codec_2487,
+                codec=model_bindings.codec_2491,
             ),
         ),
-        security=security.OPERATION_533,
+        security=security.OPERATION_534,
     )
 )
 
-OPERATION_534: Final[OperationPlan[CreateToolApiV1ToolsPostResponse]] = OperationPlan(
+OPERATION_535: Final[OperationPlan[CreateToolApiV1ToolsPostResponse]] = OperationPlan(
     operation_id='create_tool_api_v1_tools_post',
     method='POST',
     path='/api/v1/tools',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('201', 'application/json', 'json', model_bindings.codec_2492),),
+        (model_branch('201', 'application/json', 'json', model_bindings.codec_2496),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2493),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2494),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2495),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2496),
-            model_branch('503', 'application/json', 'json', model_bindings.codec_2497),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2497),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2498),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2499),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2500),
+            model_branch('503', 'application/json', 'json', model_bindings.codec_2501),
         ),
     ),
     body=RequestBody(
@@ -19115,16 +19149,16 @@ OPERATION_534: Final[OperationPlan[CreateToolApiV1ToolsPostResponse]] = Operatio
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_2491,
+                codec=model_bindings.codec_2495,
             ),
         ),
         default='application/json',
         required=True,
     ),
-    security=security.OPERATION_534,
+    security=security.OPERATION_535,
 )
 
-OPERATION_535: Final[
+OPERATION_536: Final[
     OperationPlan[GetToolDraftPreviewApiV1ToolsDraftsDraftIdPreviewGetResponse]
 ] = OperationPlan(
     operation_id='get_tool_draft_preview_api_v1_tools_drafts__draft_id__preview_get',
@@ -19132,11 +19166,11 @@ OPERATION_535: Final[
     path='/api/v1/tools/drafts/{draft_id}/preview',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2499),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2503),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2500),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2501),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2502),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2504),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2505),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2506),
         ),
     ),
     parameters=(
@@ -19144,13 +19178,13 @@ OPERATION_535: Final[
             plan=ParameterPlan(
                 location='path', name='draft_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2498,
+            codec=model_bindings.codec_2502,
         ),
     ),
-    security=security.OPERATION_535,
+    security=security.OPERATION_536,
 )
 
-OPERATION_536: Final[
+OPERATION_537: Final[
     OperationPlan[PreviewToolDraftApiV1ToolsDraftsDraftIdPreviewPostResponse]
 ] = OperationPlan(
     operation_id='preview_tool_draft_api_v1_tools_drafts__draft_id__preview_post',
@@ -19158,12 +19192,12 @@ OPERATION_536: Final[
     path='/api/v1/tools/drafts/{draft_id}/preview',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2505),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2509),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2506),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2507),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2508),
-            model_branch('503', 'application/json', 'json', model_bindings.codec_2509),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2510),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2511),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2512),
+            model_branch('503', 'application/json', 'json', model_bindings.codec_2513),
         ),
     ),
     parameters=(
@@ -19171,7 +19205,7 @@ OPERATION_536: Final[
             plan=ParameterPlan(
                 location='path', name='draft_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2503,
+            codec=model_bindings.codec_2507,
         ),
     ),
     body=RequestBody(
@@ -19179,38 +19213,7 @@ OPERATION_536: Final[
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_2504,
-            ),
-        ),
-        default='application/json',
-        required=True,
-    ),
-    security=security.OPERATION_536,
-)
-
-OPERATION_537: Final[
-    OperationPlan[CreateToolFromDraftApiV1ToolsFromDraftPostResponse]
-] = OperationPlan(
-    operation_id='create_tool_from_draft_api_v1_tools_from_draft_post',
-    method='POST',
-    path='/api/v1/tools/from-draft',
-    servers=_SERVERS_0,
-    responses=ResponseDecoder(
-        (model_branch('201', 'application/json', 'json', model_bindings.codec_2511),),
-        (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2512),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2513),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2514),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2515),
-            model_branch('503', 'application/json', 'json', model_bindings.codec_2516),
-        ),
-    ),
-    body=RequestBody(
-        media=(
-            BodyMedia(
-                media_type='application/json',
-                kind='json',
-                codec=model_bindings.codec_2510,
+                codec=model_bindings.codec_2508,
             ),
         ),
         default='application/json',
@@ -19219,7 +19222,38 @@ OPERATION_537: Final[
     security=security.OPERATION_537,
 )
 
-OPERATION_538: Final[OperationPlan[ValidateToolDraftApiV1ToolsValidatePostResponse]] = (
+OPERATION_538: Final[
+    OperationPlan[CreateToolFromDraftApiV1ToolsFromDraftPostResponse]
+] = OperationPlan(
+    operation_id='create_tool_from_draft_api_v1_tools_from_draft_post',
+    method='POST',
+    path='/api/v1/tools/from-draft',
+    servers=_SERVERS_0,
+    responses=ResponseDecoder(
+        (model_branch('201', 'application/json', 'json', model_bindings.codec_2515),),
+        (
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2516),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2517),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2518),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2519),
+            model_branch('503', 'application/json', 'json', model_bindings.codec_2520),
+        ),
+    ),
+    body=RequestBody(
+        media=(
+            BodyMedia(
+                media_type='application/json',
+                kind='json',
+                codec=model_bindings.codec_2514,
+            ),
+        ),
+        default='application/json',
+        required=True,
+    ),
+    security=security.OPERATION_538,
+)
+
+OPERATION_539: Final[OperationPlan[ValidateToolDraftApiV1ToolsValidatePostResponse]] = (
     OperationPlan(
         operation_id='validate_tool_draft_api_v1_tools_validate_post',
         method='POST',
@@ -19228,15 +19262,15 @@ OPERATION_538: Final[OperationPlan[ValidateToolDraftApiV1ToolsValidatePostRespon
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2518
+                    '200', 'application/json', 'json', model_bindings.codec_2522
                 ),
             ),
             (
                 model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_2519
+                    '403', 'application/json', 'json', model_bindings.codec_2523
                 ),
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2520
+                    '422', 'application/json', 'json', model_bindings.codec_2524
                 ),
             ),
         ),
@@ -19245,17 +19279,17 @@ OPERATION_538: Final[OperationPlan[ValidateToolDraftApiV1ToolsValidatePostRespon
                 BodyMedia(
                     media_type='application/json',
                     kind='json',
-                    codec=model_bindings.codec_2517,
+                    codec=model_bindings.codec_2521,
                 ),
             ),
             default='application/json',
             required=True,
         ),
-        security=security.OPERATION_538,
+        security=security.OPERATION_539,
     )
 )
 
-OPERATION_539: Final[OperationPlan[DeleteToolApiV1ToolsToolIdDeleteResponse]] = (
+OPERATION_540: Final[OperationPlan[DeleteToolApiV1ToolsToolIdDeleteResponse]] = (
     OperationPlan(
         operation_id='delete_tool_api_v1_tools__tool_id__delete',
         method='DELETE',
@@ -19265,16 +19299,16 @@ OPERATION_539: Final[OperationPlan[DeleteToolApiV1ToolsToolIdDeleteResponse]] = 
             (empty_branch('204'),),
             (
                 model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_2522
+                    '403', 'application/json', 'json', model_bindings.codec_2526
                 ),
                 model_branch(
-                    '404', 'application/json', 'json', model_bindings.codec_2523
+                    '404', 'application/json', 'json', model_bindings.codec_2527
                 ),
                 model_branch(
-                    '409', 'application/json', 'json', model_bindings.codec_2524
+                    '409', 'application/json', 'json', model_bindings.codec_2528
                 ),
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2525
+                    '422', 'application/json', 'json', model_bindings.codec_2529
                 ),
             ),
         ),
@@ -19283,14 +19317,14 @@ OPERATION_539: Final[OperationPlan[DeleteToolApiV1ToolsToolIdDeleteResponse]] = 
                 plan=ParameterPlan(
                     location='path', name='tool_id', style='simple', required=True
                 ),
-                codec=model_bindings.codec_2521,
+                codec=model_bindings.codec_2525,
             ),
         ),
-        security=security.OPERATION_539,
+        security=security.OPERATION_540,
     )
 )
 
-OPERATION_540: Final[OperationPlan[GetToolDetailApiV1ToolsToolIdGetResponse]] = (
+OPERATION_541: Final[OperationPlan[GetToolDetailApiV1ToolsToolIdGetResponse]] = (
     OperationPlan(
         operation_id='get_tool_detail_api_v1_tools__tool_id__get',
         method='GET',
@@ -19299,21 +19333,21 @@ OPERATION_540: Final[OperationPlan[GetToolDetailApiV1ToolsToolIdGetResponse]] = 
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2527
+                    '200', 'application/json', 'json', model_bindings.codec_2531
                 ),
             ),
             (
                 model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_2528
+                    '403', 'application/json', 'json', model_bindings.codec_2532
                 ),
                 model_branch(
-                    '404', 'application/json', 'json', model_bindings.codec_2529
+                    '404', 'application/json', 'json', model_bindings.codec_2533
                 ),
                 model_branch(
-                    '409', 'application/json', 'json', model_bindings.codec_2530
+                    '409', 'application/json', 'json', model_bindings.codec_2534
                 ),
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2531
+                    '422', 'application/json', 'json', model_bindings.codec_2535
                 ),
             ),
         ),
@@ -19322,14 +19356,14 @@ OPERATION_540: Final[OperationPlan[GetToolDetailApiV1ToolsToolIdGetResponse]] = 
                 plan=ParameterPlan(
                     location='path', name='tool_id', style='simple', required=True
                 ),
-                codec=model_bindings.codec_2526,
+                codec=model_bindings.codec_2530,
             ),
         ),
-        security=security.OPERATION_540,
+        security=security.OPERATION_541,
     )
 )
 
-OPERATION_541: Final[OperationPlan[UpdateToolApiV1ToolsToolIdPatchResponse]] = (
+OPERATION_542: Final[OperationPlan[UpdateToolApiV1ToolsToolIdPatchResponse]] = (
     OperationPlan(
         operation_id='update_tool_api_v1_tools__tool_id__patch',
         method='PATCH',
@@ -19338,24 +19372,24 @@ OPERATION_541: Final[OperationPlan[UpdateToolApiV1ToolsToolIdPatchResponse]] = (
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2534
+                    '200', 'application/json', 'json', model_bindings.codec_2538
                 ),
             ),
             (
                 model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_2535
+                    '403', 'application/json', 'json', model_bindings.codec_2539
                 ),
                 model_branch(
-                    '404', 'application/json', 'json', model_bindings.codec_2536
+                    '404', 'application/json', 'json', model_bindings.codec_2540
                 ),
                 model_branch(
-                    '409', 'application/json', 'json', model_bindings.codec_2537
+                    '409', 'application/json', 'json', model_bindings.codec_2541
                 ),
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2538
+                    '422', 'application/json', 'json', model_bindings.codec_2542
                 ),
                 model_branch(
-                    '503', 'application/json', 'json', model_bindings.codec_2539
+                    '503', 'application/json', 'json', model_bindings.codec_2543
                 ),
             ),
         ),
@@ -19364,7 +19398,7 @@ OPERATION_541: Final[OperationPlan[UpdateToolApiV1ToolsToolIdPatchResponse]] = (
                 plan=ParameterPlan(
                     location='path', name='tool_id', style='simple', required=True
                 ),
-                codec=model_bindings.codec_2532,
+                codec=model_bindings.codec_2536,
             ),
         ),
         body=RequestBody(
@@ -19372,17 +19406,17 @@ OPERATION_541: Final[OperationPlan[UpdateToolApiV1ToolsToolIdPatchResponse]] = (
                 BodyMedia(
                     media_type='application/json',
                     kind='json',
-                    codec=model_bindings.codec_2533,
+                    codec=model_bindings.codec_2537,
                 ),
             ),
             default='application/json',
             required=True,
         ),
-        security=security.OPERATION_541,
+        security=security.OPERATION_542,
     )
 )
 
-OPERATION_542: Final[OperationPlan[ExportToolApiV1ToolsToolIdExportGetResponse]] = (
+OPERATION_543: Final[OperationPlan[ExportToolApiV1ToolsToolIdExportGetResponse]] = (
     OperationPlan(
         operation_id='export_tool_api_v1_tools__tool_id__export_get',
         method='GET',
@@ -19391,21 +19425,21 @@ OPERATION_542: Final[OperationPlan[ExportToolApiV1ToolsToolIdExportGetResponse]]
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2541
+                    '200', 'application/json', 'json', model_bindings.codec_2545
                 ),
             ),
             (
                 model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_2542
+                    '403', 'application/json', 'json', model_bindings.codec_2546
                 ),
                 model_branch(
-                    '404', 'application/json', 'json', model_bindings.codec_2543
+                    '404', 'application/json', 'json', model_bindings.codec_2547
                 ),
                 model_branch(
-                    '409', 'application/json', 'json', model_bindings.codec_2544
+                    '409', 'application/json', 'json', model_bindings.codec_2548
                 ),
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2545
+                    '422', 'application/json', 'json', model_bindings.codec_2549
                 ),
             ),
         ),
@@ -19414,14 +19448,14 @@ OPERATION_542: Final[OperationPlan[ExportToolApiV1ToolsToolIdExportGetResponse]]
                 plan=ParameterPlan(
                     location='path', name='tool_id', style='simple', required=True
                 ),
-                codec=model_bindings.codec_2540,
+                codec=model_bindings.codec_2544,
             ),
         ),
-        security=security.OPERATION_542,
+        security=security.OPERATION_543,
     )
 )
 
-OPERATION_543: Final[
+OPERATION_544: Final[
     OperationPlan[GetToolApprovalStatsApiV1ToolsToolIdStatsGetResponse]
 ] = OperationPlan(
     operation_id='get_tool_approval_stats_api_v1_tools__tool_id__stats_get',
@@ -19429,12 +19463,12 @@ OPERATION_543: Final[
     path='/api/v1/tools/{tool_id}/stats',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2547),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2551),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2548),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2549),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2550),
-            model_branch('503', 'application/json', 'json', model_bindings.codec_2551),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2552),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2553),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2554),
+            model_branch('503', 'application/json', 'json', model_bindings.codec_2555),
         ),
     ),
     parameters=(
@@ -19442,13 +19476,13 @@ OPERATION_543: Final[
             plan=ParameterPlan(
                 location='path', name='tool_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2546,
+            codec=model_bindings.codec_2550,
         ),
     ),
-    security=security.OPERATION_543,
+    security=security.OPERATION_544,
 )
 
-OPERATION_544: Final[
+OPERATION_545: Final[
     OperationPlan[ListToolVersionsApiV1ToolsToolIdVersionsGetResponse]
 ] = OperationPlan(
     operation_id='list_tool_versions_api_v1_tools__tool_id__versions_get',
@@ -19456,12 +19490,12 @@ OPERATION_544: Final[
     path='/api/v1/tools/{tool_id}/versions',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2555),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2559),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2556),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2557),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2558),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2559),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2560),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2561),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2562),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2563),
         ),
     ),
     parameters=(
@@ -19469,7 +19503,7 @@ OPERATION_544: Final[
             plan=ParameterPlan(
                 location='path', name='tool_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2552,
+            codec=model_bindings.codec_2556,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -19479,7 +19513,7 @@ OPERATION_544: Final[
                 explode=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_2553,
+            codec=model_bindings.codec_2557,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -19489,13 +19523,13 @@ OPERATION_544: Final[
                 explode=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_2554,
+            codec=model_bindings.codec_2558,
         ),
     ),
-    security=security.OPERATION_544,
+    security=security.OPERATION_545,
 )
 
-OPERATION_545: Final[
+OPERATION_546: Final[
     OperationPlan[GetToolVersionApiV1ToolsToolIdVersionsRevisionGetResponse]
 ] = OperationPlan(
     operation_id='get_tool_version_api_v1_tools__tool_id__versions__revision__get',
@@ -19503,12 +19537,12 @@ OPERATION_545: Final[
     path='/api/v1/tools/{tool_id}/versions/{revision}',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2562),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2566),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2563),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2564),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2565),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2566),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2567),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2568),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2569),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2570),
         ),
     ),
     parameters=(
@@ -19516,7 +19550,7 @@ OPERATION_545: Final[
             plan=ParameterPlan(
                 location='path', name='tool_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2560,
+            codec=model_bindings.codec_2564,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -19526,13 +19560,13 @@ OPERATION_545: Final[
                 required=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_2561,
+            codec=model_bindings.codec_2565,
         ),
     ),
-    security=security.OPERATION_545,
+    security=security.OPERATION_546,
 )
 
-OPERATION_546: Final[
+OPERATION_547: Final[
     OperationPlan[
         CompareToolVersionApiV1ToolsToolIdVersionsRevisionComparisonGetResponse
     ]
@@ -19542,12 +19576,12 @@ OPERATION_546: Final[
     path='/api/v1/tools/{tool_id}/versions/{revision}/comparison',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2569),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2573),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2570),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2571),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2572),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2573),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2574),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2575),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2576),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2577),
         ),
     ),
     parameters=(
@@ -19555,7 +19589,7 @@ OPERATION_546: Final[
             plan=ParameterPlan(
                 location='path', name='tool_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2567,
+            codec=model_bindings.codec_2571,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -19565,13 +19599,13 @@ OPERATION_546: Final[
                 required=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_2568,
+            codec=model_bindings.codec_2572,
         ),
     ),
-    security=security.OPERATION_546,
+    security=security.OPERATION_547,
 )
 
-OPERATION_547: Final[
+OPERATION_548: Final[
     OperationPlan[RestoreToolVersionApiV1ToolsToolIdVersionsRevisionRestorePostResponse]
 ] = OperationPlan(
     operation_id='restore_tool_version_api_v1_tools__tool_id__versions__revision__restore_post',
@@ -19579,13 +19613,13 @@ OPERATION_547: Final[
     path='/api/v1/tools/{tool_id}/versions/{revision}/restore',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2577),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2581),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2578),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2579),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2580),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2581),
-            model_branch('503', 'application/json', 'json', model_bindings.codec_2582),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2582),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2583),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2584),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2585),
+            model_branch('503', 'application/json', 'json', model_bindings.codec_2586),
         ),
     ),
     parameters=(
@@ -19593,7 +19627,7 @@ OPERATION_547: Final[
             plan=ParameterPlan(
                 location='path', name='tool_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2574,
+            codec=model_bindings.codec_2578,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -19603,7 +19637,7 @@ OPERATION_547: Final[
                 required=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_2575,
+            codec=model_bindings.codec_2579,
         ),
     ),
     body=RequestBody(
@@ -19611,16 +19645,16 @@ OPERATION_547: Final[
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_2576,
+                codec=model_bindings.codec_2580,
             ),
         ),
         default='application/json',
         required=True,
     ),
-    security=security.OPERATION_547,
+    security=security.OPERATION_548,
 )
 
-OPERATION_548: Final[
+OPERATION_549: Final[
     OperationPlan[ReadWikiCitationEndpointApiV1WikiCitationGetResponse]
 ] = OperationPlan(
     operation_id='read_wiki_citation_endpoint_api_v1_wiki_citation_get',
@@ -19628,11 +19662,11 @@ OPERATION_548: Final[
     path='/api/v1/wiki/citation',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2584),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2588),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2585),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2586),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2587),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2589),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2590),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2591),
         ),
     ),
     parameters=(
@@ -19644,13 +19678,13 @@ OPERATION_548: Final[
                 explode=True,
                 required=True,
             ),
-            codec=model_bindings.codec_2583,
+            codec=model_bindings.codec_2587,
         ),
     ),
-    security=security.OPERATION_548,
+    security=security.OPERATION_549,
 )
 
-OPERATION_549: Final[
+OPERATION_550: Final[
     OperationPlan[DeleteWikiPageEndpointApiV1WikiPageDeleteResponse]
 ] = OperationPlan(
     operation_id='delete_wiki_page_endpoint_api_v1_wiki_page_delete',
@@ -19660,10 +19694,10 @@ OPERATION_549: Final[
     responses=ResponseDecoder(
         (empty_branch('204'),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2591),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2592),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2593),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2594),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2595),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2596),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2597),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2598),
         ),
     ),
     parameters=(
@@ -19671,7 +19705,7 @@ OPERATION_549: Final[
             plan=ParameterPlan(
                 location='query', name='path', style='form', explode=True, required=True
             ),
-            codec=model_bindings.codec_2588,
+            codec=model_bindings.codec_2592,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -19681,19 +19715,19 @@ OPERATION_549: Final[
                 explode=True,
                 required=True,
             ),
-            codec=model_bindings.codec_2589,
+            codec=model_bindings.codec_2593,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='query', name='scope', style='form', explode=True
             ),
-            codec=model_bindings.codec_2590,
+            codec=model_bindings.codec_2594,
         ),
     ),
-    security=security.OPERATION_549,
+    security=security.OPERATION_550,
 )
 
-OPERATION_550: Final[OperationPlan[GetWikiPageEndpointApiV1WikiPageGetResponse]] = (
+OPERATION_551: Final[OperationPlan[GetWikiPageEndpointApiV1WikiPageGetResponse]] = (
     OperationPlan(
         operation_id='get_wiki_page_endpoint_api_v1_wiki_page_get',
         method='GET',
@@ -19702,18 +19736,18 @@ OPERATION_550: Final[OperationPlan[GetWikiPageEndpointApiV1WikiPageGetResponse]]
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2597
+                    '200', 'application/json', 'json', model_bindings.codec_2601
                 ),
             ),
             (
                 model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_2598
+                    '403', 'application/json', 'json', model_bindings.codec_2602
                 ),
                 model_branch(
-                    '404', 'application/json', 'json', model_bindings.codec_2599
+                    '404', 'application/json', 'json', model_bindings.codec_2603
                 ),
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2600
+                    '422', 'application/json', 'json', model_bindings.codec_2604
                 ),
             ),
         ),
@@ -19726,20 +19760,20 @@ OPERATION_550: Final[OperationPlan[GetWikiPageEndpointApiV1WikiPageGetResponse]]
                     explode=True,
                     required=True,
                 ),
-                codec=model_bindings.codec_2595,
+                codec=model_bindings.codec_2599,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
                     location='query', name='scope', style='form', explode=True
                 ),
-                codec=model_bindings.codec_2596,
+                codec=model_bindings.codec_2600,
             ),
         ),
-        security=security.OPERATION_550,
+        security=security.OPERATION_551,
     )
 )
 
-OPERATION_551: Final[OperationPlan[SaveWikiPageEndpointApiV1WikiPagePutResponse]] = (
+OPERATION_552: Final[OperationPlan[SaveWikiPageEndpointApiV1WikiPagePutResponse]] = (
     OperationPlan(
         operation_id='save_wiki_page_endpoint_api_v1_wiki_page_put',
         method='PUT',
@@ -19748,21 +19782,21 @@ OPERATION_551: Final[OperationPlan[SaveWikiPageEndpointApiV1WikiPagePutResponse]
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2603
+                    '200', 'application/json', 'json', model_bindings.codec_2607
                 ),
             ),
             (
                 model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_2604
+                    '403', 'application/json', 'json', model_bindings.codec_2608
                 ),
                 model_branch(
-                    '404', 'application/json', 'json', model_bindings.codec_2605
+                    '404', 'application/json', 'json', model_bindings.codec_2609
                 ),
                 model_branch(
-                    '409', 'application/json', 'json', model_bindings.codec_2606
+                    '409', 'application/json', 'json', model_bindings.codec_2610
                 ),
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2607
+                    '422', 'application/json', 'json', model_bindings.codec_2611
                 ),
             ),
         ),
@@ -19771,7 +19805,7 @@ OPERATION_551: Final[OperationPlan[SaveWikiPageEndpointApiV1WikiPagePutResponse]
                 plan=ParameterPlan(
                     location='query', name='scope', style='form', explode=True
                 ),
-                codec=model_bindings.codec_2601,
+                codec=model_bindings.codec_2605,
             ),
         ),
         body=RequestBody(
@@ -19779,17 +19813,17 @@ OPERATION_551: Final[OperationPlan[SaveWikiPageEndpointApiV1WikiPagePutResponse]
                 BodyMedia(
                     media_type='application/json',
                     kind='json',
-                    codec=model_bindings.codec_2602,
+                    codec=model_bindings.codec_2606,
                 ),
             ),
             default='application/json',
             required=True,
         ),
-        security=security.OPERATION_551,
+        security=security.OPERATION_552,
     )
 )
 
-OPERATION_552: Final[
+OPERATION_553: Final[
     OperationPlan[MoveWikiPageEndpointApiV1WikiPageMovePostResponse]
 ] = OperationPlan(
     operation_id='move_wiki_page_endpoint_api_v1_wiki_page_move_post',
@@ -19797,12 +19831,12 @@ OPERATION_552: Final[
     path='/api/v1/wiki/page/move',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2610),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2614),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2611),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2612),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2613),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2614),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2615),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2616),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2617),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2618),
         ),
     ),
     parameters=(
@@ -19810,7 +19844,7 @@ OPERATION_552: Final[
             plan=ParameterPlan(
                 location='query', name='scope', style='form', explode=True
             ),
-            codec=model_bindings.codec_2608,
+            codec=model_bindings.codec_2612,
         ),
     ),
     body=RequestBody(
@@ -19818,16 +19852,16 @@ OPERATION_552: Final[
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_2609,
+                codec=model_bindings.codec_2613,
             ),
         ),
         default='application/json',
         required=True,
     ),
-    security=security.OPERATION_552,
+    security=security.OPERATION_553,
 )
 
-OPERATION_553: Final[
+OPERATION_554: Final[
     OperationPlan[ListWikiPageVersionsEndpointApiV1WikiPageVersionsGetResponse]
 ] = OperationPlan(
     operation_id='list_wiki_page_versions_endpoint_api_v1_wiki_page_versions_get',
@@ -19835,10 +19869,10 @@ OPERATION_553: Final[
     path='/api/v1/wiki/page/versions',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2619),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2623),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2620),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2621),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2624),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2625),
         ),
     ),
     parameters=(
@@ -19846,13 +19880,13 @@ OPERATION_553: Final[
             plan=ParameterPlan(
                 location='query', name='path', style='form', explode=True, required=True
             ),
-            codec=model_bindings.codec_2615,
+            codec=model_bindings.codec_2619,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='query', name='cursor', style='form', explode=True
             ),
-            codec=model_bindings.codec_2616,
+            codec=model_bindings.codec_2620,
         ),
         ParameterSpec(
             plan=ParameterPlan(
@@ -19862,19 +19896,19 @@ OPERATION_553: Final[
                 explode=True,
                 kind='integer',
             ),
-            codec=model_bindings.codec_2617,
+            codec=model_bindings.codec_2621,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='query', name='scope', style='form', explode=True
             ),
-            codec=model_bindings.codec_2618,
+            codec=model_bindings.codec_2622,
         ),
     ),
-    security=security.OPERATION_553,
+    security=security.OPERATION_554,
 )
 
-OPERATION_554: Final[OperationPlan[SearchWikiEndpointApiV1WikiSearchGetResponse]] = (
+OPERATION_555: Final[OperationPlan[SearchWikiEndpointApiV1WikiSearchGetResponse]] = (
     OperationPlan(
         operation_id='search_wiki_endpoint_api_v1_wiki_search_get',
         method='GET',
@@ -19883,15 +19917,15 @@ OPERATION_554: Final[OperationPlan[SearchWikiEndpointApiV1WikiSearchGetResponse]
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2628
+                    '200', 'application/json', 'json', model_bindings.codec_2632
                 ),
             ),
             (
                 model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_2629
+                    '403', 'application/json', 'json', model_bindings.codec_2633
                 ),
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2630
+                    '422', 'application/json', 'json', model_bindings.codec_2634
                 ),
             ),
         ),
@@ -19904,19 +19938,19 @@ OPERATION_554: Final[OperationPlan[SearchWikiEndpointApiV1WikiSearchGetResponse]
                     explode=True,
                     required=True,
                 ),
-                codec=model_bindings.codec_2622,
+                codec=model_bindings.codec_2626,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
                     location='query', name='directory', style='form', explode=True
                 ),
-                codec=model_bindings.codec_2623,
+                codec=model_bindings.codec_2627,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
                     location='query', name='cursor', style='form', explode=True
                 ),
-                codec=model_bindings.codec_2624,
+                codec=model_bindings.codec_2628,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
@@ -19926,26 +19960,26 @@ OPERATION_554: Final[OperationPlan[SearchWikiEndpointApiV1WikiSearchGetResponse]
                     explode=True,
                     kind='integer',
                 ),
-                codec=model_bindings.codec_2625,
+                codec=model_bindings.codec_2629,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
                     location='query', name='mode', style='form', explode=True
                 ),
-                codec=model_bindings.codec_2626,
+                codec=model_bindings.codec_2630,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
                     location='query', name='scope', style='form', explode=True
                 ),
-                codec=model_bindings.codec_2627,
+                codec=model_bindings.codec_2631,
             ),
         ),
-        security=security.OPERATION_554,
+        security=security.OPERATION_555,
     )
 )
 
-OPERATION_555: Final[OperationPlan[ListWikiTrashEndpointApiV1WikiTrashGetResponse]] = (
+OPERATION_556: Final[OperationPlan[ListWikiTrashEndpointApiV1WikiTrashGetResponse]] = (
     OperationPlan(
         operation_id='list_wiki_trash_endpoint_api_v1_wiki_trash_get',
         method='GET',
@@ -19954,15 +19988,15 @@ OPERATION_555: Final[OperationPlan[ListWikiTrashEndpointApiV1WikiTrashGetRespons
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2634
+                    '200', 'application/json', 'json', model_bindings.codec_2638
                 ),
             ),
             (
                 model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_2635
+                    '403', 'application/json', 'json', model_bindings.codec_2639
                 ),
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2636
+                    '422', 'application/json', 'json', model_bindings.codec_2640
                 ),
             ),
         ),
@@ -19971,7 +20005,7 @@ OPERATION_555: Final[OperationPlan[ListWikiTrashEndpointApiV1WikiTrashGetRespons
                 plan=ParameterPlan(
                     location='query', name='cursor', style='form', explode=True
                 ),
-                codec=model_bindings.codec_2631,
+                codec=model_bindings.codec_2635,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
@@ -19981,20 +20015,20 @@ OPERATION_555: Final[OperationPlan[ListWikiTrashEndpointApiV1WikiTrashGetRespons
                     explode=True,
                     kind='integer',
                 ),
-                codec=model_bindings.codec_2632,
+                codec=model_bindings.codec_2636,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
                     location='query', name='scope', style='form', explode=True
                 ),
-                codec=model_bindings.codec_2633,
+                codec=model_bindings.codec_2637,
             ),
         ),
-        security=security.OPERATION_555,
+        security=security.OPERATION_556,
     )
 )
 
-OPERATION_556: Final[OperationPlan[ListWikiTreeEndpointApiV1WikiTreeGetResponse]] = (
+OPERATION_557: Final[OperationPlan[ListWikiTreeEndpointApiV1WikiTreeGetResponse]] = (
     OperationPlan(
         operation_id='list_wiki_tree_endpoint_api_v1_wiki_tree_get',
         method='GET',
@@ -20003,15 +20037,15 @@ OPERATION_556: Final[OperationPlan[ListWikiTreeEndpointApiV1WikiTreeGetResponse]
         responses=ResponseDecoder(
             (
                 model_branch(
-                    '200', 'application/json', 'json', model_bindings.codec_2641
+                    '200', 'application/json', 'json', model_bindings.codec_2645
                 ),
             ),
             (
                 model_branch(
-                    '403', 'application/json', 'json', model_bindings.codec_2642
+                    '403', 'application/json', 'json', model_bindings.codec_2646
                 ),
                 model_branch(
-                    '422', 'application/json', 'json', model_bindings.codec_2643
+                    '422', 'application/json', 'json', model_bindings.codec_2647
                 ),
             ),
         ),
@@ -20020,13 +20054,13 @@ OPERATION_556: Final[OperationPlan[ListWikiTreeEndpointApiV1WikiTreeGetResponse]
                 plan=ParameterPlan(
                     location='query', name='directory', style='form', explode=True
                 ),
-                codec=model_bindings.codec_2637,
+                codec=model_bindings.codec_2641,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
                     location='query', name='cursor', style='form', explode=True
                 ),
-                codec=model_bindings.codec_2638,
+                codec=model_bindings.codec_2642,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
@@ -20036,20 +20070,20 @@ OPERATION_556: Final[OperationPlan[ListWikiTreeEndpointApiV1WikiTreeGetResponse]
                     explode=True,
                     kind='integer',
                 ),
-                codec=model_bindings.codec_2639,
+                codec=model_bindings.codec_2643,
             ),
             ParameterSpec(
                 plan=ParameterPlan(
                     location='query', name='scope', style='form', explode=True
                 ),
-                codec=model_bindings.codec_2640,
+                codec=model_bindings.codec_2644,
             ),
         ),
-        security=security.OPERATION_556,
+        security=security.OPERATION_557,
     )
 )
 
-OPERATION_557: Final[
+OPERATION_558: Final[
     OperationPlan[GetWikiPageVersionEndpointApiV1WikiVersionsVersionIdGetResponse]
 ] = OperationPlan(
     operation_id='get_wiki_page_version_endpoint_api_v1_wiki_versions__version_id__get',
@@ -20057,11 +20091,11 @@ OPERATION_557: Final[
     path='/api/v1/wiki/versions/{version_id}',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2646),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2650),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2647),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2648),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2649),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2651),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2652),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2653),
         ),
     ),
     parameters=(
@@ -20069,19 +20103,19 @@ OPERATION_557: Final[
             plan=ParameterPlan(
                 location='path', name='version_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2644,
+            codec=model_bindings.codec_2648,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='query', name='scope', style='form', explode=True
             ),
-            codec=model_bindings.codec_2645,
+            codec=model_bindings.codec_2649,
         ),
     ),
-    security=security.OPERATION_557,
+    security=security.OPERATION_558,
 )
 
-OPERATION_558: Final[
+OPERATION_559: Final[
     OperationPlan[
         RestoreWikiPageVersionEndpointApiV1WikiVersionsVersionIdRestorePostResponse
     ]
@@ -20091,12 +20125,12 @@ OPERATION_558: Final[
     path='/api/v1/wiki/versions/{version_id}/restore',
     servers=_SERVERS_0,
     responses=ResponseDecoder(
-        (model_branch('200', 'application/json', 'json', model_bindings.codec_2653),),
+        (model_branch('200', 'application/json', 'json', model_bindings.codec_2657),),
         (
-            model_branch('403', 'application/json', 'json', model_bindings.codec_2654),
-            model_branch('404', 'application/json', 'json', model_bindings.codec_2655),
-            model_branch('409', 'application/json', 'json', model_bindings.codec_2656),
-            model_branch('422', 'application/json', 'json', model_bindings.codec_2657),
+            model_branch('403', 'application/json', 'json', model_bindings.codec_2658),
+            model_branch('404', 'application/json', 'json', model_bindings.codec_2659),
+            model_branch('409', 'application/json', 'json', model_bindings.codec_2660),
+            model_branch('422', 'application/json', 'json', model_bindings.codec_2661),
         ),
     ),
     parameters=(
@@ -20104,13 +20138,13 @@ OPERATION_558: Final[
             plan=ParameterPlan(
                 location='path', name='version_id', style='simple', required=True
             ),
-            codec=model_bindings.codec_2650,
+            codec=model_bindings.codec_2654,
         ),
         ParameterSpec(
             plan=ParameterPlan(
                 location='query', name='scope', style='form', explode=True
             ),
-            codec=model_bindings.codec_2651,
+            codec=model_bindings.codec_2655,
         ),
     ),
     body=RequestBody(
@@ -20118,11 +20152,11 @@ OPERATION_558: Final[
             BodyMedia(
                 media_type='application/json',
                 kind='json',
-                codec=model_bindings.codec_2652,
+                codec=model_bindings.codec_2656,
             ),
         ),
         default='application/json',
         required=True,
     ),
-    security=security.OPERATION_558,
+    security=security.OPERATION_559,
 )

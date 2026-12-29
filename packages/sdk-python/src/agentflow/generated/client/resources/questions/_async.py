@@ -11,7 +11,7 @@ from typing import Literal
 
 from agentflow.generated import models
 
-from ..._operations import OPERATION_478
+from ..._operations import OPERATION_479
 from ..._runtime.client.client import AsyncClientCore
 from ...options import RequestOptions
 from ...responses import AsyncRawResponse, Response
@@ -57,7 +57,7 @@ class AsyncQuestionsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_478,
+                OPERATION_479,
                 (question_id,),
                 body=body,
                 media_type=media_type,
@@ -88,7 +88,7 @@ class AsyncQuestionsWithResponse:
         Call POST /api/v1/questions/{question_id}/respond.
         """
         return await self._core.execute(
-            OPERATION_478,
+            OPERATION_479,
             (question_id,),
             body=body,
             media_type=media_type,
@@ -118,7 +118,7 @@ class AsyncQuestionsWithRawResponse:
         Call POST /api/v1/questions/{question_id}/respond.
         """
         return await self._core.execute_raw(
-            OPERATION_478,
+            OPERATION_479,
             (question_id,),
             body=body,
             media_type=media_type,
@@ -148,7 +148,7 @@ class AsyncQuestionsWithStreamingResponse:
         Call POST /api/v1/questions/{question_id}/respond.
         """
         return self._core.stream(
-            OPERATION_478,
+            OPERATION_479,
             (question_id,),
             body=body,
             media_type=media_type,
