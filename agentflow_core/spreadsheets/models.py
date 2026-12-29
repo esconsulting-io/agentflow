@@ -77,6 +77,12 @@ class FormulaCell(CellPresentation):
 
 class Worksheet(_Model):
     name: str = Field(min_length=1, max_length=31, pattern=r"^[^\[\]:*?/\\]+$")
+    hidden_rows: list[Annotated[StrictInt, Field(ge=1, le=MAX_ROWS)]] = Field(
+        default_factory=list, max_length=MAX_ROWS, exclude_if=lambda v: not v
+    )
+    hidden_columns: list[Annotated[StrictInt, Field(ge=1, le=MAX_COLUMNS)]] = Field(
+        default_factory=list, max_length=MAX_COLUMNS, exclude_if=lambda v: not v
+    )
     cells: dict[CellAddress, ValueCell | FormulaCell] = Field(max_length=5000)
 
     @model_validator(mode="after")
@@ -94,7 +100,22 @@ class Worksheet(_Model):
         return self
 
 
+class AxisEdit(_Model):
+    kind: Literal["insert", "delete"]
+    sheet: StrictStr
+    axis: Literal["row", "column"]
+    index: StrictInt = Field(ge=1, le=MAX_ROWS)
+
+
+class FillEdit(_Model):
+    kind: Literal["fill"]
+    sheet: StrictStr
+    source: CellAddress
+    target: CellAddress
+
+
 class WorkbookInput(_Model):
+    edit: AxisEdit | FillEdit | None = Field(default=None, discriminator="kind", exclude_if=lambda v: v is None)
     title: str = Field(min_length=1, max_length=200)
     sheets: list[Worksheet] = Field(min_length=1, max_length=16)
 

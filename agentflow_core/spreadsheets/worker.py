@@ -5,10 +5,11 @@ import json
 import resource
 import sys
 
+from agentflow_core.spreadsheets.edits import apply_edit
 from agentflow_core.spreadsheets.models import MAX_CELLS, MAX_COLUMNS, MAX_ROWS
 
 
-def calculate(workbook: dict) -> dict:
+def _model(workbook: dict):
     import ironcalc  # noqa: PLC0415  # LAYER-1[optional-sdk]: only the calculation process needs IronCalc
 
     model = ironcalc.create(workbook["title"], "en", "UTC", "en")
@@ -16,8 +17,22 @@ def calculate(workbook: dict) -> dict:
     model.rename_sheet(0, workbook["sheets"][0]["name"])
     for sheet in workbook["sheets"][1:]:
         model.add_sheet(sheet["name"])
+    return model
+
+
+def calculate(workbook: dict) -> dict:
+    import ironcalc  # noqa: PLC0415  # LAYER-1[optional-sdk]: only the calculation process needs IronCalc
+
+    edited = "edit" in workbook
+    if edited:
+        workbook = apply_edit(_model(workbook), workbook)
+    model = _model(workbook)
     bounds = []
     for index, sheet in enumerate(workbook["sheets"]):
+        for row in sheet.get("hidden_rows", []):
+            model.set_row_hidden(index, row, True)
+        for column in sheet.get("hidden_columns", []):
+            model.set_column_hidden(index, column, True)
         max_row, max_column = 1, 1
         for address, cell in sheet["cells"].items():
             letters = address.rstrip("0123456789")
@@ -68,7 +83,13 @@ def calculate(workbook: dict) -> dict:
     xlsx = base64.b64encode(model.to_xlsx()).decode("ascii")
     if len(xlsx) > 2_000_000:
         return {"error": "Calculated workbook exceeds the export size limit."}
-    return {"engine": "ironcalc", "engine_version": "0.9.0", "sheets": sheets, "xlsx_base64": xlsx}
+    return {
+        **({"workbook": workbook} if edited else {}),
+        "engine": "ironcalc",
+        "engine_version": "0.9.0",
+        "sheets": sheets,
+        "xlsx_base64": xlsx,
+    }
 
 
 if __name__ == "__main__":
@@ -82,4 +103,4 @@ if __name__ == "__main__":
         result = calculate(json.loads(sys.stdin.read(2_000_001)))
     except (ValueError, ironcalc.WorkbookError):
         result = {"error": "Workbook could not be calculated. Check its formulas and cell formats."}
-    print(json.dumps(result, allow_nan=False))
+    print(json.dumps(result, allow_nan=False, ensure_ascii=False))
