@@ -122,6 +122,33 @@ async function closeArtifact(page: Page, type: keyof typeof artifacts) {
   await expect(opener(page, type)).toBeFocused();
 }
 
+test('workbooks keep scrolling inside the reader and expose the last column on narrow screens', async ({ context, page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const wire = fixture(['spreadsheet']);
+  wire.artifactTypes.set('spreadsheet', 'inline');
+  const { close } = await connectLiveChat(context, page, wire);
+  try {
+    const reader = page.locator('acorn-workbook-reader');
+    const viewport = reader.locator('[data-acorn-workbook-viewport]');
+    await expect(reader.getByRole('grid')).toBeVisible();
+    await expect(reader.getByRole('tab', { name: 'Forecast' })).toBeInViewport();
+    const expand = page.getByRole('button', { name: 'Expand Renewal workbook' });
+    await expect(expand).toBeInViewport();
+    const top = (await reader.boundingBox())!.y;
+    await expand.hover();
+    for (const action of [expand, page.getByRole('button', { name: 'Download XLSX' })]) {
+      const bounds = (await action.boundingBox())!;
+      expect(top - bounds.y - bounds.height).toBeGreaterThanOrEqual(8);
+    }
+    expect((await reader.boundingBox())!.y).toBe(top);
+    await expect(reader.getByRole('button', { name: /Show all columns/ })).toHaveCount(0);
+    await expect(viewport).toHaveAttribute('data-acorn-table-scroll-fades', /right/);
+    await viewport.evaluate(node => { node.scrollLeft = node.scrollWidth; });
+    await expect(viewport).toHaveAttribute('data-acorn-table-scroll-fades', /left/);
+    await expect(viewport).not.toHaveAttribute('data-acorn-table-scroll-fades', /right/);
+  } finally { await close(); }
+});
+
 test('saved visual artifacts and workbooks open Acorn viewers from the live timeline', async ({ context, page }) => {
   const types = ['chart', 'sparkline', 'timeline', 'quiz', 'kpi_card', 'word_cloud', 'youtube_video', 'meetings', 'spreadsheet'] as const;
   await context.route('https://i.ytimg.com/**', route => route.fulfill({ body: png, contentType: 'image/png' }));
