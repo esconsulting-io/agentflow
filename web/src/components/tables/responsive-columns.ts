@@ -8,7 +8,7 @@ interface ColumnPolicy {
   drop: readonly Column[];
   inline?: readonly Column[];
   identity?: Column;
-  dynamic?: 'fields' | 'runs' | 'workbook';
+  dynamic?: 'fields' | 'runs';
   reveal?: boolean;
   matches?: (table: HTMLTableElement) => boolean;
 }
@@ -56,7 +56,6 @@ export const tableColumns = {
   usageAgents: report(['Avg latency', 'Failed', 'Tool calls', 'Chats', 'Conversations']),
   heatmap: report(['Active users', 'Tool calls', 'Sub-agent calls', 'Requests']),
   fields: columns([], { dynamic: 'fields', reveal: true }),
-  workbook: columns([], { dynamic: 'workbook', reveal: true }),
   tasks: report(['Record', 'Assignee(s)', 'Due Date']),
   tasksPreview: report(['Record', 'Assignee', 'Due', 'Priority']),
   chart: columns(['Color value', 'Detail'], { dynamic: 'fields', inline: [1], reveal: true }),
@@ -120,13 +119,10 @@ function applyColumns(table: HTMLTableElement, port: HTMLElement, policy: Column
   });
   const cols = [...table.querySelectorAll<HTMLTableColElement>(':scope > colgroup > col')];
   const inlineColumns = new Set(policy.inline?.map(index));
-  if (expanded || !candidates.length || policy.dynamic === 'workbook' && rows.length !== table.rows.length) return false;
+  if (expanded || !candidates.length) return false;
 
   const available = port.clientWidth;
-  const workbookWidth = () => cols.reduce((width, col) => col.hasAttribute(hiddenAttribute)
-    ? width : width + (Number.parseFloat(col.style.width) || col.getBoundingClientRect().width), 0);
-  const renderedWidth = () => policy.dynamic === 'workbook'
-    ? workbookWidth() : Math.max(table.getBoundingClientRect().width, table.scrollWidth);
+  const renderedWidth = () => Math.max(table.getBoundingClientRect().width, table.scrollWidth);
   const hasOverflow = renderedWidth() > available + 1;
   if (!hasOverflow) return false;
   table.setAttribute(measuringAttribute, '');
@@ -137,7 +133,6 @@ function applyColumns(table: HTMLTableElement, port: HTMLElement, policy: Column
       const sourceHeader = headers[i];
       const sort = sourceHeader.getAttribute('aria-sort');
       if (sort === 'ascending' || sort === 'descending' || sourceHeader.hasAttribute('data-acorn-table-actions') ||
-        policy.dynamic === 'workbook' && sourceHeader.hasAttribute('data-selected') ||
         sourceHeader.hidden ||
         rows.some(cells => cells[i].querySelector(requiredColumn) || cells[i].contains(active))) continue;
 
@@ -226,27 +221,18 @@ function observeTable(table: HTMLTableElement, policy: ColumnPolicy) {
     if (!frame) frame = view!.requestAnimationFrame(refresh);
   }
 
-  const workbook = policy.dynamic === 'workbook' ? table.closest('acorn-workbook-reader') : undefined;
-  function restoreForWorkbookNavigation(event: Event) {
-    if (!(event instanceof KeyboardEvent) || !/^(?:Arrow\w+|PageUp|PageDown|Home|End|Enter)$/.test(event.key)) return;
-    for (const hidden of table.querySelectorAll(`[${hiddenAttribute}]`)) hidden.removeAttribute(hiddenAttribute);
-    schedule();
-  }
-
   const mutations = new MutationObserver(schedule);
   mutations.observe(table, { subtree: true, childList: true, characterData: true, attributes: true,
-    attributeFilter: ['aria-sort', 'hidden', ...(policy.dynamic === 'workbook' ? ['data-selected'] : [])] });
+    attributeFilter: ['aria-sort', 'hidden'] });
   const resize = new ResizeObserver(schedule);
   resize.observe(port);
   table.addEventListener('focusout', schedule);
-  workbook?.addEventListener('keydown', restoreForWorkbookNavigation, true);
   schedule();
   return () => {
     view.cancelAnimationFrame(frame);
     mutations.disconnect();
     resize.disconnect();
     table.removeEventListener('focusout', schedule);
-    workbook?.removeEventListener('keydown', restoreForWorkbookNavigation, true);
     control?.owner.remove();
     table.removeAttribute(compactAttribute);
     restoreSpans(table);
@@ -307,7 +293,6 @@ function generatedPolicy(table: HTMLTableElement) {
     const policy: ColumnPolicy = tableColumns[key as keyof typeof tableColumns];
     if (policy.matches?.(table) !== false) return policy;
   }
-  if (table.matches('[data-acorn-workbook-grid]')) return tableColumns.workbook;
   if (table.closest('[data-acorn-report-workflow], .chat-csv-artifact-preview, acorn-table-reader[data-acorn-renderer-node-id="records"]')) return;
   if (table.closest('acorn-records-table-reader, acorn-table-reader')) return tableColumns.fields;
   if (table.matches('[aria-label="Tasks preview"]')) return tableColumns.tasksPreview;
