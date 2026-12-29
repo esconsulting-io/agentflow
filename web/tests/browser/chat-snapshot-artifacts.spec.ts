@@ -65,7 +65,7 @@ for (const { type, sample } of cases) {
     const scrollEdges = {
       record_list: ['Prototype', 'September 15'],
       record_review: ['Cedar Health', 'West'],
-      vote_summary: ['Reviewer 1', 'Fewer assumptions'],
+      change_results: ['West', 'Missing owner'],
     }[type];
     if (scrollEdges) await page.setViewportSize({ width: 375, height: 820 });
     if (type === 'record_review') example_data.rows[0].record = 'Cedar Health';
