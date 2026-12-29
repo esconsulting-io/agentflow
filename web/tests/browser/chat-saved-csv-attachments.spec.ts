@@ -71,7 +71,7 @@ test('opens a conversation-scoped Core CSV attachment and downloads its stored b
     const companion = page.locator('acorn-panel').filter({ has: closePreview }).filter({ visible: true }).last();
     const table = companion.getByRole('table');
     await expect(table).toBeVisible();
-    await page.getByRole('button', { name: 'Show all columns for renewal-accounts.csv preview', exact: true }).click();
+    await expect(companion.getByRole('button', { name: /^Show all columns/ })).toHaveCount(0);
     const firstRow = table.getByRole('row').filter({ has: page.getByRole('rowheader') }).first();
     await expect(firstRow.getByRole('rowheader').or(firstRow.getByRole('cell'))).toHaveText(['001', 'Acme, Inc.', 'Needs "legal" review']);
     await page.screenshot({ path: info.outputPath('core-saved-csv-preview.png') });

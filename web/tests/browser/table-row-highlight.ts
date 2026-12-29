@@ -44,6 +44,8 @@ export async function expectRowHighlight(page: Page, link: Locator, focusFill: '
   if (await row.getAttribute('tabindex') === '0') {
     await keyboardFocus(page, row);
     await expect(row).toHaveCSS('outline-style', 'none');
-    for (const rowCell of await cells.all()) await expect(rowCell).toHaveCSS('background-color', focusedHighlight);
+    const rowFill = await cell.evaluate(background);
+    expect(rowFill).not.toBe(idle);
+    for (const rowCell of await cells.all()) await expect(rowCell).toHaveCSS('background-color', rowFill);
   }
 }

@@ -56,7 +56,7 @@ Vue comment directives apply to one following line. Unused directives fail lint,
 | --- | --- |
 | `tools/ToolUploadPanel.vue` | “Replace module” overwrites stored source and can remove tools. Tools replacement tests verify the named confirmation and removed exports. The static verb list does not recognize Replace. |
 
-Acorn 0.87.183 checks the same nine legacy dialogs as `standalone-ui/dialog-close-uses-header-icon`. Both rules track one existing dismissal per dialog in `eslint-suppressions.json`. CP02 separately tests both dismissal positions in user usage details.
+Acorn 0.87.184 checks the same nine legacy dialogs as `standalone-ui/dialog-close-uses-header-icon`. Both rules track one existing dismissal per dialog in `eslint-suppressions.json`. CP02 separately tests both dismissal positions in user usage details.
 
 The existing CSS waiver for section gaps of `calc(xl + lg)` remains: a shared section-gap token is needed. `reportNeedlessDisables` rejects a waiver once its line no longer violates the app's spacing rule. Destructive confirmation, keyboard behavior and rendered layout remain browser checks; source lint does not establish them.
 

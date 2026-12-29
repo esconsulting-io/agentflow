@@ -331,7 +331,7 @@ test('mention and attachment spinners stay inside their own surfaces', async ({c
   }
 });
 
-test('opening a report puts the spinner in its companion panel', async ({context, page}, info) => {
+test('opening a report shows a document skeleton in its companion panel', async ({context, page}, info) => {
   const wire = sdkChatApi();
   const answer = wire.messages.get(savedChatId)![1]!;
   answer.content = 'The checklist is ready. <artifact-marker type="report" id="launch-report" stream_status="completed" />';
@@ -343,12 +343,13 @@ test('opening a report puts the spinner in its companion panel', async ({context
   const {close} = await connectLiveChat(context, page, wire);
   try {
     await page.getByRole('button', {name: 'Open Report', exact: true}).click();
-    const panel = page.locator('acorn-panel:visible').filter({has: page.getByRole('status').filter({hasText: 'Loading artifact…'})});
-    await expect(panel.getByRole('status').filter({hasText: 'Loading artifact…'}).locator(spinner)).toBeVisible();
+    const loading = page.locator('acorn-panel:visible').getByRole('status', { name: 'Loading artifact', exact: true });
+    await expect(loading.locator('acorn-skeleton').first()).toBeVisible();
+    await expect(loading.locator(spinner)).toHaveCount(0);
     await page.screenshot({path: info.outputPath('artifact-preview-loading.png')});
     release();
     await expect(page.getByText('Confirm both approvals.', {exact: true})).toBeVisible();
-    await expect(page.getByText('Loading artifact…', {exact: true})).toBeHidden();
+    await expect(loading).toHaveCount(0);
   } finally {
     release();
     await close();
@@ -381,7 +382,7 @@ test('a report that fails to load keeps retry inside its companion alert', async
   try {
     const open = page.getByRole('button', {name: 'Open Launch checklist', exact: true});
     const panel = page.getByRole('button', {name: 'Close artifact', exact: true});
-    const error = page.locator('acorn-inline-alert').filter({ has: page.getByRole('alert').filter({ hasText: 'Couldn’t load this artifact.' }) });
+    const error = page.locator('acorn-inline-alert').filter({ has: page.getByRole('alert').filter({ hasText: 'Couldn’t load this report.' }) });
     await open.press('Enter');
     await expect(page.getByText('Confirm both approvals.', {exact: true})).toBeVisible();
     await expect(error).toBeHidden();
@@ -405,8 +406,9 @@ test('a report that fails to load keeps retry inside its companion alert', async
     await retry.press('Enter');
     await expect(retry).toHaveAttribute('aria-busy', 'true');
     await expect(retry).toBeDisabled();
+    await expect(page.getByRole('heading', {name: 'Launch checklist', exact: true, level: 3})).toBeFocused();
     release();
-    await expect(page.getByRole('alert').filter({hasText: 'This artifact is unavailable.'})).toBeVisible();
+    await expect(page.getByRole('alert').filter({hasText: 'This report is no longer available.'})).toBeVisible();
     await expect(page.getByRole('button', {name: 'Try again', exact: true})).toHaveCount(0);
     await expect(page.getByText('Internal diagnostic')).toHaveCount(0);
     await panel.press('Enter');

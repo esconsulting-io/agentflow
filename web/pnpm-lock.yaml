@@ -5,11 +5,11 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  '@es-agentflow/acorn-ui-core': 0.87.183
-  '@es-agentflow/acorn-ui-tokens': 0.87.183
-  '@es-agentflow/acorn-ui-elements': 0.87.183
-  '@es-agentflow/acorn-ui-vue': 0.87.183
-  '@es-agentflow/acorn-ui-lint': 0.87.183
+  '@es-agentflow/acorn-ui-core': 0.87.184
+  '@es-agentflow/acorn-ui-tokens': 0.87.184
+  '@es-agentflow/acorn-ui-elements': 0.87.184
+  '@es-agentflow/acorn-ui-vue': 0.87.184
+  '@es-agentflow/acorn-ui-lint': 0.87.184
   dompurify: 3.5.1
   papaparse: 5.7.1
   cross-spawn: 7.1.2
@@ -23,20 +23,20 @@ importers:
         specifier: 2.29.0
         version: 2.29.0
       '@es-agentflow/acorn-ui-agentflow':
-        specifier: 0.87.183
-        version: 0.87.183(@es-agentflow/acorn-ui-core@0.87.183)(@es-agentflow/acorn-ui-elements@0.87.183)(@es-agentflow/sdk@3.0.0-rc.4165)
+        specifier: 0.87.184
+        version: 0.87.184(@es-agentflow/acorn-ui-core@0.87.184)(@es-agentflow/acorn-ui-elements@0.87.184)(@es-agentflow/sdk@3.0.0-rc.4165)
       '@es-agentflow/acorn-ui-core':
-        specifier: 0.87.183
-        version: 0.87.183
+        specifier: 0.87.184
+        version: 0.87.184
       '@es-agentflow/acorn-ui-elements':
-        specifier: 0.87.183
-        version: 0.87.183
+        specifier: 0.87.184
+        version: 0.87.184
       '@es-agentflow/acorn-ui-tokens':
-        specifier: 0.87.183
-        version: 0.87.183
+        specifier: 0.87.184
+        version: 0.87.184
       '@es-agentflow/acorn-ui-vue':
-        specifier: 0.87.183
-        version: 0.87.183(vue@3.5.45(typescript@6.0.3))
+        specifier: 0.87.184
+        version: 0.87.184(vue@3.5.45(typescript@6.0.3))
       '@es-agentflow/sdk':
         specifier: 3.0.0-rc.4165
         version: 3.0.0-rc.4165
@@ -66,8 +66,8 @@ importers:
         specifier: 1.66.0
         version: 1.66.0(@types/node@22.20.8)(vite@8.3.7(@types/node@22.20.8)(esbuild@0.28.2))(workerd@1.20261023.1)(wrangler@4.154.0(@types/node@22.20.8))
       '@es-agentflow/acorn-ui-lint':
-        specifier: 0.87.183
-        version: 0.87.183(eslint@10.14.0)(postcss@8.5.32)(stylelint@17.16.0(typescript@6.0.3))
+        specifier: 0.87.184
+        version: 0.87.184(eslint@10.14.0)(postcss@8.5.32)(stylelint@17.16.0(typescript@6.0.3))
       '@eslint/js':
         specifier: 10.0.1
         version: 10.0.1(eslint@10.14.0)
@@ -282,24 +282,24 @@ packages:
   '@emnapi/wasi-threads@2.2.0':
     resolution: {integrity: sha512-JP7OYH38Q7+pyTAe14raZHLQIK7BDKbdwji+Xi3pcd/6QkJYQH3SX4wu6EplGrGJWRepoNzedfm0G3B9Z4e9Rw==}
 
-  '@es-agentflow/acorn-ui-agentflow@0.87.183':
-    resolution: {integrity: sha512-DAb+5qlP+ViyfIfK53rjzV1b17VDsaJXIbb+j+AGntjlCVNqG545DpjXNTdYH33XYbtXKvJV7P6ruWeDbvHh4g==}
+  '@es-agentflow/acorn-ui-agentflow@0.87.184':
+    resolution: {integrity: sha512-7Eom1nINtQb5JT/6yjoMUnqTfmJyQ6ao/JwUUylVi+qjkuHFJE74Uo/NkRNE8lYuZjzfo9DuQd5lm3d2U0II2w==}
     engines: {node: '>=22 <25'}
     peerDependencies:
-      '@es-agentflow/acorn-ui-core': 0.87.183
-      '@es-agentflow/acorn-ui-elements': 0.87.183
+      '@es-agentflow/acorn-ui-core': 0.87.184
+      '@es-agentflow/acorn-ui-elements': 0.87.184
       '@es-agentflow/sdk': '>=3.0.0-rc.4165 <4.0.0'
 
-  '@es-agentflow/acorn-ui-core@0.87.183':
-    resolution: {integrity: sha512-8MEHUyULRQ9ngD1vamQ36C8qPvhagJe1lFkgqoz14XoFtpDwqAe7X590JQyf3ONRFNQiaWCM70aqhmQ71tT0gg==}
+  '@es-agentflow/acorn-ui-core@0.87.184':
+    resolution: {integrity: sha512-PiEFXHxfMtxAQZqlUsPP2bfHs3t1eYlRQEz1WvviTNCIMFr99y2FmfKnPRMYYEcmlX3FOEQLVIddcg4mrKEMMg==}
     engines: {node: '>=20 <25'}
 
-  '@es-agentflow/acorn-ui-elements@0.87.183':
-    resolution: {integrity: sha512-XmIifFD1uFavquxP/b2Gv6gGo0ofxe70zn6/fYSMqvYqWdeg+eYPcjTasqkL9bd22AkBaztBoiT+vpROnKJB7w==}
+  '@es-agentflow/acorn-ui-elements@0.87.184':
+    resolution: {integrity: sha512-S6HeShzZdtN0xIEedYKKq64cXZwSoPKQR+ShRAZ2E0ugfMuz1zrpWNHsuSK/chAgZgjeqqWqLanIisvlP14Jow==}
     engines: {node: '>=20 <25'}
 
-  '@es-agentflow/acorn-ui-lint@0.87.183':
-    resolution: {integrity: sha512-QvTW0WbYd5cLykU6eDngwWYRj7DTpcrrD1mQ27k39ndkIZixPQaM43b3AFpd+UNxvL594ezY8Svh4E0BMtoaIA==}
+  '@es-agentflow/acorn-ui-lint@0.87.184':
+    resolution: {integrity: sha512-IavGgay8VKejwaREhkjfpZpe5co3cP0HGw5aGEM+SXL5MnqhYKG7Dw5SewkM6QAmaD77m9sTpdYsc7DRHRuy3w==}
     engines: {node: '>=20 <25'}
     peerDependencies:
       eslint: '>=9.22.0'
@@ -310,12 +310,12 @@ packages:
       stylelint:
         optional: true
 
-  '@es-agentflow/acorn-ui-tokens@0.87.183':
-    resolution: {integrity: sha512-3ieSH+QPC3B2zPTxNkuPS528vMc8bONZ3pT0JYBN437zY76RFuTvtvrJMIRl4uzVy2IhNafz1jYw0sVGNh/0Mw==}
+  '@es-agentflow/acorn-ui-tokens@0.87.184':
+    resolution: {integrity: sha512-GOUE4wlryVaaI9JyIWDnAsb85OuVzUmf0S27cizKsqCQV8e1pEnDWGXSdh94I8/DwTDoA/JO2BYjUqvbLUEeIA==}
     engines: {node: '>=20 <25'}
 
-  '@es-agentflow/acorn-ui-vue@0.87.183':
-    resolution: {integrity: sha512-xySimqW2IjI+3KtlYWZi52E/+HtkcxuRnOlX4tBtkwjgp920IXtWWEgAXvqBJfQlMtILN6y0fea9T4EyvzYjnA==}
+  '@es-agentflow/acorn-ui-vue@0.87.184':
+    resolution: {integrity: sha512-jhcg20T9lNhitfCw1xhUx/z2o9azN2XRPxVsMV6o2G863Yr1RcoT3oE4pgSvHTCRmquau3fB4KM6CDxhIILiEQ==}
     engines: {node: '>=20 <25'}
     peerDependencies:
       vue: ^3.3.13
@@ -2414,24 +2414,24 @@ snapshots:
       tslib: 2.9.1
     optional: true
 
-  '@es-agentflow/acorn-ui-agentflow@0.87.183(@es-agentflow/acorn-ui-core@0.87.183)(@es-agentflow/acorn-ui-elements@0.87.183)(@es-agentflow/sdk@3.0.0-rc.4165)':
+  '@es-agentflow/acorn-ui-agentflow@0.87.184(@es-agentflow/acorn-ui-core@0.87.184)(@es-agentflow/acorn-ui-elements@0.87.184)(@es-agentflow/sdk@3.0.0-rc.4165)':
     dependencies:
-      '@es-agentflow/acorn-ui-core': 0.87.183
-      '@es-agentflow/acorn-ui-elements': 0.87.183
+      '@es-agentflow/acorn-ui-core': 0.87.184
+      '@es-agentflow/acorn-ui-elements': 0.87.184
       '@es-agentflow/sdk': 3.0.0-rc.4165
       papaparse: 5.7.1
 
-  '@es-agentflow/acorn-ui-core@0.87.183': {}
+  '@es-agentflow/acorn-ui-core@0.87.184': {}
 
-  '@es-agentflow/acorn-ui-elements@0.87.183':
+  '@es-agentflow/acorn-ui-elements@0.87.184':
     dependencies:
       '@dnd-kit/abstract': 0.5.3
       '@dnd-kit/collision': 0.5.3
       '@dnd-kit/dom': 0.5.3
       '@dnd-kit/geometry': 0.5.3
       '@dnd-kit/state': 0.5.3
-      '@es-agentflow/acorn-ui-core': 0.87.183
-      '@es-agentflow/acorn-ui-tokens': 0.87.183
+      '@es-agentflow/acorn-ui-core': 0.87.184
+      '@es-agentflow/acorn-ui-tokens': 0.87.184
       '@floating-ui/core': 1.8.0
       '@floating-ui/dom': 1.8.0
       '@floating-ui/utils': 0.2.12
@@ -2469,7 +2469,7 @@ snapshots:
       tslib: 2.8.1
       w3c-keyname: 2.2.8
 
-  '@es-agentflow/acorn-ui-lint@0.87.183(eslint@10.14.0)(postcss@8.5.32)(stylelint@17.16.0(typescript@6.0.3))':
+  '@es-agentflow/acorn-ui-lint@0.87.184(eslint@10.14.0)(postcss@8.5.32)(stylelint@17.16.0(typescript@6.0.3))':
     dependencies:
       postcss-html: 2.0.0(postcss@8.5.32)
       postcss-selector-parser: 7.2.1
@@ -2481,11 +2481,11 @@ snapshots:
       - postcss
       - supports-color
 
-  '@es-agentflow/acorn-ui-tokens@0.87.183': {}
+  '@es-agentflow/acorn-ui-tokens@0.87.184': {}
 
-  '@es-agentflow/acorn-ui-vue@0.87.183(vue@3.5.45(typescript@6.0.3))':
+  '@es-agentflow/acorn-ui-vue@0.87.184(vue@3.5.45(typescript@6.0.3))':
     dependencies:
-      '@es-agentflow/acorn-ui-elements': 0.87.183
+      '@es-agentflow/acorn-ui-elements': 0.87.184
       vue: 3.5.45(typescript@6.0.3)
 
   '@es-agentflow/sdk@3.0.0-rc.4165':
