@@ -12251,7 +12251,7 @@
       "kind": "table",
       "view": "/chat/conversations",
       "files": [
-        "src/artifacts/ReferenceTable.vue",
+        "src/artifacts/shared-renderers.ts",
         "src/artifacts/renderers.ts"
       ],
       "facts": {
@@ -12281,11 +12281,13 @@
       "kind": "table",
       "view": "/chat/conversations",
       "files": [
-        "src/artifacts/ReferenceTable.vue",
+        "src/artifacts/shared-renderers.ts",
         "src/artifacts/renderers.ts"
       ],
       "facts": {
-        "task": "read-field-definitions"
+        "task": "read-field-definitions",
+        "searchFrom": "9",
+        "compact": "type-below-field"
       },
       "modes": [
         {

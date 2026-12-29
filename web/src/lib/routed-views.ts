@@ -6015,7 +6015,7 @@ export const routedViews = {
         'chat-entity-brief': {
           name: 'Account or opportunity brief',
           kind: 'table',
-          files: ['src/artifacts/ReferenceTable.vue', 'src/artifacts/renderers.ts'],
+          files: ['src/artifacts/shared-renderers.ts', 'src/artifacts/renderers.ts'],
           facts: { task: 'review-evidence' },
           modes: {
             saved: { name: 'Read indicators and evidence', facts: { displays: 'indicator-value-source' } },
@@ -6025,8 +6025,8 @@ export const routedViews = {
         'chat-data-dictionary': {
           name: 'Data dictionary',
           kind: 'table',
-          files: ['src/artifacts/ReferenceTable.vue', 'src/artifacts/renderers.ts'],
-          facts: { task: 'read-field-definitions' },
+          files: ['src/artifacts/shared-renderers.ts', 'src/artifacts/renderers.ts'],
+          facts: { task: 'read-field-definitions', searchFrom: '9', compact: 'type-below-field' },
           modes: {
             saved: { name: 'Read fields and definitions', facts: { displays: 'field-type-and-definition' } },
             search: { name: 'Search fields', facts: { filters: 'name-type-definition' } },

@@ -17,7 +17,7 @@ const cases = [
   { type: 'invitation_draft', sample: 'titled' },
   { type: 'meeting_agenda', sample: 'empty' },
   ...['single', 'multiple', 'empty'].map(sample => ({ type: 'entity_brief', sample })),
-  ...['single', 'multiple', 'empty'].map(sample => ({ type: 'data_dictionary', sample })),
+  ...['single', 'small', 'multiple', 'empty'].map(sample => ({ type: 'data_dictionary', sample })),
   ...Object.entries(views).map(([type, sample]) => ({ type, sample })),
   ...['single', 'multiple', 'empty'].map(sample => ({ type: 'action_list', sample })),
 ];
@@ -57,8 +57,10 @@ for (const { type, sample } of cases) {
     }
     if (type === 'data_dictionary') {
       if (sample === 'empty') example_data.rows = [];
-      if (sample === 'multiple') {
-        example_data.rows.push(...['Account', 'Region', 'Date', 'Channel', 'Customer'].map(name =>
+      if (sample === 'multiple' || sample === 'small') {
+        const names = ['Account', 'Region', 'Date', 'Channel', 'Customer', 'Currency', 'Order ID'];
+        if (sample === 'multiple') names.push('Tax');
+        example_data.rows.push(...names.map(name =>
           ({ name, kind: 'Dimension', definition: name === 'Region' ? 'Assigned territory' : name + ' on the order' })));
       }
     }
@@ -168,18 +170,33 @@ for (const { type, sample } of cases) {
       }
       if (type === 'data_dictionary') {
         await expect(view.getByRole('heading', { name: 'Sales model' })).toBeVisible();
+        if (sample === 'small') {
+          await expect(view.locator('tbody h4')).toHaveCount(8);
+          await expect(view.getByRole('searchbox')).toHaveCount(0);
+          return;
+        }
         if (sample !== 'multiple') {
           await expect(view.getByRole('table')).toHaveCount(0);
           await expect(view.getByText(sample === 'single' ? 'Sum of order values' : 'No fields available.')).toBeVisible();
           return;
         }
         const search = view.getByRole('searchbox', { name: 'Search fields' });
+        await view.getByRole('button', { name: /Type sorting/ }).click();
+        await page.getByRole('menuitem', { name: 'Sort ascending', exact: true }).click();
         await search.fill('territory');
+        await page.setViewportSize({ width: 360, height: 820 });
+        const cells = view.locator('tbody tr > :is(th, td)');
+        await expect(cells).toHaveCount(1);
+        for (const text of ['Region', 'Dimension', 'Assigned territory']) await expect(cells.getByText(text, { exact: true })).toBeVisible();
+        await expect.poll(() => view.locator('acorn-table').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await expect(cells).toHaveCount(2);
+        await expect(search).toHaveValue('territory');
         await expect(view.locator('tbody h4')).toHaveText(['Region']);
         await search.fill('unmatched');
         await expect(view.getByRole('heading', { name: 'No matching fields' })).toBeVisible();
         await view.getByRole('button', { name: 'Clear search' }).click();
-        await expect(view.locator('tbody h4')).toHaveCount(6);
+        await expect(view.locator('tbody h4')).toHaveCount(9);
         await view.getByRole('button', { name: /Field/i }).first().click();
         await page.getByRole('menuitem', { name: 'Sort ascending', exact: true }).click();
         await expect(view.locator('tbody h4').first()).toHaveText('Account');
