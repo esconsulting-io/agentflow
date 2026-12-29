@@ -16,7 +16,7 @@ const views = {
 const cases = [
   { type: 'invitation_draft', sample: 'titled' },
   { type: 'meeting_agenda', sample: 'empty' },
-  ...['single', 'multiple', 'empty'].map(sample => ({ type: 'entity_brief', sample })),
+  ...['single', 'small', 'multiple', 'empty'].map(sample => ({ type: 'entity_brief', sample })),
   ...['single', 'small', 'multiple', 'empty'].map(sample => ({ type: 'data_dictionary', sample })),
   ...Object.entries(views).map(([type, sample]) => ({ type, sample })),
   ...['single', 'multiple', 'empty'].map(sample => ({ type: 'action_list', sample })),
@@ -38,7 +38,7 @@ for (const { type, sample } of cases) {
     }
     if (type === 'entity_brief') {
       if (sample === 'empty') example_data.rows = [];
-      if (sample === 'multiple') {
+      if (sample === 'multiple' || sample === 'small') {
         example_data.title = 'Cedar Labs';
         example_data.summary = 'Renewal is due April 18. Usage grew in March, but two support tickets remain open.';
         example_data.rows = [
@@ -46,9 +46,12 @@ for (const { type, sample } of cases) {
           { signal: 'Active seats', value: '84 of 100', source: 'March usage report' },
           { signal: 'Monthly sessions', value: '+16%', source: 'Product analytics' },
           { signal: 'Open tickets', value: 2, source: 'Support queue' },
-          { signal: 'Overdue invoices', value: 0, source: 'Billing ledger' },
+          { signal: 'Overdue invoices', value: 0, source: 'Billing ledger', source_url: 'https://billing.example/ledger' },
           { signal: 'Next review', value: 'April 8', source: 'Account calendar' },
+          { signal: 'Owner', value: 'Maya', source: 'Internal notes', source_url: 'javascript:alert(1)' },
+          { signal: 'Plan', value: 'Team', source: 'https://plans.example/team' },
         ];
+        if (sample === 'multiple') example_data.rows.push({ signal: 'Region', value: 'West', source: 'CRM' });
       }
     }
     if (type === 'action_list') {
@@ -160,6 +163,14 @@ for (const { type, sample } of cases) {
           await expect(view.getByText('March report')).toBeVisible();
         } else {
           await expect(view.getByRole('heading', { name: 'Cedar Labs' })).toBeVisible();
+          if (sample === 'small') {
+            await expect(view.locator('tbody tr')).toHaveCount(8);
+            await expect(view.getByRole('searchbox')).toHaveCount(0);
+            await expect(view.getByRole('link', { name: /plans.example/ })).toHaveAttribute('href', 'https://plans.example/team');
+            await expect(view.getByText('Internal notes', { exact: true })).toBeVisible();
+            await expect(view.locator('tbody a')).toHaveCount(2);
+            return;
+          }
           await page.setViewportSize({ width: 360, height: 820 });
           await expect(view.getByRole('columnheader')).toHaveCount(1);
           await expect.poll(() => view.locator('acorn-table').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
@@ -167,7 +178,9 @@ for (const { type, sample } of cases) {
           const match = view.locator('tbody tr');
           await expect(match).toHaveCount(1);
           await expect(match).toContainText('Overdue invoices');
-          await expect(match.getByText('Billing ledger')).toBeVisible();
+          const link = match.getByRole('link', { name: /Billing ledger/ });
+          await expect(link).toHaveAttribute('href', 'https://billing.example/ledger');
+          await expect(link).toHaveAttribute('target', '_blank');
           await expect(match.getByText('0', { exact: true })).toBeVisible();
         }
         return;

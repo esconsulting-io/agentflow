@@ -62,7 +62,8 @@ const dictionary = z.object({
 const brief = z.object({
   title: z.string().optional(),
   summary: z.string().trim().min(1),
-  rows: z.array(z.object({ signal: z.string().min(1), value: z.union([z.string(), z.number()]), source: z.string() }).transform(({ signal, value, source }) => ({ name: signal, value: String(value), detail: source }))),
+  rows: z.array(z.object({ signal: z.string().min(1), value: z.union([z.string(), z.number()]), source: z.string(), source_url: z.string().optional() })
+    .transform(({ signal, value, source, source_url }) => ({ name: signal, value: String(value), detail: source, sourceUrl: source_url }))),
 });
 const workItemDraft = z.object({
   subject: z.string().min(1), details: z.string(), assignees: z.string().default(''), priority: z.enum(['', 'high', 'medium', 'low']).default(''),

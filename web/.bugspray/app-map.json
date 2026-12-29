@@ -12255,7 +12255,8 @@
         "src/artifacts/renderers.ts"
       ],
       "facts": {
-        "task": "review-evidence"
+        "task": "review-evidence",
+        "searchFrom": "9"
       },
       "modes": [
         {
@@ -12263,6 +12264,13 @@
           "name": "Read indicators and evidence",
           "facts": {
             "displays": "indicator-value-source"
+          }
+        },
+        {
+          "id": "citation",
+          "name": "Open linked evidence",
+          "facts": {
+            "destination": "new-tab"
           }
         },
         {

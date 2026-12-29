@@ -6016,9 +6016,10 @@ export const routedViews = {
           name: 'Account or opportunity brief',
           kind: 'table',
           files: ['src/artifacts/shared-renderers.ts', 'src/artifacts/renderers.ts'],
-          facts: { task: 'review-evidence' },
+          facts: { task: 'review-evidence', searchFrom: '9' },
           modes: {
             saved: { name: 'Read indicators and evidence', facts: { displays: 'indicator-value-source' } },
+            citation: { name: 'Open linked evidence', facts: { destination: 'new-tab' } },
             search: { name: 'Search evidence', facts: { filters: 'indicator-value-source' } },
           },
         },
