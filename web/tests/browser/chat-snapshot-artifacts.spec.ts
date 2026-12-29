@@ -62,8 +62,12 @@ for (const { type, sample } of cases) {
           ({ name, kind: 'Dimension', definition: name === 'Region' ? 'Assigned territory' : name + ' on the order' })));
       }
     }
-    const scrollable = type === 'record_list' || type === 'record_review';
-    if (scrollable) await page.setViewportSize({ width: 375, height: 820 });
+    const scrollEdges = {
+      record_list: ['Prototype', 'September 15'],
+      record_review: ['Cedar Health', 'West'],
+      vote_summary: ['Reviewer 1', 'Fewer assumptions'],
+    }[type];
+    if (scrollEdges) await page.setViewportSize({ width: 375, height: 820 });
     if (type === 'record_review') example_data.rows[0].record = 'Cedar Health';
     if (type === 'record_list') {
       const fields = { Team: 'Engineering', Status: 'In progress', Review: 'September 15' };
@@ -85,9 +89,9 @@ for (const { type, sample } of cases) {
     try {
       await waitForChatComposer(page);
       const view = page.locator('[data-acorn-chat-inline-media]');
-      if (scrollable) {
+      if (scrollEdges) {
         const port = view.locator('acorn-table');
-        const firstCell = port.getByText(type === 'record_list' ? 'Prototype' : 'Cedar Health', { exact: true });
+        const firstCell = port.getByText(scrollEdges[0], { exact: true });
         await expect(firstCell).toBeInViewport();
         await expect(view.getByRole('button', { name: /^Show all columns/ })).toHaveCount(0);
         await expect(port).toHaveAttribute('data-acorn-table-scroll-fades', 'right');
@@ -96,7 +100,7 @@ for (const { type, sample } of cases) {
         await port.evaluate(el => { el.scrollLeft = el.scrollWidth; });
         await expect(port).toHaveAttribute('data-acorn-table-scroll-fades', 'left');
         if (type === 'record_review') await expect(port.getByText('Central')).toBeInViewport();
-        await expect(port.getByText(type === 'record_list' ? 'September 15' : 'West', { exact: true })).toBeInViewport({ ratio: 1 });
+        await expect(port.getByText(scrollEdges[1], { exact: true })).toBeInViewport({ ratio: 1 });
         await page.setViewportSize({ width: 1440, height: 900 });
         await port.evaluate(el => { el.scrollLeft = 0; });
         await expect(firstCell).toBeInViewport();
