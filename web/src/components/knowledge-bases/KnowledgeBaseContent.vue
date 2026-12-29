@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { tableColumns, vResponsiveColumns } from '../tables/responsive-columns';
 import CollectionLoadingState from "../tables/CollectionLoadingState.vue";
 import {computed,ref} from 'vue';
 import {AcornEmptyState,AcornStack,AcornTable} from '@es-agentflow/acorn-ui-vue';
@@ -18,7 +17,7 @@ function sortBy(field:NonNullable<KnowledgeBaseContentSort>['field']){if(props.l
 <template>
  <AcornStack><AcornHeading size="sm"><h3>Document chunks</h3></AcornHeading>
  <AcornText v-if="model.error&&!loading" size="sm" role="alert"><p>{{ model.error }}</p></AcornText>
- <AcornTable identity-size="compact" v-else row-dividers="header-only"><table v-responsive-columns="tableColumns.knowledgeContent" aria-label="Knowledge base content" class="kb-content-table"><colgroup><col class="kb-content-source"><col class="kb-content-index"><col></colgroup>
+ <AcornTable identity-size="compact" v-else row-dividers="header-only"><table aria-label="Knowledge base content" class="kb-content-table"><colgroup><col class="kb-content-source"><col class="kb-content-index"><col></colgroup>
   <thead><tr><th v-for="column in columns" :key="column.field" scope="col" :data-acorn-table-numeric="column.field==='chunk' ? '' : undefined" :aria-sort="sort?.field===column.field?(sort.direction==='asc'?'ascending':'descending'):'none'"><button type="button" data-acorn-table-header-action :disabled="loading" @click="sortBy(column.field)">{{ column.label }}<AppIcon :name="sort?.field===column.field ? sort.direction==='asc' ? 'action.sort-asc' : 'action.sort-desc' : 'action.sort'" /></button></th></tr></thead>
   <tbody :aria-busy="loading?'true':undefined"><tr v-if="loading"><td colspan="3"><CollectionLoadingState message="Loading content chunks…" /></td></tr>
    <tr v-else-if="!rows.length"><td colspan="3"><AcornEmptyState :value="{ heading: 'No content chunks found.', headingLevel: 4 }" /></td></tr>

@@ -29,7 +29,6 @@ export const tableColumns = {
   models: columns(['Model ID', 'Availability'], { inline: ['Availability'], reveal: true }),
   workspaceFiles: columns(['Size', 'Type']),
   knowledgeFiles: columns(['Knowledge Base', 'Type', 'Updated']),
-  knowledgeContent: columns(['Chunk'], { reveal: true }),
   wiki: columns(['Updated']),
   conversations: columns(['Topics', 'Owner', 'Agent', 'Feedback', 'Source scope'], { reveal: true }),
   settingsRuns: columns([], { dynamic: 'runs', reveal: true }),

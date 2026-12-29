@@ -297,7 +297,7 @@ test('an inline preview retries its own read and retires on conversation switch'
   try {
     const transcript = page.getByRole('list', { name: 'Conversation messages', exact: true });
     const previewCard = transcript.locator('[data-acorn-chat-inline-media]');
-    const error = transcript.getByRole('alert').filter({ hasText: 'Couldn’t load this preview.' });
+    const error = transcript.getByRole('alert').filter({ hasText: 'Couldn’t load this html canvas.' });
     await previewCard.scrollIntoViewIfNeeded();
     await expect(error).toBeVisible();
     blocked = false;
