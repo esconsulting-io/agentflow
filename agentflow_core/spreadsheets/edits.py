@@ -51,6 +51,11 @@ def _shift(model, sheets: list, index: int, edit: dict) -> None:
     def shift(number: int) -> int:
         return number if number < position else number + (-1 if delete else 1)
 
+    sizes = "row_heights" if rows else "column_widths"
+    if sizes in sheets[index]:
+        sheets[index][sizes] = {
+            str(shift(int(k))): v for k, v in sheets[index][sizes].items() if not delete or int(k) != position
+        }
     hidden = "hidden_rows" if rows else "hidden_columns"
     if hidden in sheets[index]:
         sheets[index][hidden] = [shift(n) for n in sheets[index][hidden] if not delete or n != position]

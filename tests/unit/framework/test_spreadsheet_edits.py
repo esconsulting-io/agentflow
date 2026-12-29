@@ -89,3 +89,44 @@ async def test_identifiers_cannot_be_silently_rounded_in_excel():
     saved = await prepare_spreadsheet(data)
     file = load_workbook(BytesIO(base64.b64decode(saved["calculation"]["xlsx_base64"])))
     assert file.active["A1"].value == str(identifier)
+
+
+async def test_formatting_survives_recalculation_and_moves_with_inserted_columns():
+    style = {
+        "bold": True,
+        "italic": True,
+        "underline": True,
+        "font_size": 16,
+        "font_name": "Georgia",
+        "font_color": "#102030",
+        "fill": "#FFF0AA",
+        "wrap": True,
+        "borders": ["top", "left"],
+        "number_format": "0.00%",
+    }
+    sheet = {
+        "name": "Plan",
+        "cells": {"A1": {"value": 0.25}, "B1": {"formula": "=A1*2", **style}, "C1": {"value": None, "fill": "#123456"}},
+        "column_widths": {"2": 180},
+        "row_heights": {"1": 40},
+    }
+    result = await prepare_spreadsheet(
+        {"title": "Demo", "sheets": [sheet], "edit": {"kind": "insert", "sheet": "Plan", "axis": "column", "index": 1}}
+    )
+    result.pop("calculation")
+    saved = await prepare_spreadsheet(result)
+    snapshot = saved["calculation"]
+    assert snapshot["sheets"][0]["cells"]["C1"]["display"] == "50.00%"
+    data = base64.b64decode(snapshot["xlsx_base64"])
+    ws = load_workbook(BytesIO(data)).active
+    c = ws["C1"]
+    assert c.value == "=B1*2"
+    assert load_workbook(BytesIO(data), data_only=True).active["C1"].value == 0.5
+    assert c.font.bold and c.font.italic and c.font.underline == "single"
+    assert (c.font.name, c.font.sz, c.font.color.rgb) == ("Georgia", 16, "FF102030")
+    assert c.fill.fgColor.rgb == "FFFFF0AA" and c.alignment.wrap_text and c.number_format == "0.00%"
+    assert c.border.top.style == c.border.left.style == "thin"
+    assert not c.border.bottom or not c.border.bottom.style
+    assert ws["D1"].fill.fgColor.rgb == "FF123456"
+    assert ws.column_dimensions["C"].width == 20
+    assert ws.row_dimensions[1].height == 30

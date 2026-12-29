@@ -27,9 +27,23 @@ class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
 
+HexColor = Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")]
+BorderSide = Literal["left", "top", "right", "bottom"]
+FontName = Literal["Arial", "Calibri", "Georgia", "Times New Roman", "Courier New", "Verdana"]
+DimensionKey = Annotated[str, Field(pattern=r"^[1-9][0-9]{0,3}$")]
+
+
 class CellPresentation(_Model):
     number_format: str = Field(default="General", min_length=1, max_length=100)
     bold: bool = Field(default=False, strict=True)
+    italic: StrictBool = Field(default=False, exclude_if=lambda v: not v)
+    underline: StrictBool = Field(default=False, exclude_if=lambda v: not v)
+    wrap: StrictBool = Field(default=False, exclude_if=lambda v: not v)
+    font_size: StrictInt | None = Field(default=None, ge=8, le=36, exclude_if=lambda v: v is None)
+    font_name: FontName | None = Field(default=None, exclude_if=lambda v: v is None)
+    font_color: HexColor | None = Field(default=None, exclude_if=lambda v: v is None)
+    fill: HexColor | None = Field(default=None, exclude_if=lambda v: v is None)
+    borders: list[BorderSide] = Field(default_factory=list, max_length=4, exclude_if=lambda v: not v)
 
 
 class ValueCell(CellPresentation):
@@ -90,12 +104,20 @@ class Worksheet(_Model):
     hidden_columns: list[Annotated[StrictInt, Field(ge=1, le=MAX_COLUMNS)]] = Field(
         default_factory=list, max_length=MAX_COLUMNS, exclude_if=lambda v: not v
     )
+    column_widths: dict[DimensionKey, Annotated[StrictInt, Field(ge=64, le=1200)]] = Field(
+        default_factory=dict, exclude_if=lambda v: not v
+    )
+    row_heights: dict[DimensionKey, Annotated[StrictInt, Field(ge=24, le=400)]] = Field(
+        default_factory=dict, exclude_if=lambda v: not v
+    )
     cells: dict[CellAddress, ValueCell | FormulaCell] = Field(max_length=5000)
 
     @model_validator(mode="after")
     def bounded_cells(self) -> "Worksheet":
         if self.name != self.name.strip() or self.name.startswith("'") or self.name.endswith("'"):
             raise ValueError("Use an exact worksheet name without outer whitespace or apostrophes.")
+        if any(int(k) > MAX_COLUMNS for k in self.column_widths) or any(int(k) > MAX_ROWS for k in self.row_heights):
+            raise ValueError("Worksheet dimensions exceed the workbook limits.")
         for address in self.cells:
             letters = address.rstrip("0123456789")
             row = address[len(letters) :]
