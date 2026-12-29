@@ -4,7 +4,7 @@ from collections.abc import AsyncIterable, AsyncIterator
 from typing import Any, Literal, cast
 
 import litellm
-from litellm.exceptions import APIConnectionError, MidStreamFallbackError
+from litellm.exceptions import APIConnectionError, BadRequestError, MidStreamFallbackError
 from litellm.litellm_core_utils.streaming_handler import CustomStreamWrapper
 
 from agentflow_core.config.settings import LITELLM_DEBUG, LITELLM_TIMEOUT
@@ -14,9 +14,11 @@ from agentflow_core.llm.http_client import (
 )
 from agentflow_core.llm.model_registry import extract_provider
 from agentflow_core.llm.providers.chat import ChatOutput, ChatRequest, ChatStream, project_chat_output
+from agentflow_core.llm.providers.errors import ProviderStreamGenerationError
 from agentflow_core.llm.providers.gemini import normalize_litellm_gemini_output
 from agentflow_core.observability.enhanced_logger import get_logger
 from agentflow_core.provider_catalog.provider_ids import OPENROUTER_PROVIDER_ID
+from agentflow_core.security.redaction import redact_text
 
 logger = get_logger()
 _SHARED_CHAT_HTTP_HANDLER_PROVIDERS = frozenset({"anthropic", "gemini", "vertex_ai", "xai", OPENROUTER_PROVIDER_ID})
@@ -109,6 +111,11 @@ async def responses_events(stream: AsyncIterable[Any]) -> AsyncIterator[Any]:
     try:
         async for event in stream:
             yield event
+    except BadRequestError as exc:
+        # LiteLLM maps in-stream error events to the same exception as an HTTP rejection.
+        code = redact_text(exc.code, max_chars=80) if isinstance(exc.code, str) else None
+        detail = f" ({code})" if code else ""
+        raise ProviderStreamGenerationError(f"The provider reported an error during generation{detail}.") from exc
     except (APIConnectionError, MidStreamFallbackError) as exc:
         original = exc.original_exception if isinstance(exc, MidStreamFallbackError) else exc
         expected = (

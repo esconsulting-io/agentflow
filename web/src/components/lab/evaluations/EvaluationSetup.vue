@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { judgeAgentId } from "../../../lib/evaluations/contracts";
 import { estimateRunCost } from "../../../lib/evaluations/analysis";
 import { formatUsd, formatBudgetUsd, questionLabel } from "./evaluation-format";
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from "vue";
@@ -33,7 +34,7 @@ function loaded(items: QuestionSet[]) {
 }
 const selectedQuestions = computed(() => sets.value.filter(set => selected.value.includes(set.id)).flatMap(set => set.questions));
 const reviewRun = computed(() => Boolean((props.source?.questions ?? selectedQuestions.value)[0]?.turns[0]?.reviewed_turn_count));
-const judgeAgentId = "e1a1f5f0-7f30-4d2b-8fc6-2b8c8e0d1b2a";
+
 const originals = props.source ? [...new Map(attempts(props.source).map(item => [item.candidate_position, item])).values()]
   .filter(item => props.position === undefined || item.candidate_position === props.position) : [];
 const agent = ref(originals[0]?.agent_id ?? "");

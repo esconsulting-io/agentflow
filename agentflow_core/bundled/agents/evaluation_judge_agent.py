@@ -30,7 +30,6 @@ static_block(
         # No temperature: judges run with reasoning, where providers fix or reject it
         # (OpenAI reasoning models pin 1.0; Anthropic extended thinking rejects anything else).
         "max_tokens": 4096,
-        "reasoning": {"mode": "effort", "effort": "low"},
     },
     verbosity="low",
 )

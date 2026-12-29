@@ -24,9 +24,18 @@ from agentflow_core.security.redaction import redact_text
 
 
 async def save_review_set(
-    run: EvaluationRunRecord, principal: AuthenticatedPrincipal, split: Literal["development", "holdout"]
+    run: EvaluationRunRecord,
+    principal: AuthenticatedPrincipal,
+    split: Literal["development", "holdout"],
+    ai_labels: dict[str, Literal["pass", "fail"]] | None = None,
 ) -> tuple[EvaluationQuestionSetResponse, list[ReviewedJudgeInput]]:
-    examples = await reviewed_judge_inputs(run.id)
+    examples = await reviewed_judge_inputs(run.id, ai_labels)
+    if ai_labels is not None and len(examples) != len(ai_labels):
+        raise ApiError(
+            409,
+            ErrorCode.EVALUATION_RUN_REQUEST_INVALID,
+            "Select one completed model judgment per answer from this run.",
+        )
     if run.status != "completed" or not examples:
         raise ApiError(
             409, ErrorCode.EVALUATION_RUN_REQUEST_INVALID, "Choose a completed run with reviewed model answers."
@@ -48,9 +57,9 @@ async def save_review_set(
                         "turns": [
                             {
                                 "question": row.content,
-                                "expected_answer": row.human,
+                                "expected_answer": row.reference,
                                 "reviewed_turn_count": row.turn_count,
-                                "reviewer_type": "human",
+                                "reviewer_type": "ai" if ai_labels is not None else "human",
                                 "review_split": split,
                             }
                         ],

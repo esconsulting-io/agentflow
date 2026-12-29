@@ -46,7 +46,12 @@ from agentflow_core.budget.request_price_ceiling import (
 )
 from agentflow_core.budget.run_budget import RunCounter, RunRedisCounter, active_run_id
 from agentflow_core.budget.user_admission import lock_user_policy_in_session, user_cap_in_session
-from agentflow_core.budget.user_redis import MemberProjectionMissing, UserCounter, UserRedisCounter
+from agentflow_core.budget.user_redis import (
+    MemberProjectionMissing,
+    UserCounter,
+    UserRedisCounter,
+    reserve_when_available,
+)
 from agentflow_core.config.settings import settings as config
 from agentflow_core.observability.enhanced_logger import get_logger
 from agentflow_core.plugins.budget_context import RunBudget
@@ -405,7 +410,17 @@ async def _reserve_and_claim(
                     "user_cap_enabled": user_cap is not None,
                 },
             )
-        reserved = await authority.reserve(fence, attempt_id, digest, snapshot.ceiling_usd)
+
+        async def settled() -> Decimal:
+            return (await authority.read(fence)).settled_usd
+
+        async def reserve() -> str:
+            return await authority.reserve(fence, attempt_id, digest, snapshot.ceiling_usd)
+
+        if active_run_id.get() is not None or funding.run_budget is not None:
+            reserved = await reserve_when_available(reserve, settled, snapshot.ceiling_usd, fence.cap_usd)
+        else:
+            reserved = await reserve()
     except (ReservationDenied, AuthorityUnavailable, asyncio.CancelledError) as exc:
         await await_cancellation_safe(
             _reject_before_dispatch(

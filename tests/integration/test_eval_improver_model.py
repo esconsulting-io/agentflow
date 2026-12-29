@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import text
 
 from agentflow_core.bootstrap.tenant_bootstrap import bootstrap_tenant
-from agentflow_core.bundled.agents.eval_improver_agent import EVAL_IMPROVER_AGENT_ID, EVAL_IMPROVER_MODEL
+from agentflow_core.bundled.agents.eval_improver_agent import EVAL_IMPROVER_AGENT_ID
 from agentflow_core.conversation_management.conversation_service import ConversationService
 from agentflow_core.database.connection import get_async_session
 from agentflow_core.database.conversation_store import ConversationStore
@@ -61,20 +61,18 @@ async def _save_improver_llm_config(config: dict) -> None:
 
 
 @pytest.mark.usefixtures("block_external_provider_http")
-async def test_an_improver_turn_requests_the_pinned_model_at_the_provider(
+async def test_an_improver_turn_uses_the_workspace_default(
     portable_api,  # noqa: F811
     fake_lab_provider,  # noqa: F811
     monkeypatch,
 ):
-    """Fails if the improver's chat turn reaches the provider with any model but its pinned one, even on a tenant
-    whose Default model is a cheaper one."""
+    """The improver should use the workspace default even when a cheaper model is enabled."""
     client, owner, _actor, db = portable_api
     monkeypatch.setenv("ANTHROPIC_API_KEY", "local-improver-key")
+    default = "anthropic/claude-sonnet-4-6"
     use_tenant_model_policy(
         monkeypatch,
-        platform_model_policy(
-            enabled={EVAL_IMPROVER_MODEL, "openai/gpt-5.4-nano"}, default_model="openai/gpt-5.4-nano"
-        ),
+        platform_model_policy(enabled={default, "openai/gpt-5.4-nano"}, default_model=default),
         tenant_id=owner.tenant_name,
     )
     conversation = await ConversationService.create_conversation(
@@ -101,20 +99,18 @@ async def test_an_improver_turn_requests_the_pinned_model_at_the_provider(
     assert response.status_code == 200, response.text
     assert "No change." in response.text, response.text
     assert [(host, body["model"]) for host, body in captured] == [
-        ("api.anthropic.com", EVAL_IMPROVER_MODEL.removeprefix("anthropic/"))
+        ("api.anthropic.com", default.removeprefix("anthropic/"))
     ]
     assert fake_lab_provider == []
     await ConversationStore(db).delete_conversation(conversation.id)
 
 
-async def test_existing_tenants_converge_to_the_pinned_model_unless_they_chose_one(portable_api):  # noqa: F811
-    """Fails if bootstrap leaves an unconfigured improver off its pinned model, or overwrites a tenant's choice."""
+async def test_bootstrap_preserves_workspace_inheritance_and_explicit_choices(portable_api):  # noqa: F811
+    """A workspace with no override must remain portable across providers."""
     _client, _owner, _actor, db = portable_api
-    assert await _improver_llm_config() == {"model": EVAL_IMPROVER_MODEL}
-
-    await _save_improver_llm_config({})
+    assert "model" not in await _improver_llm_config()
     await bootstrap_tenant(db)
-    assert await _improver_llm_config() == {"model": EVAL_IMPROVER_MODEL}
+    assert "model" not in await _improver_llm_config()
 
     chosen = {"model": "openai/gpt-5.4", "reasoning": {"mode": "effort", "effort": "high"}}
     await _save_improver_llm_config(chosen)

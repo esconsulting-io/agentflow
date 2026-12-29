@@ -47,7 +47,7 @@ import type {
   CaseInput, BulkPreflight, CandidateReport, CatalogPage, Environment, EvaluationTranscript, EvaluationsRepository, Metric, MockTemplate, MockTool,
   ModelConfig, MonthlyBudget, Preflight, QuestionAnswers, QuestionSet, Report, Run, RunInput, RunSummary, Viewer,
 } from "./contracts.ts";
-import { evalImproverId, reviewNextStep, EvaluationQuestionSetError, runStatuses } from "./contracts.ts";
+import { judgeAgentId, evalImproverId, reviewNextStep, EvaluationQuestionSetError, runStatuses } from "./contracts.ts";
 import { attempts, canEditQuestionSet, canRetry, confirmsQuestionSave, questionInput, questionSetInput, runActive, sameQuestionSetContent, sameQuestionSetRevision, supportsQuestionSave, validCap, validInput } from "./state.ts";
 
 const root = "/api/v1/evals";
@@ -436,6 +436,9 @@ export function createSdkEvaluationsRepository(options: {
   const repository: EvaluationsRepository = {
     key, retire,
     reviews: {
+      prepare: (run, split, signal, labels) => withClient(signal, async sdk =>
+        parseSet((await sdk.client.post({ ...sdk.request(), url: `${runPath(run)}/review-set`,
+          body: { split, ai_labels: labels } })).data)),
       reserve: (run, signal) => withClient(signal, async sdk =>
         parseSet((await sdk.client.post({ ...sdk.request(), url: `${runPath(run)}/judge-holdout` })).data)),
       list: (run, signal) => withClient(signal, async sdk =>
@@ -465,14 +468,21 @@ export function createSdkEvaluationsRepository(options: {
       try { return localStorage.getItem(reviewKey(id)); }
       catch { return null; }
     },
-    startImprovement: (run, signal) => withClient(signal, async ({ request }, viewer) => {
+    startImprovement: (run, signal, holdoutId, judgeSetId) => withClient(signal, async ({ request }, viewer) => {
       const id = run.id;
       if (!viewer.admin || !/^eval_[a-f0-9]{24}$/.test(id)) throw new EvaluationUnavailable();
       const setup = await repository.setup(signal);
       const model = improvementModel(setup, run);
       if (!model) throw new EvaluationUnavailable();
       const origin = { origin_type: "user_chat" as const, origin_metadata: { surface: "evaluations", run_id: id } };
-      const prompt = `Autonomously improve the agent evaluated in ${id}. Inspect the source and reuse its source_run_id for development comparisons. Compare the saved agent with the strongest tested configuration on the same questions and judge. launch_eval_run adds the saved agent automatically. If it differs from the source winner, include that winner’s launch_candidate to test the change. Use gains and regressions to decide what else is worth testing. Continue when another comparison could materially change the recommendation within budget. Name each comparison for the change being tested. Use the workspace budget and wait_for_eval_run until finished. If a comparison is blocked, try a feasible alternative within budget or explain the blocker. Recommend only tested changes supported by matched scores. Leave the saved agent unchanged. ${reviewNextStep}`;
+      if (holdoutId !== undefined && !/^question_set_[a-f0-9]{24}$/.test(holdoutId)) invalid();
+      const validation = holdoutId
+        ? `Validate the complete development comparison unchanged using replay_eval_run with holdout_set_id=${holdoutId}. Wait for its aggregate report before deciding. Use the workspace budget.`
+        : "No independent test was selected. Report development findings only.";
+      const target = judgeSetId
+        ? `Improve the judge using the prepared development reviews. Inspect question_set_id=${judgeSetId} with agent_id=${judgeAgentId}. Launch with question_set_ids containing that set.`
+        : `Improve the ${run.questions[0]?.turns[0]?.reviewed_turn_count ? "judge" : "agent"} evaluated in ${id}. Inspect and reuse source_run_id for matched comparisons.`;
+      const prompt = `${target} Work autonomously within the workspace budget. Compare distinct approaches supported by the evidence. Choose an economical alternative model with unchanged instructions if the budget covers development, validation and your reply. Stop on an incomplete run and explain the gap. launch_eval_run includes the saved baseline. Name candidates by what changes. Wait for completion and check reproducibility. ${validation} Do not propose adoption on incomplete or development-only evidence. Leave the saved agent unchanged. ${reviewNextStep}`;
       for await (const event of authoringEvents(request, evalImproverId, null, prompt, crypto.randomUUID(), origin, model as import("@es-agentflow/sdk").BaseAgentRequest["model"])) {
         if (event.type === "stream_run_started" && event.run_id && event.conversation_id) {
           try { localStorage.setItem(reviewKey(id), event.conversation_id); }

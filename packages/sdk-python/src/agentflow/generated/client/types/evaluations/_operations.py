@@ -170,6 +170,11 @@ PreflightEvaluationRerunFailedApiV1EvalsRunsRunIdRerunFailedPreflightPostRespons
 ) = models.EvaluationBulkActionPreflightResponse
 
 
+CreateReviewSetApiV1EvalsRunsRunIdReviewSetPostResponse: TypeAlias = (
+    models.EvaluationQuestionSetResponse
+)
+
+
 ChatWithAgentForEvalApiV1EvalsAgentIdChatPostResponse: TypeAlias = (
     models.ApiV1EvalsAgentIdChatPostResponse
 )

@@ -3,21 +3,19 @@ import { answerLabel } from "./evaluation-format";
 import { vDrawerScrollFade } from "../../../composables/drawer-scroll-fade";
 import { formatModelName } from "../../../lib/model-display";
 import LoadingStatus from "../../LoadingStatus.vue";
-import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, watch, watchEffect } from "vue";
-import { AcornMarkdown, AcornModelChip, AcornBadge, AcornBox, AcornButton, AcornEmptyState, AcornInformationList, AcornInlineAlert, AcornMenu, AcornMenuItem, AcornStack } from "@es-agentflow/acorn-ui-vue";
+import { computed, inject, nextTick, onBeforeUnmount, ref, watch, watchEffect } from "vue";
+import { AcornModelChip, AcornBadge, AcornBox, AcornButton, AcornEmptyState, AcornInformationList, AcornInlineAlert, AcornMenu, AcornMenuItem, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import type { MenuSelectDetail } from "@es-agentflow/acorn-ui-vue";
 import AppIcon from "../../AppIcon.vue";
-import { AcornHeading, AcornText } from "../../AcornTypography";
+import { AcornText } from "../../AcornTypography";
 import type { Attempt, EvaluationTranscript, EvaluationsRepository, RetryKind, Run, RunQuestion } from "../../../lib/evaluations/contracts";
-import type { ChatArtifactRef, ChatArtifactSelection } from "../../../lib/live-chat";
 import { runAttemptOutcome, attemptReason, canRetry } from "../../../lib/evaluations/state";
 import { answerStoreKey, type AnswerEntry } from "../../../lib/evaluations/answer-store";
 import { metricLabel, readable, unrecordedAnswerLabel } from "./evaluation-format";
 import { evaluationWorkspaceCompanionKey, type AnswerLayout, type EvaluationAnswerHeaderTargets, type EvaluationWorkspaceConversation } from "../../../lib/evaluations/workspace-companion";
 import type { RecordedChatConversation } from "../../../lib/live-chat-workspace-view";
-import { toolsActiveElement } from "../../../lib/tools-focus";
 import EvaluationHumanReview from "./EvaluationHumanReview.vue";
-import ChatArtifactPreview from "../../chat/ChatArtifactPreview.vue";
+import EvaluationResponse from "./EvaluationResponse.vue";
 import ChatSurface from "../../chat/ChatSurface.vue";
 import EvaluationConversationInfo from "./EvaluationConversationInfo.vue";
 import EvaluationQuestion from "./EvaluationQuestion.vue";
@@ -41,21 +39,6 @@ const readInfo = computed(() => {
 });
 const showSavedConversation = ref(false);
 const conversationFocus = ref(0);
-const artifact = shallowRef<ChatArtifactSelection | null>(null);
-const artifactHeading = ref<HTMLElement | null>(null);
-let artifactRequest: AbortController | null = null;
-let artifactOpener: HTMLElement | null = null;
-function resetArtifact() {
-  artifactRequest?.abort();
-  artifactRequest = null;
-  artifact.value = null;
-  artifactOpener = null;
-}
-function closeArtifact() {
-  const opener = artifactOpener;
-  resetArtifact();
-  if (opener?.isConnected) opener.focus();
-}
 const transcriptState = ref<"idle" | "loading" | "error">("idle");
 const judges = computed(() => [...props.attempt.judge_attempts].sort((a, b) => b.attempt_number - a.attempt_number));
 const answerStore = inject(answerStoreKey, null);
@@ -90,7 +73,6 @@ const recordedConversation = computed<RecordedChatConversation | undefined>(() =
 let transcriptTrigger: HTMLElement | null = null;
 function resetTranscript() {
   request?.abort();
-  resetArtifact();
   conversationId.value = null;
   transcript.value = null;
   transcriptState.value = "idle";
@@ -171,25 +153,6 @@ function rerun(event: CustomEvent<MenuSelectDetail>) {
   const action = rerunActions.value.find(item => item.value === event.detail.value);
   if (action && !props.busy) emit("retry", action.kind, action.id);
 }
-async function openArtifact(reference: ChatArtifactRef) {
-  const saved = transcript.value;
-  if (!saved) return;
-  resetArtifact();
-  artifactOpener = toolsActiveElement();
-  const controller = new AbortController();
-  artifactRequest = controller;
-  artifact.value = { ref: reference, status: "loading", value: null };
-  void nextTick(() => {
-    if (!controller.signal.aborted) artifactHeading.value?.focus();
-  });
-  try {
-    const result = await props.repository.artifact(props.run, saved.id, reference.id, controller.signal);
-    if (result.id !== reference.id || result.type !== "artifact" && result.type !== reference.type) throw new Error("Artifact identity changed.");
-    if (!controller.signal.aborted) artifact.value = { ref: reference, status: "ready", value: result };
-  } catch {
-    if (!controller.signal.aborted) artifact.value = { ref: reference, status: "error", value: null };
-  }
-}
 </script>
 <template>
     <Teleport v-if="header?.actions && rerunActions.length" :to="header.actions">
@@ -238,7 +201,7 @@ async function openArtifact(reference: ChatArtifactRef) {
                       <AcornButton variant="secondary" size="sm"><button type="button" @click="answerEntry?.retry()">Try again</button></AcornButton>
                     </div>
                   </AcornInlineAlert>
-                  <AcornMarkdown v-else-if="question.turns.length === 1" :content="candidateAnswer || unrecordedAnswerLabel(attempt.status)" />
+                  <EvaluationResponse v-else-if="question.turns.length === 1" :key="attempt.id" :conversation-id="attempt.conversation_id" :run="run" :repository="repository" :answer="candidateAnswer || unrecordedAnswerLabel(attempt.status)" />
                   <AcornText v-if="attempt.error && attempt.error_category !== 'charge_unknown'" size="sm" role="status"><p>{{ attempt.error }}</p></AcornText>
                   <AcornText v-if="attempt.failed_turn" size="sm" tone="secondary"><p>Failed on turn {{ attempt.failed_turn }}</p></AcornText>
                   <AcornButton v-if="attempt.conversation_id" variant="link" alignment="content-start" size="sm">
@@ -318,19 +281,10 @@ async function openArtifact(reference: ChatArtifactRef) {
             </AcornButton>
           </div>
         </AcornInlineAlert>
-        <AcornStack v-if="transcript">
+        <EvaluationResponse v-if="transcript" :key="transcript.id" :conversation-id="transcript.id" :run="run" :repository="repository" v-slot="{ openArtifact }">
           <ChatSurface v-if="recordedConversation?.entries.length" :recorded="recordedConversation" can-open-artifacts @artifact="openArtifact" />
           <AcornEmptyState v-else variant="panel" :value="{ heading: 'No recorded messages', headingLevel: 3 }" />
-          <AcornStack v-if="artifact">
-            <AcornHeading size="sm"><h3 ref="artifactHeading" tabindex="-1">{{ artifact.value?.title || artifact.ref.title }}</h3></AcornHeading>
-            <LoadingStatus v-if="artifact.status === 'loading'" message="Loading artifact…" />
-            <AcornInlineAlert v-else-if="artifact.status === 'error'" tone="critical" announcement="assertive">
-              <div data-acorn-inline-alert-message><p>The recorded artifact is unavailable or you don’t have access.</p></div>
-            </AcornInlineAlert>
-            <ChatArtifactPreview v-else :selection="artifact" @close="closeArtifact" />
-            <AcornButton variant="secondary" size="sm"><button type="button" @click="closeArtifact">Close artifact</button></AcornButton>
-          </AcornStack>
-        </AcornStack>
+        </EvaluationResponse>
       </AcornStack>
     </Teleport>
 </template>

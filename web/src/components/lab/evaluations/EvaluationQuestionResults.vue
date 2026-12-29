@@ -14,7 +14,7 @@ import { attemptNeedsReview, runAttemptOutcome, attemptReason, latestJudge, upda
 import type { RunAttemptOutcome, EvaluationParamChanges } from "../../../lib/evaluations/state";
 import { latestAttempts } from "../../../lib/evaluations/analysis";
 import { answerStoreKey } from "../../../lib/evaluations/answer-store";
-import { readable, questionLabel, answerLabel, reviewedTurns } from "./evaluation-format";
+import { answerContent, readable, questionLabel, answerLabel, reviewedTurns } from "./evaluation-format";
 
 const props = defineProps<{
   repository: EvaluationsRepository; run: Run; position?: number;
@@ -207,8 +207,12 @@ function trialRows(rows: AnswerRow[]) {
 }
 function answerText(row: AnswerRow) {
   const entry = answerStore?.get(row.question.id);
-  return answerLabel(row.question.turns[0], answerStore?.attempt(row.question.id, row.attempt.id)?.candidate_answer ?? row.attempt.candidate_answer) ??
-    (entry?.state === "loading" ? "Loading…" : entry?.state === "error" ? "Couldn’t load answer" : "No answer");
+  const answer = answerLabel(row.question.turns[0], answerStore?.attempt(row.question.id, row.attempt.id)?.candidate_answer ?? row.attempt.candidate_answer);
+  if (answer) {
+    const content = answerContent(answer);
+    return [content.text, ...content.artifacts.map(item => item.title)].filter(Boolean).join(" ");
+  }
+  return (entry?.state === "loading" ? "Loading…" : entry?.state === "error" ? "Couldn’t load answer" : "No answer");
 }
 function toggleQuestion(id: string) {
   if (expanded.value.has(id)) expanded.value.delete(id);

@@ -8,7 +8,7 @@ import type { ChatQuestionSetContext } from '../../lib/chat-question-set';
 import { candidateStats, type CandidateStats } from '../../lib/evaluations/analysis';
 import { evaluationsPath } from '../../lib/evaluations/contracts';
 import { formatModelName } from '../../lib/model-display';
-import { partialCost, formatRatio, formatSeconds, formatUsd, readable } from '../lab/evaluations/evaluation-format';
+import { partialCost, formatRatio, formatSeconds, formatUsd, displayLabel, evaluationTitle } from '../lab/evaluations/evaluation-format';
 import AppIcon from '../AppIcon.vue';
 
 const props = defineProps<{ runId: string; context: ChatQuestionSetContext }>();
@@ -48,11 +48,11 @@ watch(() => [props.runId, props.context.repository.key, retry.value], async (_, 
     for (const question of run.questions) {
       for (const attempt of question.candidate_attempts) {
         if (labels.has(attempt.candidate_position)) continue;
-        labels.set(attempt.candidate_position, attempt.label ? readable(attempt.label) : `Configuration ${attempt.candidate_position + 1}`);
+        labels.set(attempt.candidate_position, attempt.label ? displayLabel(attempt.label) : `Configuration ${attempt.candidate_position + 1}`);
       }
     }
     if (!request.signal.aborted) result.value = {
-      name: 'name' in run && typeof run.name === 'string' && run.name.trim() ? run.name : 'Evaluation results',
+      name: 'name' in run && typeof run.name === 'string' && run.name.trim() ? evaluationTitle(run.name) : 'Evaluation results',
       partialCost: partialCost(report.total_cost), stats: candidateStats(run, report), labels,
       agreement: run.questions.length > 0 && run.questions.every(q => 'reviewed_turn_count' in q.turns[0]!),
     };

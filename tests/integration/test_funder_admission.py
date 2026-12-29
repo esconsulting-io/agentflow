@@ -492,6 +492,29 @@ async def test_run_and_monthly_caps_each_deny_when_tighter_with_distinct_errors(
         )
 
 
+async def test_evaluation_waits_for_workspace_reservation_before_dispatch(monkeypatch):
+    from agentflow_core.budget.funder_admission import admit_prepared_attempt
+    from tests.integration.test_durable_attempt_evidence import record
+
+    async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
+        sibling = await prepared(context, ceiling=fence.cap_usd)
+        await admit_prepared_attempt(sessions, authority, sibling, fence)
+        waiting = await prepared(context, ceiling=Decimal("0.25"))
+        read = authority.read
+
+        async def settle_sibling(self, current):
+            state = await read(current)
+            await record(sibling, amount=Decimal("0.10"))
+            await deliver_funder_events(sessions, authority, tenant_id="budget-disposable")
+            return state
+
+        with monkeypatch.context() as patch, run_admission_scope("evaluation"):
+            patch.setattr(type(authority), "read", settle_sibling)
+            await admit_prepared_attempt(sessions, authority, waiting, fence)
+        state = await read(fence)
+        assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (Decimal("0.10"), Decimal("0.25"), 1)
+
+
 async def test_uncapped_call_is_admitted_on_monthly_caps_alone_without_a_run_projection(monkeypatch):
     """Fails when a call without a run cap is made to depend on run admission state.
 

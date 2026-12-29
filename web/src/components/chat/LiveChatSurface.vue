@@ -123,6 +123,27 @@ const evaluationRepository: ChatRepository = {
   },
 };
 const startupPending = ref(true);
+function focusedRepository(repository: ChatRepository): ChatRepository {
+  let catalog: ReturnType<ChatRepository['list']> | undefined;
+  return {
+    ...repository,
+    list(...args) {
+      catalog = repository.list(...args);
+      return catalog;
+    },
+    async load(id, signal) {
+      const snapshot = await repository.load(id, signal);
+      const { conversation } = snapshot;
+      if (conversation.defaultModel) return snapshot;
+      const agent = (await catalog)?.agents?.find(item => item.id === conversation.agentId);
+      return agent?.defaultModel
+        ? { ...snapshot, conversation: { ...conversation, defaultModel: agent.defaultModel } }
+        : snapshot;
+    },
+  };
+}
+const chatRepository = welcome || createdAgentId ? evaluationRepository : props.repository;
+const focusedChat = focusedRepository(chatRepository);
 const surface = ref<InstanceType<typeof AgentFlowConversation>>();
 holdStartupWhile(() => startupPending.value);
 
@@ -143,7 +164,7 @@ defineExpose({
     v-bind="$props"
     :default-agent-id="welcome ? defaultAgentId : createdAgentId ?? undefined"
     :welcome="welcome ?? undefined"
-    :repository="welcome || createdAgentId ? evaluationRepository : repository"
+    :repository="mode === 'focused' ? focusedChat : chatRepository"
     :mode="mode ?? (conversationId ? 'conversation' : 'workspace')"
     :question-set-renderer="ChatQuestionSetArtifact"
     :artifact-renderers="renderers"

@@ -24,7 +24,7 @@ import type { RunAttemptOutcome, EvaluationParamChanges } from "../../../lib/eva
 import type { EvaluationsRepository, QuestionSet, Report, RetryKind, Run, Viewer } from "../../../lib/evaluations/contracts";
 import { answerStoreKey, createAnswerStore, inlineAnswers } from "../../../lib/evaluations/answer-store";
 import { choiceFilter } from "../../../lib/collection-filters";
-import { questionLabel, partialCost, formatBudgetUsd, formatDuration, formatUsd, readable } from "./evaluation-format";
+import { candidateIdentity, displayLabel, questionLabel, partialCost, formatBudgetUsd, formatDuration, formatUsd, readable } from "./evaluation-format";
 import { routedViews } from "../../../lib/routed-views";
 
 const props = defineProps<{ repository: EvaluationsRepository; run: Run; report: Report | null; reportError: string;
@@ -34,6 +34,14 @@ const emit = defineEmits<{ params: [changes: EvaluationParamChanges, replace?: b
   adopted: [id: string]; reload: []; refresh: []; repeat: [position: number | undefined, launcher: HTMLElement | null]; changed: [run: Run] }>();
 const runTabs = Object.entries(routedViews.evaluationRun.tabs).map(([id, tab]) => ({ id, label: tab.label }));
 const activeTab = computed(() => evaluationRunTab(props.params));
+const runActions = ref<InstanceType<typeof EvaluationRunActions>>();
+const canPrepare = computed(() => !!(props.viewer?.admin && props.viewer.userId === props.run.owner_user_id &&
+  props.repository.startImprovement && props.repository.reviews?.prepare && !props.run.is_holdout && props.run.status === "completed"));
+function finishBlind(setId?: string) {
+  emit("params", { review: null, runTab: "settings", answer: null }, true);
+  if (setId) watch(runActions, actions => actions?.chooseReview(setId), { once: true, flush: "post" });
+  else emit("changed", { ...props.run, is_holdout: true });
+}
 const actionsTarget = ref<HTMLElement | null>(null);
 const matrixAttemptId = ref<string | null>(null);
 const questions = ref<InstanceType<typeof EvaluationQuestionResults> | null>(null);
@@ -192,7 +200,7 @@ const candidateChoices = computed<ModelChoice[]>(() => configurations.value.map(
   if (!model) return { value, label: evaluationCandidateLabel(item.label ?? (reasoning ? `${item.agent_id} · ${reasoning}` : item.agent_id), reasoning) };
 
   const modelName = formatModelName(model);
-  const title = item.label && evaluationCandidateLabel(item.label, reasoning);
+  const title = item.label && displayLabel(evaluationCandidateLabel(item.label, reasoning));
   const prefix = [model, modelName].find(name => title?.toLowerCase().startsWith(name.toLowerCase()) &&
     /^(?:\s|$)/.test(title.slice(name.length)));
   if (title && !prefix) return { value, model, label: title };
@@ -234,6 +242,14 @@ function label(id: number) {
   const title = configurationsByPosition.value.get(id)?.label;
   if (title && matchesReviews.value) return readable(title);
   return candidateLabels.value.get(String(id)) ?? `Candidate ${id + 1}`;
+}
+function configurationLabel(id: number) {
+  const model = configurationsByPosition.value.get(id)?.model_id;
+  const name = label(id);
+  if (!model) return name;
+  const modelName = formatModelName(model);
+  const setup = name.toLowerCase().includes(modelName.toLowerCase()) ? name : name + " (" + modelName + ")";
+  return candidateIdentity(setup, candidateReasoning(id)).name;
 }
 function candidateReasoning(position: number) {
   const attempt = configurationsByPosition.value.get(position);
@@ -364,6 +380,7 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
 </script>
 <template>
   <EvaluationBlindReview v-if="params.get('review') === 'blind' && repository.reviews"
+    :can-prepare="canPrepare" @improve="finishBlind" @reserved="finishBlind()"
     :run="run" :api="repository.reviews" :repository="repository" @close="emit('params', { review: null, runTab: 'settings', answer: null }, true)" />
   <template v-else>
   <AcornPageContent v-show="!covered" :value="pageContent" :tabs="runTabs" :active-tab="activeTab" tabs-label="Evaluation run sections"
@@ -372,8 +389,8 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
     <template #title-actions><div ref="actionsTarget" class="run-title-actions"></div></template>
     <template #controls>
       <AcornViewResult v-if="resultFeedback.state !== 'ready'" :value="resultFeedback" @view-result-action-request="$emit('reload')" />
-      <EvaluationRunActions :link="link" @blind="reviewBlind" :repository="repository" :run="run" :sets="sets" :admin="!!viewer?.admin" :position="position"
-        :configuration-label="position === null ? '' : label(position)" :busy="busy" :configuration-ready="configurationReady" :quality-warning="qualityWarning" :actions-target="actionsTarget"
+      <EvaluationRunActions ref="runActions" :link="link" @blind="reviewBlind" :repository="repository" :run="run" :sets="sets" :admin="!!viewer?.admin" :position="position"
+        :configuration-label="position === null ? '' : configurationLabel(position)" :busy="busy" :configuration-ready="configurationReady" :quality-warning="qualityWarning" :actions-target="actionsTarget"
         :configuration-menu-target="configurationMenuTarget" :configuration-form-target="configurationFormTarget"
         @changed="$emit('changed', $event)" @repeat="(position, launcher) => $emit('repeat', position, launcher)" @working="busy = $event"
         @adopted="$emit('adopted', $event)" @open-source="openConfiguration" />
@@ -430,7 +447,7 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
                     <span v-if="reasoningDisplay(reasoningChoice(run.judge.reasoning))">{{ reasoningDisplay(reasoningChoice(run.judge.reasoning)) }}</span>
                   </span></dd>
                 </div>
-                <EvaluationCalibration :link="link" v-if="activeTab === 'settings' && !matchesReviews && repository.reviews && canReviewAnswers(run)"
+                <EvaluationCalibration :can-prepare="canPrepare" @improve="runActions?.chooseReview($event)" :link="link" v-if="activeTab === 'settings' && !matchesReviews && repository.reviews && canReviewAnswers(run)"
                   :key="run.updated_at" :busy="busy" @blind="reviewBlind" @reserved="emit('changed', { ...run, is_holdout: true })"
                   :api="repository.reviews" :run="run" :owner="viewer?.userId === run.owner_user_id" />
                 <div v-if="!matchesReviews && report?.scoring_judges?.some(j => j.model_id !== run.judge.model_id || reasoningChoice(j.reasoning) !== reasoningChoice(run.judge.reasoning))">

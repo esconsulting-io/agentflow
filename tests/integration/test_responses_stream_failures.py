@@ -388,3 +388,27 @@ async def test_connection_loss_after_response_created_never_reopens_generation(
     assert len(requests) == 1
     assert _final_text(events) == ""
     assert _errors(events)[-1].content["error_type"] == "ProviderAcceptedStreamError"
+
+
+async def test_failed_response_after_acceptance_keeps_charge_uncertain_without_retry(
+    processing_tenant, funded_processing_tenant, monkeypatch, caplog
+):
+    async def blocked(stream: web.StreamResponse) -> None:
+        await _created(stream)
+        response = _response("failed")
+        response["error"] = {"type": "invalid_request_error", "code": "invalid_response", "message": "Request blocked."}
+        await _send(stream, {"type": "response.failed", "sequence_number": 1, "response": response})
+
+    async with _fake_responses_provider([_sse(blocked), _sse(_completed_text)], monkeypatch) as requests:
+        events = await _run_agent(
+            processing_tenant=processing_tenant,
+            funded_processing_tenant=funded_processing_tenant,
+            monkeypatch=monkeypatch,
+        )
+    assert len(requests) == 1
+    assert not _final_text(events)
+    error = _errors(events)[-1].content
+    assert any("invalid_response" in record.getMessage() for record in caplog.records)
+    assert error["error_type"] == "ProviderStreamGenerationError"
+    assert error["error_category"] == "charge_unknown"
+    assert error["retryable"] is False

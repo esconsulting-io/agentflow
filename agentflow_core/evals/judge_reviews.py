@@ -1,5 +1,6 @@
 """Tenant-scoped, revision-checked human calibration labels for exact judge attempts."""
 
+import json
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -251,18 +252,20 @@ class ReviewedJudgeInput(BaseModel):
     id: str
     content: str | None
     turn_count: int
-    human: Literal["pass", "fail"]
+    reference: Literal["pass", "fail"]
     original: Literal["pass", "fail"]
     used: bool
 
 
-async def reviewed_judge_inputs(run_id: str) -> list[ReviewedJudgeInput]:
+async def reviewed_judge_inputs(
+    run_id: str, ai_labels: dict[str, Literal["pass", "fail"]] | None = None
+) -> list[ReviewedJudgeInput]:
     """One example per answer. Only the original blinded message goes to a candidate."""
     async with tenant_session_scope(None) as session:
         rows = await session.execute(
             text("""
             SELECT DISTINCT ON (c.id) c.id, p.content, jsonb_array_length(q.turns) AS turn_count,
-                   review.verdict AS human, j.verdict->>'verdict' AS original,
+                   COALESCE(ai.verdict, review.verdict) AS reference, j.verdict->>'verdict' AS original,
                    c.id IN (
                      SELECT scenario_id FROM evaluation_question_set_items
                      WHERE turns->0 ? 'reviewed_turn_count' AND turns->0->>'review_split' IS DISTINCT FROM 'holdout'
@@ -273,11 +276,17 @@ async def reviewed_judge_inputs(run_id: str) -> list[ReviewedJudgeInput]:
               JOIN evaluation_runs r ON r.id=q.run_id AND r.status='completed'
               JOIN evaluation_candidate_attempts c ON c.question_id=q.id
               JOIN evaluation_judge_attempts j ON j.candidate_attempt_id=c.id
-              JOIN evaluation_judge_reviews review ON review.judge_attempt_id=j.id
+              LEFT JOIN evaluation_judge_reviews review ON review.judge_attempt_id=j.id AND NOT :ai
+              LEFT JOIN jsonb_each_text(CAST(:labels AS jsonb)) ai(attempt_id, verdict) ON ai.attempt_id=j.id
               LEFT JOIN conversation_parts p ON p.conversation_id=j.conversation_id AND p.id='message_' || j.id
              WHERE q.run_id=:run AND j.status='completed' AND j.verdict->>'method'='model'
+               AND (review.verdict IS NOT NULL OR ai.verdict IS NOT NULL)
              ORDER BY c.id, review.reviewed_at DESC, j.attempt_number DESC, review.revision DESC
         """),
-            {"run": run_id},
+            {
+                "run": run_id,
+                "ai": ai_labels is not None,
+                "labels": json.dumps(ai_labels if ai_labels is not None else {}),
+            },
         )
         return [ReviewedJudgeInput.model_validate(row) for row in rows.mappings()]

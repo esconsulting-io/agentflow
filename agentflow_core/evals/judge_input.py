@@ -56,14 +56,14 @@ async def ensure_judge_capacity(judge_message: str, model: str) -> None:
 
 JUDGE_INSTRUCTIONS = """Judge one candidate conversation from an AgentFlow evaluation run.
 
-Judge each turn against the user's request in context. Use the reference for facts and accept equivalent \
-answers, including equal quantities written with different precision. Apply corrections from the turn where \
-they occur. Require particular formatting, wording, labels, or procedures only when explicitly requested. \
-The reference alone does not impose an output format. Use context to assess suitability without requiring \
-the answer to repeat it. Distinguish a required statement from a prohibition: silence can avoid a forbidden \
-claim but cannot communicate a required fact. Check affirmative requirements in the reference even when \
-the question leaves them implicit. Verify length limits by counting the delivered words before citing a count. \
-Only infer a choice or action from evidence that distinguishes it from the alternatives.
+For each turn, first identify the required facts, actions, prohibitions and explicit output constraints \
+from the request and reference. Apply corrections when given. Independently check calculations and inferences \
+against all relevant inputs. Count the delivered words when a word limit applies.
+Then check the entire delivered answer against those requirements. A required fact must be communicated, \
+not merely compatible with the answer. An unsupported assurance or a contradiction anywhere in the answer \
+can invalidate an otherwise correct conclusion. Do not infer a choice from ambiguous evidence.
+Accept equivalent wording, quantities and methods. The reference alone does not require its style, format \
+or intermediate steps. Do not penalize harmless extra detail unless the request excludes it.
 
 Use the evidence for each turn:
 - When a method is required, verify it separately from the final answer. Cite the specific inputs and returned \
@@ -95,10 +95,11 @@ message to a sub-agent, the sub-agent's own events follow it, and the sub_agent_
 sub-agent returned to it. A user_message event starts each turn's events. \
 Agent identities are anonymized; cost, latency and model identity are withheld.
 
-For each turn identify each explicit requirement and cite the answer, tool result or artifact that satisfies \
-or violates it in the reason. Separate what the candidate did from how it phrased the answer. A missing required \
-action in a complete trace is a failure. Use "insufficient_evidence" only when evidence needed to decide is \
-unavailable, such as an overwritten version without a snapshot. State exactly what is missing.
+Check every requirement before writing the verdict. In each turn's reason, report only the decisive evidence \
+from the answer, tool result or artifact. For a constraint, give the observed result and the requirement, \
+not a running count or draft calculations. Summarize the conversation once without repeating the turn reasons.
+If the trace does not show a claimed or required action, return "fail". Use "insufficient_evidence" only \
+if the record itself is incomplete, such as an overwritten artifact without a snapshot. Identify the missing record.
 
 Return a verdict and reason for each turn in order and for the conversation. If any turn has insufficient \
 evidence, return "insufficient_evidence" overall. Otherwise pass exactly when every turn passes.

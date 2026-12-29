@@ -19,6 +19,7 @@ from agentflow_core.context.tool_context import get_conversation_id
 from agentflow_core.database.lease_accounting import request_lease_accounting
 from agentflow_core.identity.principal import AuthenticatedPrincipal
 from agentflow_core.utils.service_registry import ServiceRegistry
+from tests.fixtures.provider_model_listing import install_provider_model_listing
 from tests.integration.test_eval_improver_chat import evaluated_agent, improvement, improver  # noqa: F401
 from tests.utils.mock_services import MockLLMService
 
@@ -107,6 +108,7 @@ async def test_the_improver_receives_exactly_its_tools_and_prompt_blocks(improve
         "inspect_evaluation",
         "launch_eval_run",
         "load_artifact_spec",
+        "load_skill",
         "message_agent",
         "prepare_judge_evaluation",
         "python_analysis",
@@ -132,15 +134,17 @@ async def test_the_improver_receives_exactly_its_tools_and_prompt_blocks(improve
         "ui_core",
         "direct_invocation",
         "available_artifacts",
+        "available_skills",
         "current_user",
         "eval_improver_routes",
         "response_preferences",
     ]
 
 
-async def test_available_lists_what_the_agent_lacks_and_the_caller_can_use(improver):  # noqa: F811
+async def test_available_lists_what_the_agent_lacks_and_the_caller_can_use(improver, monkeypatch):  # noqa: F811
     """Fails if an assigned skill or tool is offered as available, or a skill disabled in the workspace is offered."""
     agent_id = await evaluated_agent(improver, tools=("list_models",))
+    install_provider_model_listing(monkeypatch, {"openai": {"gpt-5.4-mini"}, "anthropic": set()})
     async with api(improver) as client:
         created = {}
         for label in ("assigned", "offered", "disabled"):
@@ -182,7 +186,19 @@ async def test_available_lists_what_the_agent_lacks_and_the_caller_can_use(impro
         "low",
         True,
     ]
-    assert [models["openai/gpt-5.5-pro"][key] for key in reasoning] == [["medium", "high", "xhigh"], "medium", False]
+    assert "openai/gpt-5.5-pro" not in models
+
+
+async def test_context_uses_accessible_model_when_workspace_default_is_unavailable(improver, monkeypatch):  # noqa: F811
+    """A default that the project cannot use must not appear as the effective setup or an alternative."""
+    listing = install_provider_model_listing(monkeypatch, {"openai": {"gpt-5.4-mini"}, "anthropic": set()})
+    agent_id = await evaluated_agent(improver, llm_config={"model": "openai/gpt-5.5-pro"})
+    async with api(improver) as client:
+        response = await client.get(f"{API_PREFIX}/agents/{agent_id}/context")
+    assert response.status_code == 200, response.text
+    context = response.json()
+    assert context["model"]["llm"]["model"] == "openai/gpt-5.4-mini"
+    assert listing.calls["openai"] == 1
 
 
 async def read_counting_checkouts(client: AsyncClient, agent_id: str) -> tuple[dict, int]:

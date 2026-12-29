@@ -80,6 +80,7 @@ test("an improvement review reopens only for the same user and run after a confi
     const body = await new Request(input, init).json();
     assert.equal(body.origin_metadata.run_id, id);
     assert.ok(body.message.includes(id));
+    assert.equal(body.message.includes("holdout_set_id=question_set_0123456789abcdef01234567"), frames.length === 2);
     assert.equal(body.model, "judge");
     assert.ok(!body.message.includes("disabled-model"));
     return new Response(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join(""), {
@@ -98,7 +99,7 @@ test("an improvement review reopens only for the same user and run after a confi
   await assert.rejects(repository.startImprovement!(run, signal), IncompleteStreamError);
   assert.equal(repository.reviewConversation!(id), null);
   frames = [accepted, started];
-  assert.equal(await repository.startImprovement!(run, signal), "conv_review");
+  assert.equal(await repository.startImprovement!(run, signal, "question_set_0123456789abcdef01234567"), "conv_review");
   const reopened = adapter(async () => settings(), true);
   await reopened.viewer(signal);
   assert.equal(reopened.reviewConversation!(id), "conv_review");

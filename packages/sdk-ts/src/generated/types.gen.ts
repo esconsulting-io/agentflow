@@ -24119,6 +24119,22 @@ export type RetainedSourceSettings = {
 };
 
 /**
+ * ReviewSetRequest
+ */
+export type ReviewSetRequest = {
+    /**
+     * Ai Labels
+     */
+    ai_labels?: {
+        [key: string]: 'pass' | 'fail';
+    } | null;
+    /**
+     * Split
+     */
+    split: 'development' | 'holdout';
+};
+
+/**
  * ReviewedSourceConfiguration
  *
  * A retained configuration as a reviewer sees it; per-assignment provenance and tool configuration stay private.
@@ -46161,6 +46177,36 @@ export type PreflightEvaluationRerunFailedApiV1EvalsRunsRunIdRerunFailedPrefligh
 };
 
 export type PreflightEvaluationRerunFailedApiV1EvalsRunsRunIdRerunFailedPreflightPostResponse = PreflightEvaluationRerunFailedApiV1EvalsRunsRunIdRerunFailedPreflightPostResponses[keyof PreflightEvaluationRerunFailedApiV1EvalsRunsRunIdRerunFailedPreflightPostResponses];
+
+export type CreateReviewSetApiV1EvalsRunsRunIdReviewSetPostData = {
+    body: ReviewSetRequest;
+    path: {
+        /**
+         * Run Id
+         */
+        run_id: string;
+    };
+    query?: never;
+    url: '/api/v1/evals/runs/{run_id}/review-set';
+};
+
+export type CreateReviewSetApiV1EvalsRunsRunIdReviewSetPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: ApiErrorBody;
+};
+
+export type CreateReviewSetApiV1EvalsRunsRunIdReviewSetPostError = CreateReviewSetApiV1EvalsRunsRunIdReviewSetPostErrors[keyof CreateReviewSetApiV1EvalsRunsRunIdReviewSetPostErrors];
+
+export type CreateReviewSetApiV1EvalsRunsRunIdReviewSetPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: EvaluationQuestionSetResponse;
+};
+
+export type CreateReviewSetApiV1EvalsRunsRunIdReviewSetPostResponse = CreateReviewSetApiV1EvalsRunsRunIdReviewSetPostResponses[keyof CreateReviewSetApiV1EvalsRunsRunIdReviewSetPostResponses];
 
 export type ChatWithAgentForEvalApiV1EvalsAgentIdChatPostData = {
     body: BaseAgentRequest;

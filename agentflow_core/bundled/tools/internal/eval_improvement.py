@@ -83,18 +83,23 @@ class LaunchCandidate(BaseModel):
         default=None, min_length=1, max_length=80, pattern=r"^\S(.*\S)?$", description="Short display name."
     )
     model_id: SupportedModelId | None = Field(default=None, description="Omit to keep the agent's model.")
-    reasoning: ReasoningConfig | None = Field(default=None, description="Omit to keep the agent's reasoning.")
+    reasoning: ReasoningConfig | None = Field(
+        default=None,
+        description="Omit to keep the agent's reasoning. To specify an effort, use mode 'effort' with effort.",
+    )
     overrides: LaunchOverrides | None = Field(
         default=None,
         description=(
             "Place prompt edits under overrides.prompt_blocks.unsaved as objects with name and body. "
-            "Use lowercase names with underscores. Put skill drafts under overrides.skills.unsaved."
+            "Use lowercase names with underscores. Put skill drafts under overrides.skills.unsaved and "
+            "runtime changes under overrides.runtime_overrides."
         ),
     )
 
 
 @tool(
     name="inspect_evaluation",
+    required_skills=("evaluation-improvement",),
     label="Inspect evaluation",
     icon="eye",
     cache="never",
@@ -171,6 +176,7 @@ async def inspect_evaluation(
             for candidate in data.get("candidates", [])
         ],
         "model": context["model"],
+        "monthly_budget": await service.get("/api/v1/evals/monthly-budget", {}, principal),
         "available_models": context["available"]["models"],
         "configuration": {
             key: [item["name"] for item in context[key]]
@@ -377,7 +383,7 @@ async def _launch_approval(
     service, principal = eval_improvement_context()
     request = await _launch_request(arguments, principal)
     preview = await service.launch_preview(request, principal)
-    await require_inspection(_conversation_id(runtime), request)
+    await require_inspection(_conversation_id(runtime), request, runtime.execution.root_call_id)
     budget = await _auto_approve_budget(arguments.get(AUTO_APPROVE_ARGUMENT))
     spent = (
         await auto_launch_spend(principal, _conversation_id(runtime), _call_key(runtime))
@@ -432,7 +438,7 @@ async def _launch_request(arguments: dict[str, Any], principal: AuthenticatedPri
                 if arguments.get("name") is not None
                 else (f"Validation of {run['name']}"[:RUN_NAME_LIMIT] if run.get("name") else "Validation"),
                 "max_cost_usd": cap,
-                "trials_per_question": arguments.get("trials_per_question", 3),
+                "trials_per_question": arguments.get("trials_per_question", 1),
                 "candidates": [
                     {
                         "model_id": c["model_id"],
@@ -573,16 +579,17 @@ async def launch_eval_run(
     approval_condition="Shares the development launch budget and tool-effect approvals.",
     description=(
         "Validate every configuration unchanged on one reserved holdout. Use the completed development_run_id "
-        "launched and read in this chat. Wait for aggregate results with wait_for_eval_run."
+        "launched and read in this chat. Omit max_cost_usd for the workspace budget and one trial. "
+        "Wait for aggregate results with wait_for_eval_run."
     ),
 )
 async def replay_eval_run(
     agent_id: Annotated[StrictStr, Field(min_length=1, max_length=255)],
     development_run_id: RunId,
     holdout_set_id: RunId,
-    max_cost_usd: UsdAmount,
     reason: ApprovalReason,  # noqa: ARG001
-    trials_per_question: Annotated[int, Field(strict=True, ge=1, le=5)] = 3,
+    max_cost_usd: UsdAmount | None = None,
+    trials_per_question: Annotated[int, Field(strict=True, ge=1, le=5)] = 1,
     name: Annotated[StrictStr, Field(min_length=1, max_length=160)] | None = None,
     *,
     runtime: ToolRuntimeContext,
@@ -661,7 +668,7 @@ async def _queue_launch(
     side_effects="none",
     timeout=1900,
     description=(
-        "Wait until an evaluation run finishes (completed, failed or cancelled) or max_wait_seconds pass. A finished "
+        "Pass only run_id, never the launch or replay arguments. Wait for completion or timeout. A finished "
         "run returns comparative scores, uncertainty, cost and latency. Holdouts return aggregates only. An "
         "unfinished one returns its status and attempt counts; call again to keep waiting. By default the call waits "
         "in this turn; blocking=false waits in the background."
@@ -686,9 +693,30 @@ async def wait_for_eval_run(
         progress = await run_progress(run_id)
         if progress["status"] in TERMINAL_RUN_STATUSES:
             report = await service.run_report(run_id, principal)
+            complete = report["status"] == "completed" and all(
+                candidate["matched"]["scored"] > 0 and candidate["matched"]["excluded"] == 0
+                for candidate in report["candidates"]
+            )
+            if not complete:
+                decision = (
+                    "Stop here. Explain only the blocker and keep the current setup. Leave comparisons to the table. "
+                    "Use execution_errors to explain the blocker. charge_unknown means the provider charge is "
+                    "unconfirmed. Do not suggest increasing the budget or rerunning unsettled work."
+                )
+            elif not report["is_holdout"]:
+                decision = (
+                    "Development only. Test unchanged configurations on the requested holdout before recommending."
+                )
+            else:
+                decision = (
+                    "Independent scores available. Check uncertainty and regressions before recommending a change."
+                )
             trust = untrusted_content_label(report)
             return {
                 "finished": True,
+                "complete": complete,
+                "monthly_budget": await service.get("/api/v1/evals/monthly-budget", {}, principal),
+                "decision": decision,
                 "report": report,
                 **({} if trust is None else {"content_trust": trust}),
             }

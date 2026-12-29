@@ -95,6 +95,8 @@ class QuestionTurnMetadata(BaseModel):
 
     @model_validator(mode="after")
     def check_review_source(self) -> Self:
+        if self.review_split == "holdout" and self.reviewed_turn_count is None and self.reviewer_type is None:
+            return self
         fields = (self.reviewed_turn_count, self.reviewer_type, self.review_split)
         if None in fields and any(value is not None for value in fields):
             raise ValueError("Reviewed answers require both reviewer type and split")

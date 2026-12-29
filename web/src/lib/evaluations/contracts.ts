@@ -4,6 +4,7 @@ import type { ConversationDiagnostics } from "../responses/conversations.ts";
 import type { EvaluationRun } from "../responses/evaluations.ts";
 import type { ChatArtifact, ChatEntry, ChatSnapshot } from "../live-chat.ts";
 
+export const judgeAgentId = "e1a1f5f0-7f30-4d2b-8fc6-2b8c8e0d1b2a";
 export const evalImproverId = "7c07bebd-a1d8-4b35-8a93-f6a930e854df";
 export const reviewNextStep = "After completing the work, briefly explain the decision and any limitations. The app supplies the comparison table. Leave all results, numbers, costs and run IDs to the app.";
 export const evaluationsPath = "/lab/evals";
@@ -226,7 +227,9 @@ export interface EvaluationTranscript {
 }
 export type RetryKind = "candidate-attempts" | "judge-attempts" | "questions";
 
+export type AiLabels = Record<string, "pass" | "fail">;
 export interface ReviewApi {
+  prepare?(run: string, split: "development" | "holdout", signal: AbortSignal, labels?: AiLabels): Promise<QuestionSet>;
   reserve?(run: string, signal: AbortSignal): Promise<QuestionSet>;
   list(run: string, signal: AbortSignal): Promise<RunJudgeReviews>;
   save(run: string, judge: string, input: JudgeReviewInput, signal: AbortSignal): Promise<JudgeReview>;
@@ -235,7 +238,7 @@ export interface ReviewApi {
 
 export interface EvaluationsRepository {
   reviewConversation?(id: string): string | null;
-  startImprovement?(run: Run, signal: AbortSignal): Promise<string>;
+  startImprovement?(run: Run, signal: AbortSignal, holdoutId?: string, judgeSetId?: string): Promise<string>;
   readonly reviews?: ReviewApi;
   readonly key: string;
   viewer(signal: AbortSignal): Promise<Viewer>;

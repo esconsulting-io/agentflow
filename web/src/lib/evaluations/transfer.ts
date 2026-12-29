@@ -22,7 +22,9 @@ function readTurn(value: unknown): Turn {
   const { reviewer_type, review_split } = raw;
   const count = raw.reviewed_turn_count;
   const provenance: Pick<Turn, "reviewer_type" | "review_split"> = {};
-  if (count !== undefined || reviewer_type !== undefined || review_split !== undefined) {
+  if (review_split === "holdout" && count === undefined && reviewer_type === undefined) {
+    provenance.review_split = review_split;
+  } else if (count !== undefined || reviewer_type !== undefined || review_split !== undefined) {
     if (count === undefined || (reviewer_type !== "human" && reviewer_type !== "ai" && reviewer_type !== "programmatic") ||
         (review_split !== "holdout" && review_split !== "development")) throw new Error("Invalid review source.");
     Object.assign(provenance, { reviewer_type, review_split });
@@ -108,7 +110,7 @@ export function importQuestions(source: string): CaseInput[] {
 }
 export function canExportCsv(set: SetInput) {
   return set.eval_environment == null && set.questions.every(item => item.tool_effects_mode == null && item.turns.length === 1 && !item.scenario_id && !item.eval_environment &&
-    !item.tool_mocks?.length && item.turns.every(turn => !turn.reviewed_turn_count && !turn.turn_id && !turn.required_tool_calls?.length && !turn.forbidden_tool_calls?.length));
+    !item.tool_mocks?.length && item.turns.every(turn => !turn.review_split && !turn.turn_id && !turn.required_tool_calls?.length && !turn.forbidden_tool_calls?.length));
 }
 export function exportQuestions(set: SetInput, format: "json" | "csv") {
   if (format === "json") return JSON.stringify(set.questions.map(({ id: _id, ...item }) => ({ ...item, eval_environment: item.eval_environment ?? set.eval_environment })), null, 2);

@@ -1,5 +1,13 @@
 import type { Attempt, Metric, QuestionSet, Turn } from "../../../lib/evaluations/contracts";
 
+import { projectSavedConversationTimeline } from "../../../lib/sdk-chat-repository.ts";
+
+export function answerContent(answer = "") {
+  if (!answer.includes("<artifact-marker")) return { text: answer, artifacts: [] };
+  const [entry] = projectSavedConversationTimeline([{ id: "answer", role: "assistant", content: answer }], "", false);
+  return { text: entry?.text ?? answer, artifacts: entry?.artifacts ?? [] };
+}
+
 export const judgedAccuracyDefinition = "Judged accuracy is the share of scored attempts that passed.";
 export const taskSuccessDefinition = "Task success is the share of all planned attempts that passed.";
 
@@ -82,7 +90,13 @@ export function formatRatio(value: number | null | undefined, digits = 1) {
 export const outcomeLabels = { pass: "Passed", fail: "Failed", error: "Error", unjudged: "Not judged", pending: "Pending", running: "Running" } as const;
 export const outcomeOrder = ["pass", "fail", "error", "unjudged", "running"] as const;
 
+export function displayLabel(value: string) {
+  if (!value.includes("_")) return value;
+  const text = value.replaceAll("_", " ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
 export function evaluationTitle(name: string) {
+  name = displayLabel(name);
   const [title, ...context] = name.split(" · ");
   return context.length ? `${title} (${context.join(", ")})` : name;
 }
@@ -95,7 +109,7 @@ export function setTitle(set: QuestionSet, name = set.name) {
 
 export function setPurpose(set: QuestionSet) {
   const turn = set.questions[0]?.turns[0];
-  if (!turn?.reviewed_turn_count) return "Agent";
+  if (!turn?.reviewed_turn_count) return turn?.review_split === "holdout" ? "Agent validation" : "Agent";
   return turn.review_split === "holdout" ? "Judge validation" : "Judge improvement";
 }
 

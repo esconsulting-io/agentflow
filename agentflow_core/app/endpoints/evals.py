@@ -12,7 +12,6 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Body, Depends, Header, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, ConfigDict
 from starlette.requests import Request as StarletteRequest
 from tenacity import AsyncRetrying, retry_if_exception_type, stop_before_delay, wait_fixed
 
@@ -44,9 +43,11 @@ from agentflow_core.app.endpoints.eval_request_models import (
     EvaluationBulkActionResponse,
     EvaluationMonthlyBudgetResponse,
     EvaluationRejudgeRequest,
+    EvaluationRequestLookup,
     EvaluationRerunFailedRequest,
     EvaluationRerunRequest,
     EvaluationRunPreflightResponse,
+    ReviewSetRequest,
 )
 from agentflow_core.app.endpoints.eval_run_again import run_again_configurations, run_again_questions
 from agentflow_core.app.endpoints.eval_run_responses import (
@@ -142,6 +143,7 @@ from agentflow_core.evals.judge_reviews import (
     RunJudgeReviews,
     get_run_judge_calibration,
     get_run_judge_reviews,
+    includes_holdout,
     record_judge_review,
     reviewed_judge_inputs,
 )
@@ -309,16 +311,6 @@ async def require_tenant_evaluation_run(
     return run
 
 
-class EvaluationRequestLookup(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    run_id: str | None
-    cancel_requested: bool
-    owner_user_id: str
-    tenant_name: str
-    authority_sha256: str
-
-
 @router.get("/requests/{idempotency_key}", response_model=EvaluationRequestLookup)
 async def lookup_evaluation_request(
     idempotency_key: Annotated[str, Path(min_length=1, max_length=128)],
@@ -392,16 +384,28 @@ async def _require_private_preview_access(run_id: str, principal: AuthenticatedP
         raise ApiError(404, ErrorCode.EVALUATION_RUN_NOT_FOUND, "Evaluation run was not found") from exc
 
 
+@router.post("/runs/{run_id}/review-set", response_model=EvaluationQuestionSetResponse)
+async def create_review_set(
+    run_id: str, body: ReviewSetRequest, current_user: AuthenticatedPrincipal = _JUDGE_REVIEW_USER
+) -> EvaluationQuestionSetResponse:
+    """Bind blind grades to saved judge evidence without attributing AI grades to a human."""
+    run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
+    if run.owner_user_id != current_user.user_id:
+        raise ApiError(403, ErrorCode.EVALUATION_RUN_REQUEST_INVALID, "Only the run owner can save these reviews.")
+    if body.split == "development" and await includes_holdout(run_id=run_id):
+        raise ApiError(
+            409, ErrorCode.EVALUATION_RUN_REQUEST_INVALID, "Reserved answers cannot be used for improvement."
+        )
+    saved, _ = await save_review_set(run, current_user, body.split, body.ai_labels)
+    return saved
+
+
 @router.post("/runs/{run_id}/judge-holdout", response_model=EvaluationQuestionSetResponse)
 async def save_judge_holdout(
     run_id: str, current_user: AuthenticatedPrincipal = _JUDGE_REVIEW_USER
 ) -> EvaluationQuestionSetResponse:
     """Reserve reviewed answers from this run for independent judge validation."""
-    run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
-    if run.owner_user_id != current_user.user_id:
-        raise ApiError(403, ErrorCode.EVALUATION_RUN_REQUEST_INVALID, "Only the run owner can reserve its answers.")
-    saved, _ = await save_review_set(run, current_user, "holdout")
-    return saved
+    return await create_review_set(run_id, ReviewSetRequest(split="holdout"), current_user)
 
 
 @router.get("/runs/{run_id}/judge-calibration", response_model=RunJudgeCalibration)
@@ -887,14 +891,13 @@ def _judge_verdict(
     except ValueError as exc:
         raise _EvaluationChatFailure(str(exc), "invalid_judge_verdict") from exc
     turn_verdicts = [turn.model_dump() for turn in reply.turns]
-    outcome = EvaluationJudgeAttemptUpdate(
+    return EvaluationJudgeAttemptUpdate(
         judge_attempt_id=judge.id,
         status="completed",
         conversation_id=judge_conversation_id,
         verdict={**reply.model_dump(include={"verdict", "reason"}), "method": "model"},
         turn_verdicts=turn_verdicts,
     )
-    return outcome
 
 
 def _build_judge_executor(

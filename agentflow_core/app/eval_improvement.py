@@ -90,6 +90,7 @@ API_PREFIX = "/api/v1"
 # absent; tool reads reach the improver with locked argument names only (``_LOCKED_VALUE_ROUTE``).
 READ_ROUTES: tuple[str, ...] = (
     "/evals",
+    "/evals/monthly-budget",
     "/evals/environments",
     "/evals/question-sets",
     "/evals/question-sets/page",
@@ -214,11 +215,24 @@ _INDIVIDUAL_SCORE_FIELDS = frozenset(
 )
 
 
+def _direction(metric: dict[str, Any], baseline: dict[str, Any]) -> str | None:
+    if metric["status"] != "available" or baseline["status"] != "available":
+        return None
+    value, reference = metric["value"], baseline["value"]
+    if value is None or reference is None:
+        return None
+    return "higher" if value > reference else "lower" if value < reference else "equal"
+
+
 def _comparison_report(report: dict[str, Any]) -> dict[str, JsonValue]:
     """Use the chat table's matched slots for comparisons. Keep coverage and errors separate."""
     candidates = report["candidates"]
     if len(candidates) <= 1:
         return report
+    # Ledger coverage counts both candidate and scorer calls, not question attempts.
+    report = report.copy()
+    for key in ("total_cost", "total_execution_time"):
+        report[key] = {field: report[key][field] for field in ("value", "unit", "status")}
     if not candidates[0]["matched"]["scored"]:
         # Individual failures cannot explain a comparison with no common observations.
         return {
@@ -241,10 +255,17 @@ def _comparison_report(report: dict[str, Any]) -> dict[str, JsonValue]:
                 for candidate in candidates
             ],
         }
+    position = report.get("baseline_position", 0)
+    baseline = next(candidate for candidate in candidates if candidate["candidate_position"] == position)
     return {
         **report,
         "candidates": [
-            {key: value for key, value in candidate.items() if key not in _INDIVIDUAL_SCORE_FIELDS}
+            {
+                **{key: value for key, value in candidate.items() if key not in _INDIVIDUAL_SCORE_FIELDS},
+                "is_baseline": candidate is baseline,
+                "cost_per_attempt_vs_baseline": _direction(candidate["cost"], baseline["cost"]),
+                "average_time_vs_baseline": _direction(candidate["latency"], baseline["latency"]),
+            }
             for candidate in candidates
         ],
     }
@@ -370,7 +391,9 @@ class ApplicationEvalImprovement:
                     raise _tool_error(exc) from exc
                 body = {**_summary(detail), "agent_now": await self._agent_now(detail, principal), **body}
                 failed = {
-                    (c["candidate_position"], f["question_id"]) for c in body["candidates"] for f in c["failures"]
+                    (c["candidate_position"], f["question_id"]): f["reason"]
+                    for c in body["candidates"]
+                    for f in c["failures"]
                 }
                 body["remaining_failures"] = []
                 for question in detail.questions:
@@ -387,7 +410,8 @@ class ApplicationEvalImprovement:
                                 "question_id": question.id,
                                 "turns": [turn.model_dump(mode="json") for turn in question.turns],
                                 "answers": [
-                                    {"position": pos, "answer": a.candidate_answer} for pos, a in latest.items()
+                                    {"position": pos, "answer": a.candidate_answer, "reason": failed[pos, question.id]}
+                                    for pos, a in latest.items()
                                 ],
                             }
                         )
@@ -469,6 +493,14 @@ class ApplicationEvalImprovement:
                 (await EvaluationRunService.get_reports([source]))[source.id], request.candidates, executions
             )
         )
+        if request.use_current_question_sets and estimate is not None:
+            for limit in (preflight.shared_budget, preflight.user_budget):
+                if limit is not None and estimate > limit.remaining_usd:
+                    raise ToolError(
+                        f"Validation is estimated at ${estimate} with ${limit.remaining_usd} available. "
+                        "Keep the development results and report that validation needs more budget.",
+                        error_type="BUDGET_LIMIT",
+                    )
         question_set_ids = request.question_set_ids
         if question_set_ids is None:
             assert source is not None, "A run without question sets names its source run"
@@ -510,7 +542,7 @@ class ApplicationEvalImprovement:
             return {
                 "run_id": run.id,
                 "status": run.status,
-                "next_step": "Call wait_for_eval_run for aggregate validation results.",
+                "next_step": f"Call wait_for_eval_run(run_id='{run.id}') for aggregate validation results.",
             }
         baseline = run.candidates[BASELINE_CANDIDATE_POSITION]
         assert baseline.model_id is not None, "An evaluation candidate records its model"
@@ -550,6 +582,7 @@ class ApplicationEvalImprovement:
                         "candidates": {
                             "__all__": {
                                 "candidate_position",
+                                "label",
                                 "model_id",
                                 "reasoning_in_use",
                                 "matched",
@@ -585,7 +618,8 @@ class ApplicationEvalImprovement:
             "question_set_id": saved.id,
             "review_count": len(examples),
             "reviews": [
-                {"input": r.content, "human_verdict": r.human, "original_judge_verdict": r.original} for r in examples
+                {"input": r.content, "human_verdict": r.reference, "original_judge_verdict": r.original}
+                for r in examples
             ],
         }
 

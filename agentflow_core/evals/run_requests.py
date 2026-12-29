@@ -6,7 +6,12 @@ from typing import Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
 
 from agentflow_core.llm.model_registry import JsonSchemaModelId, SupportedModelId, get_model_spec
-from agentflow_core.llm.reasoning import ReasoningConfig, ReasoningNotSupportedError, resolve_reasoning
+from agentflow_core.llm.reasoning import (
+    ReasoningConfig,
+    ReasoningNotSupportedError,
+    reasoning_in_use,
+    resolve_reasoning,
+)
 from agentflow_core.models.candidate_config_overrides import EvaluationCandidateOverrides
 from agentflow_core.utils.validation import is_exact_str
 
@@ -194,22 +199,18 @@ class EvaluationRunCreateRequest(BaseModel):
     def validate_candidate_identities(
         cls, value: list[EvaluationCandidateCreateRequest]
     ) -> list[EvaluationCandidateCreateRequest]:
-        # A candidate is a model with one exact reasoning configuration and overrides, so one
-        # run can compare reasoning shapes and configurations of the same model.
         identities = {
             (
                 candidate.model_id,
-                candidate.reasoning.mode,
-                candidate.reasoning.effort,
-                candidate.reasoning.reasoning_budget_tokens,
+                reasoning_in_use(candidate.reasoning, candidate.model_id).model_dump_json(),
                 candidate.source_candidate_position,
-                candidate.overrides.model_dump_json() if candidate.overrides is not None else None,
+                candidate.overrides.model_dump_json(exclude_defaults=True) if candidate.overrides is not None else "{}",
             )
             for candidate in value
         }
         if len(identities) != len(value):
-            raise ValueError("candidates must not repeat the same model_id with the same reasoning and overrides")
-        labels = [candidate.label for candidate in value if candidate.label is not None]
+            raise ValueError("Vary the model, effective reasoning or overrides. Use trials_per_question for repeats.")
+        labels = [candidate.label.casefold() for candidate in value if candidate.label is not None]
         if len(labels) != len(set(labels)):
-            raise ValueError("candidate labels must be unique")
+            raise ValueError("candidate labels must be unique ignoring case")
         return value

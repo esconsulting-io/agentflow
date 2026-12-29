@@ -45747,6 +45747,42 @@
         "title": "RetainedSourceSettings",
         "type": "object"
       },
+      "ReviewSetRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "ai_labels": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "enum": [
+                    "pass",
+                    "fail"
+                  ],
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ai Labels"
+          },
+          "split": {
+            "enum": [
+              "development",
+              "holdout"
+            ],
+            "title": "Split",
+            "type": "string"
+          }
+        },
+        "required": [
+          "split"
+        ],
+        "title": "ReviewSetRequest",
+        "type": "object"
+      },
       "ReviewedSourceConfiguration": {
         "additionalProperties": false,
         "description": "A retained configuration as a reviewer sees it; per-assignment provenance and tool configuration stay private.",
@@ -85934,6 +85970,64 @@
           }
         ],
         "summary": "Preflight Evaluation Rerun Failed",
+        "tags": [
+          "Evaluations"
+        ]
+      }
+    },
+    "/api/v1/evals/runs/{run_id}/review-set": {
+      "post": {
+        "description": "Bind blind grades to saved judge evidence without attributing AI grades to a human.",
+        "operationId": "create_review_set_api_v1_evals_runs__run_id__review_set_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewSetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluationQuestionSetResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Review Set",
         "tags": [
           "Evaluations"
         ]

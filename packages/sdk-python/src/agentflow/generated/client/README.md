@@ -5055,6 +5055,21 @@ def preflight_evaluation_rerun_failed_api_v1_evals_runs__run_id__rerun_failed_pr
 ) -> PreflightEvaluationRerunFailedApiV1EvalsRunsRunIdRerunFailedPreflightPostResponse: ...
 ```
 
+### `client.evaluations.create_review_set_api_v1_evals_runs__run_id__review_set_post`
+
+`POST /api/v1/evals/runs/{run_id}/review-set`, operation reference `/paths/~1api~1v1~1evals~1runs~1{run_id}~1review-set/post`, request body as `body=` only (`application/json`)
+
+```python
+def create_review_set_api_v1_evals_runs__run_id__review_set_post(
+    *,
+    run_id: str,
+    body: models.ReviewSetRequest,
+    media_type: Literal['application/json'] | None = None,
+    response_media_type: Literal['application/json'] | None = None,
+    options: RequestOptions | None = None,
+) -> CreateReviewSetApiV1EvalsRunsRunIdReviewSetPostResponse: ...
+```
+
 ### `client.evaluations.chat_with_agent_for_eval_api_v1_evals__agent_id__chat_post`
 
 `POST /api/v1/evals/{agent_id}/chat`, operation reference `/paths/~1api~1v1~1evals~1{agent_id}~1chat/post`, request body as `body=` only (`application/json`)
@@ -13493,6 +13508,21 @@ credentials fail before sending. `auth_challenge_less_401` is the explicit gener
     "operation": "evaluations.preflight_evaluation_rerun_failed_api_v1_evals_runs__run_id__rerun_failed_preflight_post",
     "method": "POST",
     "path": "/api/v1/evals/runs/{run_id}/rerun-failed/preflight",
+    "retry_safety": "method_default",
+    "idempotency": null,
+    "retry_after_ms_header": null,
+    "should_retry_header": null,
+    "security": [
+      {
+        "HTTPBearer": []
+      }
+    ],
+    "auth_challenge_less_401": false
+  },
+  {
+    "operation": "evaluations.create_review_set_api_v1_evals_runs__run_id__review_set_post",
+    "method": "POST",
+    "path": "/api/v1/evals/runs/{run_id}/review-set",
     "retry_safety": "method_default",
     "idempotency": null,
     "retry_after_ms_header": null,
