@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import DrawerRegion from "../../DrawerRegion.vue";
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, toRaw, useId, watch } from "vue";
-import { AcornBox, AcornButton, AcornContentSection, AcornDisclosure, AcornFileUpload, AcornForm, AcornFormField, AcornInformationList, AcornInlineAlert, AcornInput, AcornMenu, AcornMenuItem, AcornRadio, AcornRadioGroup, AcornStack, AcornTextArea } from "@es-agentflow/acorn-ui-vue";
+import { AcornBox, AcornButton, AcornCheckbox, AcornContentSection, AcornDisclosure, AcornFileUpload, AcornForm, AcornFormField, AcornInformationList, AcornInlineAlert, AcornInput, AcornMenu, AcornMenuItem, AcornRadio, AcornRadioGroup, AcornStack, AcornTextArea } from "@es-agentflow/acorn-ui-vue";
 import type { FileUploadItem, MenuSelectDetail } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import AppIcon from "../../AppIcon.vue";
@@ -68,7 +68,14 @@ const renameFormId = useId();
 const importFormId = useId();
 const importHeadingId = useId();
 const mutationReasonId = useId();
-const draft = computed(() => questionSetInput(value.value));
+const reserveForTesting = ref(false);
+const draft = computed(() => {
+  const input = questionSetInput(value.value);
+  if (input && reserveForTesting.value && !props.set) {
+    for (const question of input.questions) question.turns[0]!.review_split = "holdout";
+  }
+  return input;
+});
 const generatedDraftError = computed(() => {
   if (!props.initialDraft || draft.value) return "";
   if (value.value.questions.some(({ turns }) => turns.some(({ question, expected_answer }) =>
@@ -756,6 +763,9 @@ async function accept() {
             </AcornFormField></AcornInput>
           </Teleport>
           <AcornStack v-if="editable && catalogCreation" gap="--acorn-space-sm" role="group" aria-label="Evaluation environment settings">
+            <AcornCheckbox v-if="!value.questions.some(item => item.turns[0]?.review_split)">
+              <label><input v-model="reserveForTesting" type="checkbox" :disabled="fieldsLocked">Reserve for independent testing</label>
+            </AcornCheckbox>
             <EvaluationEnvironmentPicker v-model="environment" label="Question set environment"
               :choices="environmentChoices(value.eval_environment)" :disabled="fieldsLocked"
               :loading="environmentLoading" :failed="environmentError" :retry="loadEnvironments" />

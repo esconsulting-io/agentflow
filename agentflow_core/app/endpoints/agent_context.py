@@ -6,7 +6,7 @@ the loaders behind the catalog list routes, so every item follows the visibility
 All of those reads share one session (``_read_workspace``).
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 from typing import Annotated, Any, Literal
 
@@ -61,13 +61,15 @@ from agentflow_core.identity.authorization import principal_can_author_agent_res
 from agentflow_core.identity.principal import AuthenticatedPrincipal
 from agentflow_core.llm.model_registry import get_model_spec, sort_model_ids_for_display
 from agentflow_core.llm.reasoning import supported_reasoning_efforts_payload
+from agentflow_core.llm.tenant_model_access import resolve_scope_provider_access
 from agentflow_core.llm.tenant_model_policy import TenantModelPolicy
 from agentflow_core.llm.tenant_resolution import get_available_chat_model_ids
 from agentflow_core.models.agent_models import AgentConfig
 from agentflow_core.prompts.block_registry import prompt_block_registry
 from agentflow_core.prompts.catalog import PromptBlockCatalogItem
 from agentflow_core.settings.run_preferences import load_user_settings
-from agentflow_core.tenant_models.tenant_llm_service import resolved_agent_llm_config
+from agentflow_core.tenant_models.model_settings import resolve_model_access_availability
+from agentflow_core.tenant_models.tenant_llm_service import get_tenant_llm_service, resolved_agent_llm_config
 from agentflow_core.utils.json_types import JsonObject
 
 router = APIRouter(tags=["agents"])
@@ -304,6 +306,23 @@ class AgentContextResponse(BaseModel):
     available: AgentContextAvailable
 
 
+async def _accessible_chat_models(policy: TenantModelPolicy, tenant_id: str) -> list[str]:
+    model_ids = sort_model_ids_for_display(get_available_chat_model_ids(policy))
+    access = await resolve_scope_provider_access(
+        get_tenant_llm_service(),
+        tenant_id=tenant_id,
+        model_ids=model_ids,
+        credential_mode=policy.mode,
+    )
+    return [
+        model_id
+        for model_id in model_ids
+        if resolve_model_access_availability(
+            model_id, provider_access=access.get(model_id), require_provider_access=True
+        ).available
+    ]
+
+
 @router.get(
     "/agents/{agent_id}/context",
     summary="Get everything an agent's model receives, and what could be added",
@@ -335,7 +354,9 @@ async def get_agent_context(
     )
     resources = get_runtime_resources()
     assert resources is not None, "A turn binds its resource composition"
-    llm = ResolvedLLMConfig.model_validate(resolved_agent_llm_config(reads.policy, config.llm_config))
+    available_ids = await _accessible_chat_models(reads.policy, current_user.tenant_name)
+    policy = replace(reads.policy, runtime_allowed_models=frozenset(available_ids))
+    llm = ResolvedLLMConfig.model_validate(resolved_agent_llm_config(policy, config.llm_config))
     catalog = {item.id: item for item in composition.blocks}
     assigned_blocks = set(composition.prompt_block_ids)
     rendered_names = {part.name for part in rendered.system_parts} | {part.name for _, part in rendered.user_parts}
@@ -450,10 +471,7 @@ async def get_agent_context(
             ),
             models=AvailableModels(
                 route=f"{API}/models",
-                items=[
-                    _available_model(model_id)
-                    for model_id in sort_model_ids_for_display(get_available_chat_model_ids(reads.policy))
-                ],
+                items=[_available_model(model_id) for model_id in available_ids],
             ),
         ),
     )

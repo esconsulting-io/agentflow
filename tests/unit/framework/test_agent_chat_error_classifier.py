@@ -594,8 +594,8 @@ def test_context_window_errors_carry_an_actionable_user_message() -> None:
     assert context_window["user_message"] == _EXPECTED_CONTEXT_WINDOW_MESSAGE
 
 
-def test_errors_without_specific_wording_have_no_user_message() -> None:
-    assert "user_message" not in classify_agent_chat_error(error_type="RunBudgetReached")
+def test_persisted_unknown_errors_do_not_echo_internal_details() -> None:
+    assert error_part_content("UnexpectedPrivateProviderError") == "**Error**: Agent run failed."
 
 
 def test_enrich_error_info_folds_user_message_into_error_message_without_leaking_key() -> None:
@@ -694,6 +694,8 @@ def test_repair_exhaustion_and_validation_outage_have_distinct_controlled_messag
 
 def test_classifies_evaluation_run_and_user_cap_refusals() -> None:
     assert classify_agent_chat_error(error_type="RunBudgetReached")["error_category"] == "run_budget"
+    for error in ("BudgetLimitReached", "UserBudgetLimitReached", "RunBudgetReached"):
+        assert error_part_content(error) == f"**Error**: {classify_agent_chat_error(error_type=error)['user_message']}"
     user_cap = classify_agent_chat_error(error_type="UserBudgetLimitReached")
     assert user_cap["error_category"] == "user_budget"
     assert user_cap["user_message"] == (

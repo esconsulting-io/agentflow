@@ -23,6 +23,7 @@ from agentflow_core.database.admission_retry import retrying_database_admission
 from agentflow_core.database.connection import get_database, tenant_context
 from agentflow_core.database.conversation_part_read_store import ConversationPartReadStore
 from agentflow_core.database.tenant_registry import background_admission_limit
+from agentflow_core.evals.improvement import run_progress
 from agentflow_core.workers.batch_worker import BatchJobWorker
 from tests.integration.test_evaluation_bulk_actions import _Harness, evaluation_harness
 from tests.integration.test_evaluation_run_persistence import _eventually, _SlowProviderLLM
@@ -218,6 +219,7 @@ async def test_background_sessions_leave_interactive_admission_free(concurrent_r
     """Fails when work retrying admission can hold every tenant admission slot, so that an interactive read waits
     for it or is refused, or when the background session past the cap is refused instead of waiting for a slot."""
     harness, _provider = concurrent_runs_harness
+    run_id = await _start_run(harness, "A")
     registry = connection._active_tenant_database_registry()
     cap = background_admission_limit(registry.settings.tenant_admission_limit)
     assert cap < registry.settings.tenant_admission_limit
@@ -226,7 +228,8 @@ async def test_background_sessions_leave_interactive_admission_free(concurrent_r
     holders = await _hold_sessions(harness, cap, release, background=True)
     try:
         with _quick_refusals(monkeypatch):
-            blocked = asyncio.create_task(_hold_sessions(harness, 1, release, background=True))
+            async with tenant_context(harness.tenant):
+                blocked = asyncio.create_task(run_progress(run_id))
             listed = await harness.client.get("/api/v1/evals/runs")
             assert listed.status_code == 200, listed.text
             await _eventually(lambda: admission.refusals >= 2)
@@ -234,7 +237,7 @@ async def test_background_sessions_leave_interactive_admission_free(concurrent_r
     finally:
         release.set()
         await asyncio.gather(*holders)
-    await asyncio.gather(*await blocked)
+    assert sum((await blocked)["attempts"].values()) == _QUESTIONS_PER_RUN
 
 
 async def test_evaluation_waits_out_saturated_tenant_admission_and_completes(

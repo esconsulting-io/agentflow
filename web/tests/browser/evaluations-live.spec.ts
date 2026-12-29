@@ -150,6 +150,20 @@ test("reserved reviews keep their purpose separate from the original evaluation 
   await expect(page.getByRole("link", { name: title, exact: true })).toBeVisible();
 });
 
+test("improvement offers newly reserved agent questions without requiring them", async ({ page, context }) => {
+  const wire = fixture();
+  const set = wire.sets.get(creator.id)!;
+  await open(context, page, { wire, admin: true });
+  await page.getByRole("link", { name: "Shared support evaluation", exact: true }).click();
+  await page.getByRole("button", { name: "Run actions" }).click();
+  set.questions[0]!.turns[0]!.review_split = "holdout";
+  await page.getByRole("menuitem", { name: "Start improvement review" }).click();
+  const dialog = page.getByRole("dialog", { name: "Start improvement review" });
+  await expect(dialog.getByRole("radio", { name: "Skip independent testing" })).toBeChecked();
+  await expect(dialog.getByRole("radio", { name: set.name })).toBeVisible();
+  await expect(dialog.getByRole("radio")).toHaveCount(2);
+});
+
 test("a scored candidate opens validation and creates a new agent ready to chat", async ({ page, context }) => {
   const wire = fixture();
   const score = { status: "available", value: 100, unit: "percent" };
@@ -1088,7 +1102,9 @@ test("a completed passing evaluation shows metrics and truncates the answer head
   wire.runAttempts = [{
     id: "answer-one", question_id: "question-one", agent_id: "support-agent", model_id: "fixture-model",
     reasoning: { mode: "default" }, candidate_position: 0, attempt_number: 1,
-    conversation_id: null, candidate_answer: checklist, status: "completed",
+    conversation_id: "candidate-conversation", candidate_answer: checklist +
+      '\n<artifact-marker type="draft_email" id="art_draft" stream_status="in_progress" has_renderable_payload="false" />' +
+      '<artifact-marker type="draft_email" id="art_draft" stream_status="complete" has_renderable_payload="true" />', status: "completed",
     metrics: { cost: { value: 0.009, status: "complete", unit: "usd" } } as Measures,
     judge_attempts: [{ ...judge, id: "judge-one", attempt_number: 1, conversation_id: "judge-conversation-one", status: "completed",
       verdict: { verdict: "pass", reason: "Lists all three launch checklist items." },
@@ -1104,6 +1120,8 @@ test("a completed passing evaluation shows metrics and truncates the answer head
   await summary.getByRole("button", { name: "Passed attempts, 1" }).click();
   await page.getByRole("table", { name: "Question results" }).getByRole("button", { name: question }).press("Enter");
   const panel = page.locator("acorn-panel").filter({ has: page.getByRole("heading", { name: question, exact: true }) });
+  await expect(panel.getByRole("button", { name: "Draft email", exact: true })).toBeVisible();
+  await expect(panel).not.toContainText("<artifact-marker");
   await expect(panel.getByText("Lists all three launch checklist items.", { exact: true })).toBeVisible();
   await expect(panel.getByRole("button", { name: "View judge conversation", exact: true })).toBeVisible();
   await expect(panel.getByText("The answer matches the wiki page.", { exact: false })).toHaveCount(0);
@@ -1321,10 +1339,12 @@ test("a lost create response lets the user check the catalog without resending t
   await page.getByRole("button", { name: "New question set", exact: true }).click();
   await page.getByRole("textbox", { name: "Name", exact: true }).fill("Support handover checks");
   await addFirstManualQuestion(page, "Where is the handover checklist?", "In the support handbook.");
+  await page.getByRole("checkbox", { name: "Reserve for independent testing" }).check();
   let creates = 0;
   await page.route(/\/api\/v1\/evals\/question-sets$/, async route => {
     if (route.request().method() !== "POST") return route.fallback();
     creates++;
+    expect(route.request().postDataJSON().questions[0].turns[0].review_split).toBe("holdout");
     wire.sets.set("new-support-handover", {
       ...route.request().postDataJSON(),
       id: "new-support-handover", source: "user", owner_user_id: "support-member",

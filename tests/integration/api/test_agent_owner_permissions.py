@@ -30,6 +30,7 @@ from agentflow_core.tools.tool_service import ToolService
 from tests.fixtures.admin_only_agent import declare_admin_only
 from tests.fixtures.knowledge_bases import make_knowledge_base
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.provider_model_listing import install_provider_model_listing
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tests.integration.test_agent_model_access_removal import wait_until_blocked
 
@@ -213,7 +214,10 @@ async def test_a_member_configures_only_the_agents_they_created(act_as, owner_cl
     assert (await owner_client.delete(agent_path)).status_code == 204
 
 
-async def test_an_agents_context_is_read_by_its_creator_and_tenant_admins(act_as, owner_client: AsyncClient) -> None:
+async def test_an_agents_context_is_read_by_its_creator_and_tenant_admins(
+    act_as, owner_client: AsyncClient, monkeypatch
+) -> None:
+    install_provider_model_listing(monkeypatch, {"openai": {"gpt-5.4-mini"}})
     act_as(_OWNER)
     agent = await _create_agent(owner_client)
     context_path = f"/api/v1/agents/{agent['id']}/context"

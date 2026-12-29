@@ -213,6 +213,10 @@ def improvement() -> ApplicationEvalImprovement:
 
 @pytest_asyncio.fixture
 async def improver(improvement, catalog_tenant, monkeypatch) -> AsyncIterator[AuthenticatedPrincipal]:
+    install_provider_model_listing(
+        monkeypatch,
+        {"openai": {"gpt-5.4-mini", "gpt-5.4", "gpt-5.4-nano"}, "anthropic": {"claude-sonnet-4-6"}},
+    )
     async with catalog_tenant("OPENAI_API_KEY", "ANTHROPIC_API_KEY") as tenant:
         monkeypatch.setattr(shared_registry.agent_registry_slot, "value", DatabaseBackedRegistry(cache_enabled=False))
         monkeypatch.setattr(executable_approval, "approval_can_reach_approver", lambda **_: True)
@@ -475,8 +479,6 @@ async def test_reads_every_allowlisted_route_in_process_without_locked_argument_
 ):
     """Fails if any allowlisted route cannot be read in process as the user, or if a workspace-locked argument value
     reaches the model through any of them."""
-    # /models probes both configured providers. Own the HTTP responses on this test's loop.
-    install_provider_model_listing(monkeypatch, {"openai": {"gpt-5.4-mini"}, "anthropic": {"claude-sonnet-4-6"}})
     await lock_budget(improver, LOCKED_BUDGET_SENTINEL)
     agent_id = await evaluated_agent(improver)
     block_id, skill_id = await revise_resources(improver, agent_id)
@@ -589,9 +591,12 @@ async def test_launches_unasked_within_the_auto_approve_budget_and_asks_beyond_i
     unsupported = {**launches[0], "candidates": [{"model_id": MODEL, "reasoning": {"mode": "effort", "effort": "max"}}]}
 
     monthly = {k: v for k, v in launches[0].items() if k != "max_cost_usd"}
-    (refused, refused_effort, uncapped, *without_budget), asked_without_budget = await chat(
-        improver, [("launch_eval_run", launch) for launch in (unknown_source, unsupported, monthly, *launches)]
+    duplicate = {**monthly, "candidates": [{"label": "Renamed", "reasoning": {"mode": "enabled"}}]}
+    (refused, refused_effort, repeated, uncapped, *without_budget), asked_without_budget = await chat(
+        improver,
+        [("launch_eval_run", launch) for launch in (unknown_source, unsupported, duplicate, monthly, *launches)],
     )
+    assert "effective reasoning" in repeated
     queued_monthly = json.loads(uncapped)
     assert queued_monthly["run_id"] and queued_monthly["max_cost_usd"] is None
     await lock_budget(improver, "1.5")
@@ -639,6 +644,46 @@ async def test_concurrent_reads_each_run_as_their_own_caller(improver, monkeypat
     assert reads == [improver.user_id, other.user_id]
 
 
+def test_faster_candidate_can_cost_more_per_attempt():
+    def row(position, cost, time):
+        return {
+            "candidate_position": position,
+            "matched": {"scored": 5, "passed": 4},
+            "cost": {"status": "available", "value": cost},
+            "latency": {"status": "available", "value": time},
+        }
+
+    partial = row(2, 0.0001, 16)
+    partial["cost"]["status"] = "partial"
+    report = _comparison_report(
+        {
+            "planned_attempts": 15,
+            "total_cost": {
+                "value": 0.1,
+                "unit": "usd_total",
+                "status": "partial",
+                "total_attempts": 30,
+                "covered_attempts": 29,
+            },
+            "total_execution_time": {
+                "value": 216,
+                "unit": "seconds_total",
+                "status": "available",
+                "total_attempts": 30,
+            },
+            "candidates": [row(1, 0.0031, 12), row(0, 0.0014, 16), partial],
+        }
+    )
+    assert report["planned_attempts"] == 15
+    assert report["total_cost"] == {"value": 0.1, "unit": "usd_total", "status": "partial"}
+    assert "total_attempts" not in report["total_execution_time"]
+    candidate, _, incomplete = report["candidates"]
+    assert candidate["cost_per_attempt_vs_baseline"] == "higher"
+    assert candidate["average_time_vs_baseline"] == "lower"
+    assert incomplete["cost_per_attempt_vs_baseline"] is None
+    assert incomplete["average_time_vs_baseline"] == "equal"
+
+
 async def test_unmatched_results_keep_budget_errors_out_of_answer_feedback():
     candidates = [
         {
@@ -656,7 +701,8 @@ async def test_unmatched_results_keep_budget_errors_out_of_answer_feedback():
         {
             "run_id": "run",
             "status": "failed",
-            "total_cost": {},
+            "total_cost": {"value": None, "unit": "usd_total", "status": "unavailable"},
+            "total_execution_time": {"value": None, "unit": "seconds_total", "status": "unavailable"},
             "candidates": candidates,
             "remaining_failures": [{"reason": "Missed deadline"}],
         }
@@ -723,7 +769,7 @@ async def test_waits_for_a_run_and_reads_it_by_field_but_no_other_route_or_tenan
     assert "questions" not in report["repetition_summary"]
     assert report["status"] == "completed" and report["candidates"][0]["passed_attempts"] == 2
     assert [(f["turns"][0]["question"], f["answers"]) for f in report["remaining_failures"]] == [
-        ("1 + 3?", [{"position": 0, "answer": "4"}])
+        ("1 + 3?", [{"position": 0, "answer": "4", "reason": "Adds an explanation."}])
     ] * 2
     assert report["candidates"][0]["failures"] == [
         {"question_id": row["question_id"], "scenario_id": "sum-1", "reason": "Adds an explanation."}
@@ -816,10 +862,14 @@ async def test_launches_labeled_candidate_overrides_and_applies_the_winner_in_pl
         "reason": REASON,
         "question_set_ids": [await question_set(improver, count=1)],
     }
-    (without_name, for_the_user_turn, launched), asked = await chat(
+    (without_name, for_the_user_turn, duplicate, launched), asked = await chat(
         improver,
-        [("launch_eval_run", {**launch, "candidates": [candidate]}) for candidate in (unnamed, in_user_turn, labeled)],
+        [
+            ("launch_eval_run", {**launch, "candidates": [candidate]})
+            for candidate in (unnamed, in_user_turn, {**labeled, "label": "baseline"}, labeled)
+        ],
     )
+    assert "candidate labels must be unique" in duplicate
     assert "candidates.0.overrides.prompt_blocks.unsaved.0.name" in without_name
     assert "candidates.0.overrides.prompt_blocks.unsaved.0.message" in for_the_user_turn
     assert asked == []
@@ -1217,7 +1267,7 @@ async def test_a_finished_run_is_shown_and_is_adopted_only_when_approved_and_unt
     apply asks for approval or changes the agent, if the model is not told why, or if a follow-up launch from that run
     is refused or runs anything but the agent's current configuration on the run's questions and judge."""
     db = await get_database()
-    agent_id = await evaluated_agent(improver)
+    agent_id = await evaluated_agent(improver, llm_config={"model": MODEL, "reasoning": HIGH, "max_tokens": 4096})
     effort = {"mode": "enabled"}
     source = await launch_and_execute(
         improver, agent_id, {"model_id": MODEL, "reasoning": effort, "label": "Thinks"}, 1
@@ -1261,7 +1311,7 @@ async def test_a_finished_run_is_shown_and_is_adopted_only_when_approved_and_unt
         )
     reasoning = ReasoningConfig.model_validate
     assert [(c["label"], reasoning(c["reasoning"]), reasoning(c["reasoning_in_use"])) for c in candidates] == [
-        ("Baseline", reasoning(LOW), reasoning(LOW)),
+        ("Baseline", reasoning(HIGH), reasoning(HIGH)),
         ("Thinks", reasoning(effort), ReasoningConfig.from_effort(spec.reasoning.default_effort)),
     ]
 
@@ -1765,6 +1815,7 @@ async def test_judge_reviews_use_blinded_evidence_and_exclude_holdouts(improver,
             improver, [("inspect_evaluation", {"question_set_id": saved.id, "agent_id": result["agent_id"]})]
         )
         inspected = json.loads(inspection)
+        assert inspected["monthly_budget"]["budget_status"] in {"available", "unavailable"}
         assert inspected["evaluated_role"] == "judge"
         assert inspected["agent_name"] == "EvaluationJudgeAgent"
         assert inspected["agent_id"] == result["agent_id"]
@@ -1779,6 +1830,25 @@ async def test_judge_reviews_use_blinded_evidence_and_exclude_holdouts(improver,
         with pytest.raises(evals_endpoint.ApiError) as conflict:
             await evals_endpoint.save_judge_holdout(run_id, improver)
         assert conflict.value.status_code == 409
+
+
+async def test_incomplete_result_stops_an_automatic_relaunch(improver):
+    agent = await evaluated_agent(improver)
+    run_id = await seed_run(improver, agent_id=agent)
+    await EvaluationRunService.cancel_run(run_id=run_id)
+    launch = (
+        "launch_eval_run",
+        {
+            "agent_id": agent,
+            "source_run_id": run_id,
+            "reason": REASON,
+            "candidates": [{"label": "Higher", "model_id": MODEL, "reasoning": HIGH}],
+        },
+    )
+    (result, refused), asked = await chat(improver, [("wait_for_eval_run", {"run_id": run_id}), launch])
+    assert json.loads(result)["complete"] is False
+    assert "Stop and report missing coverage" in refused
+    assert not asked
 
 
 async def test_launch_requires_successful_inspection_of_the_same_source(improver):
@@ -1805,7 +1875,8 @@ async def test_launch_requires_successful_inspection_of_the_same_source(improver
     assert asked == [] and json.loads(results[4])["run_id"]
 
 
-async def test_validate_frozen_comparison_without_exposing_holdout(improver):
+@pytest.mark.parametrize("reviewed", [True, False])
+async def test_validate_frozen_comparison_without_exposing_holdout(improver, reviewed):
     """A tool launch may change the dataset only after reading the completed comparison, never edit it."""
     agent = await evaluated_agent(improver)
     original = await seed_run(improver, agent_id=agent, questions=1)
@@ -1815,14 +1886,29 @@ async def test_validate_frozen_comparison_without_exposing_holdout(improver):
     await evals_endpoint.review_judge_attempt(
         original, judge.id, evals_endpoint.JudgeReviewInput(verdict="fail", expected_revision=0), improver
     )
-    await evals_endpoint.save_judge_holdout(original, improver)
+    if reviewed:
+        await evals_endpoint.save_judge_holdout(original, improver)
+        holdout = run.question_set_ids[0]
+    else:
+        holdout = await EvaluationRunService.create_question_set(
+            owner_user_id=improver.user_id,
+            question_set=EvaluationQuestionSetInput(
+                name="Independent",
+                questions=[
+                    EvaluationQuestionInput(
+                        turns=[QuestionTurn(question="Add three and one.", expected_answer="4", review_split="holdout")]
+                    )
+                ],
+            ),
+        )
     draft = {"label": "Higher", "model_id": MODEL, "reasoning": {"mode": "effort", "effort": "high"}}
     draft["overrides"] = {"prompt_blocks": {"unsaved": [{"name": "brief_answers", "body": "Answer briefly."}]}}
     dev = await launch_and_execute(improver, agent, draft, 1)
     args = {
         "agent_id": agent,
         "development_run_id": dev["run_id"],
-        "holdout_set_id": run.question_set_ids[0],
+        "holdout_set_id": holdout,
+        "trials_per_question": 3,
         "reason": REASON,
         "max_cost_usd": "1",
     }
@@ -1855,8 +1941,14 @@ async def test_validate_frozen_comparison_without_exposing_holdout(improver):
     detail = await evals_endpoint.get_evaluation_run(validation["run_id"], improver)
     source = await evals_endpoint.get_evaluation_run(dev["run_id"], improver)
     assert detail.candidates == source.candidates
-    assert detail.is_holdout and detail.trials_per_question == 3 and detail.question_set_ids == run.question_set_ids
+    assert detail.is_holdout and detail.trials_per_question == 3 and detail.question_set_ids == [holdout]
     (finished,), _ = await chat(improver, [("wait_for_eval_run", {"run_id": detail.id})])
+    assert "Independent scores" in json.loads(finished)["decision"]
     report = json.loads(finished)["report"]
+    assert [(row["label"], row["is_baseline"]) for row in report["candidates"]] == [
+        ("Baseline", True),
+        ("Higher", False),
+    ]
+    assert "Add three and one." not in finished
     assert report["trial_summary"]["question_count"] == 1
     assert "questions" not in report and "questions" not in report["repetition_summary"]

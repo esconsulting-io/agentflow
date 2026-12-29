@@ -9,6 +9,7 @@ every mutation, including zero-charge outcomes.
 """
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import date
@@ -240,29 +241,13 @@ class MemberRedisCounter:
         self, counter: MemberCounter, attempt_id: uuid.UUID, digest: str, ceiling: Decimal, cap: Decimal
     ) -> str:
         """Reserve the captured ceiling before dispatch."""
-        # Sibling calls release unused headroom at settlement. Only retry admission,
-        # never a provider call, and bound the wait for unresolved charges.
-        deadline = time.monotonic() + _RESERVATION_WAIT_SECONDS
-        last_settled = None
-        delay = 0.25
-        while True:
-            try:
-                return await self.reserve(counter, attempt_id, digest, ceiling, cap)
-            except self.denied:
-                _, settled, _ = await self.read(counter)
-                if settled >= cap or settled + ceiling > cap:
-                    raise
-                # Bound inactivity, not the length of a queue that is still draining.
-                now = time.monotonic()
-                if last_settled is not None and settled > last_settled:
-                    deadline = now + _RESERVATION_WAIT_SECONDS
-                    delay = 0.25
-                last_settled = settled
-                remaining = deadline - now
-                if remaining <= 0:
-                    raise
-                await asyncio.sleep(min(delay, remaining))
-                delay = min(delay * 2, 2.0)
+
+        async def settled() -> Decimal:
+            return (await self.read(counter))[1]
+
+        return await reserve_when_available(
+            lambda: self.reserve(counter, attempt_id, digest, ceiling, cap), settled, ceiling, cap
+        )
 
     async def reserve(
         self,
@@ -374,3 +359,34 @@ class MemberRedisCounter:
 class UserRedisCounter(MemberRedisCounter):
     label = "user"
     denied = UserReservationDenied
+
+
+async def reserve_when_available(
+    reserve: Callable[[], Awaitable[str]],
+    read_settled: Callable[[], Awaitable[Decimal]],
+    ceiling: Decimal,
+    cap: Decimal,
+) -> str:
+    # Sibling calls release unused headroom at settlement. Only retry admission,
+    # never a provider call, and bound the wait for unresolved charges.
+    deadline = time.monotonic() + _RESERVATION_WAIT_SECONDS
+    last_settled = None
+    delay = 0.25
+    while True:
+        try:
+            return await reserve()
+        except ReservationDenied:
+            settled = await read_settled()
+            if settled >= cap or settled + ceiling > cap:
+                raise
+            # Bound inactivity, not the length of a queue that is still draining.
+            now = time.monotonic()
+            if last_settled is not None and settled > last_settled:
+                deadline = now + _RESERVATION_WAIT_SECONDS
+                delay = 0.25
+            last_settled = settled
+            remaining = deadline - now
+            if remaining <= 0:
+                raise
+            await asyncio.sleep(min(delay, remaining))
+            delay = min(delay * 2, 2.0)

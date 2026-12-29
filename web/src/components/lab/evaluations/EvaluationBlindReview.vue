@@ -1,22 +1,39 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, ref, watchEffect } from "vue";
-import { AcornButton, AcornInformationList, AcornMainContent, AcornMarkdown, AcornStack } from "@es-agentflow/acorn-ui-vue";
+import { AcornRadio, AcornRadioGroup, AcornButton, AcornInformationList, AcornMainContent, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import { latestAttempts } from "../../../lib/evaluations/analysis";
 import { latestJudge } from "../../../lib/evaluations/state";
 import { answerStoreKey } from "../../../lib/evaluations/answer-store";
-import type { EvaluationsRepository, ReviewApi, Run } from "../../../lib/evaluations/contracts";
+import type { AiLabels, EvaluationsRepository, ReviewApi, Run } from "../../../lib/evaluations/contracts";
 import LoadingStatus from "../../LoadingStatus.vue";
+import EvaluationResponse from "./EvaluationResponse.vue";
 import EvaluationQuestion from "./EvaluationQuestion.vue";
 import EvaluationHumanReview from "./EvaluationHumanReview.vue";
 
-const props = defineProps<{ run: Run; repository: EvaluationsRepository; api: ReviewApi }>();
-defineEmits<{ close: [] }>();
+const props = defineProps<{ canPrepare: boolean; run: Run; repository: EvaluationsRepository; api: ReviewApi }>();
+const emit = defineEmits<{ close: []; improve: [id: string]; reserved: [] }>();
+const source = ref<"human" | "ai">("human");
+const labels: AiLabels = {};
+const saving = ref(false);
+const error = ref("");
+async function finish(split: "development" | "holdout") {
+  if (!props.api.prepare || saving.value) return;
+  saving.value = true;
+  error.value = "";
+  try {
+    const set = await props.api.prepare(props.run.id, split, controller.signal, labels);
+    if (split === "holdout") emit("reserved");
+    else emit("improve", set.id);
+  } catch { error.value = "Couldn’t save the reviews. Try again."; }
+  finally { saving.value = false; }
+}
 const store = inject(answerStoreKey)!;
 const reviewed = ref<Set<string>>();
 const failed = ref(false);
 const heading = ref<HTMLElement>();
-async function advance(id: string) {
+async function advance(id: string, verdict: "pass" | "fail") {
+  if (source.value === "ai") labels[id] = verdict;
   reviewed.value?.add(id);
   await nextTick();
   heading.value?.focus();
@@ -49,9 +66,25 @@ watchEffect(() => { if (current.value) complete.value = false; }, { flush: "sync
   <AcornMainContent variant="constrained">
     <AcornStack>
       <AcornHeading size="xl"><h1 ref="heading" tabindex="-1">Blind review</h1></AcornHeading>
-      <AcornButton variant="secondary" size="sm"><button type="button" @click="$emit('close')">{{ reviewed && !current && !run.is_holdout ? 'View judge agreement' : 'Back to run details' }}</button></AcornButton>
+      <AcornButton variant="secondary" size="sm"><button type="button" @click="$emit('close')">{{ source === "human" && reviewed && !current && !run.is_holdout ? 'View judge agreement' : 'Back to run details' }}</button></AcornButton>
+      <AcornRadioGroup v-if="canPrepare && api.prepare && current && !reviewed?.size" orientation="horizontal">
+        <fieldset data-acorn-fieldset>
+          <legend>Reviewer</legend>
+          <div data-acorn-radio-options>
+            <AcornRadio><label><input v-model="source" type="radio" name="reviewer" value="human">Human</label></AcornRadio>
+            <AcornRadio><label><input v-model="source" type="radio" name="reviewer" value="ai">AI</label></AcornRadio>
+          </div>
+        </fieldset>
+      </AcornRadioGroup>
       <AcornButton v-if="failed" variant="secondary" size="sm"><button type="button" @click="load">Retry loading reviews</button></AcornButton>
       <LoadingStatus v-else-if="!reviewed" message="Loading reviews…" />
+      <template v-else-if="!current && source === 'ai'">
+        <AcornText v-if="error" role="alert"><p>{{ error }}</p></AcornText>
+        <AcornStack direction="inline" gap="--acorn-space-sm">
+          <AcornButton size="sm"><button type="button" :disabled="saving" @click="finish('development')">Improve judge</button></AcornButton>
+          <AcornButton size="sm" variant="secondary"><button type="button" :disabled="saving" @click="finish('holdout')">Reserve reviews for testing</button></AcornButton>
+        </AcornStack>
+      </template>
       <AcornText v-else-if="!current" role="status"><p>No answers left to review.</p></AcornText>
       <AcornInformationList v-else :key="current.judge.id" layout="stacked" separators="none" value-width="full">
         <dl aria-label="Blind review">
@@ -59,14 +92,14 @@ watchEffect(() => { if (current.value) complete.value = false; }, { flush: "sync
           <div v-if="current.question.turns.length === 1">
             <dt>Answer</dt>
             <dd>
-              <AcornMarkdown v-if="answer" :content="answer" />
+              <EvaluationResponse v-if="answer" :answer="answer" :run="run" :repository="repository" :conversation-id="current.attempt.conversation_id" />
               <AcornButton v-else-if="entry?.state === 'error'" variant="secondary" size="sm"><button type="button" @click="entry.retry()">Retry loading answer</button></AcornButton>
               <LoadingStatus v-else-if="entry?.state === 'loading'" message="Loading answer…" />
               <AcornText v-else><p>No answer recorded.</p></AcornText>
             </dd>
           </div>
-          <EvaluationHumanReview v-if="current.question.turns.length === 1 ? answer : complete" blind :api="api" :run="run.id" :judge="current.judge.id"
-            @saved="advance(current.judge.id)" />
+          <EvaluationHumanReview v-if="current.question.turns.length === 1 ? answer : complete" blind :collect="source === 'ai'" :api="api" :run="run.id" :judge="current.judge.id"
+            @saved="advance(current.judge.id, $event)" />
         </dl>
       </AcornInformationList>
     </AcornStack>

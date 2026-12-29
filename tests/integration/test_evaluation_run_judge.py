@@ -241,6 +241,17 @@ async def test_run_judge_dispatches_every_judge_attempt_and_rerun_and_is_reporte
             assert online.status_code == 200, online.text
             expected = {k: v for k, v in calibration["groups"][0].items() if k != "labels"}
             assert online.json() == {"can_reserve": True, "label_count": 1, "groups": [expected]}
+            set_url = f"/api/v1/evals/runs/{run_id}/review-set"
+            batch = {"split": "development", "ai_labels": {judge["id"]: "fail"}}
+            invalid = {**batch, "ai_labels": {judge["id"]: "fail", "unrelated": "pass"}}
+            assert (await client.post(set_url, json=invalid)).status_code == 409
+            saved = await client.post(set_url, json=batch)
+            assert saved.is_success, saved.text
+            turn = saved.json()["questions"][0]["turns"][0]
+            assert (turn["reviewer_type"], turn["expected_answer"]) == ("ai", "fail")
+            assert (await client.get(calibration_url)).json()["groups"] == [expected]
+            assert (await client.post(set_url, json={**batch, "split": "holdout"})).status_code == 409
+
             assert expected["count"] == 1 and expected["agreement"] == 1 and expected["cohen_kappa"] is None
             assert (await client.get(calibration_url.replace(run_id, "absent-run"))).status_code == 404
             default_run = await client.post("/api/v1/evals/runs", headers={"Idempotency-Key": uuid4().hex}, json=body)

@@ -142,6 +142,7 @@ from agentflow_core.evals.judge_reviews import (
     RunJudgeReviews,
     get_run_judge_calibration,
     get_run_judge_reviews,
+    includes_holdout,
     record_judge_review,
     reviewed_judge_inputs,
 )
@@ -392,16 +393,34 @@ async def _require_private_preview_access(run_id: str, principal: AuthenticatedP
         raise ApiError(404, ErrorCode.EVALUATION_RUN_NOT_FOUND, "Evaluation run was not found") from exc
 
 
+class ReviewSetRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    split: Literal["development", "holdout"]
+    ai_labels: dict[str, Literal["pass", "fail"]] | None = None
+
+
+@router.post("/runs/{run_id}/review-set", response_model=EvaluationQuestionSetResponse)
+async def create_review_set(
+    run_id: str, body: ReviewSetRequest, current_user: AuthenticatedPrincipal = _JUDGE_REVIEW_USER
+) -> EvaluationQuestionSetResponse:
+    """Bind blind grades to saved judge evidence without attributing AI grades to a human."""
+    run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
+    if run.owner_user_id != current_user.user_id:
+        raise ApiError(403, ErrorCode.EVALUATION_RUN_REQUEST_INVALID, "Only the run owner can save these reviews.")
+    if body.split == "development" and await includes_holdout(run_id=run_id):
+        raise ApiError(
+            409, ErrorCode.EVALUATION_RUN_REQUEST_INVALID, "Reserved answers cannot be used for improvement."
+        )
+    saved, _ = await save_review_set(run, current_user, body.split, body.ai_labels)
+    return saved
+
+
 @router.post("/runs/{run_id}/judge-holdout", response_model=EvaluationQuestionSetResponse)
 async def save_judge_holdout(
     run_id: str, current_user: AuthenticatedPrincipal = _JUDGE_REVIEW_USER
 ) -> EvaluationQuestionSetResponse:
     """Reserve reviewed answers from this run for independent judge validation."""
-    run = await require_tenant_evaluation_run(run_id, current_user, allow_skill_preview=False)
-    if run.owner_user_id != current_user.user_id:
-        raise ApiError(403, ErrorCode.EVALUATION_RUN_REQUEST_INVALID, "Only the run owner can reserve its answers.")
-    saved, _ = await save_review_set(run, current_user, "holdout")
-    return saved
+    return await create_review_set(run_id, ReviewSetRequest(split="holdout"), current_user)
 
 
 @router.get("/runs/{run_id}/judge-calibration", response_model=RunJudgeCalibration)

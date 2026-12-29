@@ -14,6 +14,7 @@ from sqlalchemy import CTE, Select, func, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentflow_core.context.tool_context import get_auth_principal
+from agentflow_core.database.admission_retry import retrying_database_admission
 from agentflow_core.database.connection import get_current_tenant, tenant_session_scope
 from agentflow_core.database.conversation_spend import conversation_spend_select
 from agentflow_core.database.migration_models import (
@@ -263,6 +264,7 @@ async def question_set_names(question_set_ids: list[str], session: AsyncSession 
         return list(names)
 
 
+@retrying_database_admission("evaluation_run")
 async def run_progress(run_id: str, session: AsyncSession | None = None) -> dict[str, JsonValue]:
     """A run's status and its candidate attempt counts by status, from two narrow reads."""
     async with tenant_session_scope(session) as scoped:
@@ -278,9 +280,32 @@ async def run_progress(run_id: str, session: AsyncSession | None = None) -> dict
     return {"status": status, "attempts": dict(counts.tuples().all())}
 
 
-async def require_inspection(conversation_id: str, request: EvaluationRunCreateRequest) -> None:
+async def require_inspection(
+    conversation_id: str, request: EvaluationRunCreateRequest, root_call_id: str | None
+) -> None:
     """Only a successful read of this target and source in this chat qualifies, including after a follow-up."""
     result = ConversationPart.output_data
+    if root_call_id:
+        async with tenant_session_scope(None) as session:
+            incomplete = await session.scalar(
+                select(result["report"]["run_id"].astext)
+                .where(
+                    ConversationPart.conversation_id == conversation_id,
+                    ConversationPart.root_call_id == root_call_id,
+                    ConversationPart.part_type == "tool_response",
+                    ConversationPart.tool_name == "wait_for_eval_run",
+                    ConversationPart.status == "completed",
+                    ConversationPart.replaced_at.is_(None),
+                    result["complete"].as_boolean().is_(False),
+                )
+                .limit(1)
+            )
+        if incomplete:
+            raise ToolError(
+                f"Comparison {incomplete} is incomplete. Stop and report missing coverage. "
+                "Do not repeat paid work or replay on holdout.",
+                error_type="INCOMPLETE_COMPARISON",
+            )
     if request.use_current_question_sets:
         async with tenant_session_scope(None) as session:
             completed = await session.scalar(

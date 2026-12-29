@@ -538,6 +538,8 @@ def _apply_retry_aware_user_message(
         result["user_message"] = GENERATED_CONTENT_FAILURE_USER_MESSAGE
     elif effective_error_type in _CONTEXT_WINDOW_ERROR_TYPES:
         result["user_message"] = _CONTEXT_WINDOW_USER_MESSAGE
+    elif category == "run_budget":
+        result["user_message"] = "The evaluation run has reached its spending limit."
     elif effective_error_type in {"BudgetLimitReached", "budget_limit_reached"}:
         result["user_message"] = (
             "The monthly AI budget has been reached. Contact an admin to request an increased budget."
@@ -661,6 +663,8 @@ _PERSISTED_ERROR_MESSAGES = {"DatabaseBusyError": DATABASE_BUSY_MESSAGE, "NoChat
 
 
 def error_part_content(error_type: str) -> str:
+    if error_type in {"BudgetLimitReached", "UserBudgetLimitReached", "RunBudgetReached"}:
+        return f"**Error**: {classify_agent_chat_error(error_type=error_type)['user_message']}"
     # Only persist public copy here. Exception messages can contain provider or database details.
     return f"**Error**: {_PERSISTED_ERROR_MESSAGES.get(error_type, 'Agent run failed.')}"
 

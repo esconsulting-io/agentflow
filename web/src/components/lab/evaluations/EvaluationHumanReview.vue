@@ -6,8 +6,8 @@ import { AcornText } from "../../AcornTypography";
 import type { ReviewApi } from "../../../lib/evaluations/contracts";
 
 
-const props = defineProps<{ api: ReviewApi; run: string; judge: string; blind?: boolean }>();
-const emit = defineEmits<{ saved: [] }>();
+const props = defineProps<{ api: ReviewApi; run: string; judge: string; blind?: boolean; collect?: boolean }>();
+const emit = defineEmits<{ saved: [verdict: "pass" | "fail"] }>();
 const controller = new AbortController();
 const { signal } = controller;
 onBeforeUnmount(() => controller.abort());
@@ -32,11 +32,12 @@ async function load() {
 async function save() {
   const verdict = choice.value;
   if (busy.value || (verdict !== "pass" && verdict !== "fail")) return;
+  if (props.collect) return emit("saved", verdict);
   busy.value = true;
   try {
     current.value = await props.api.save(props.run, props.judge, { verdict, expected_revision: current.value?.revision ?? 0 }, signal);
     editing.value = false;
-    emit("saved");
+    emit("saved", verdict);
   } catch {
     editing.value = false;
     error.value = "Couldn’t confirm the save. Reload the review to check.";
@@ -61,7 +62,7 @@ async function save() {
           </AcornRadioGroup>
           <div>
             <AcornButton v-if="!blind" size="sm" variant="ghost"><button type="button" :disabled="busy" @click="editing = false">Cancel</button></AcornButton>
-            <AcornButton size="sm"><button type="button" :disabled="busy || !choice || choice === current?.verdict" @click="save">Save review</button></AcornButton>
+            <AcornButton size="sm"><button type="button" :disabled="busy || !choice || choice === current?.verdict" @click="save">{{ collect ? 'Next' : 'Save review' }}</button></AcornButton>
           </div>
         </template>
         <template v-else>

@@ -990,6 +990,9 @@ test('signed-in Chat loads real SDK history, sends a new conversation and reopen
 
 test('focused Chat sends and reopens a conversation without fetching the chat list', async ({ context, page }) => {
  const wire = sdkChatApi();
+ const model = 'openai/gpt-5.4-mini';
+ Object.assign(wire.base.core.roots[0]!, { llm_config: { model } });
+ setCreationModels(wire.base.core.state, [{ ...modelInfo(model, { name: 'GPT-5.4 mini' }), provider: 'openai' }]);
  const { close } = await connectLiveChat(context, page, wire, '/chat/conversations?layout=focused');
  cleanup.push(close);
  const editor = await waitForChatComposer(page);
@@ -1004,8 +1007,14 @@ test('focused Chat sends and reopens a conversation without fetching the chat li
  await expect.poll(() => new URL(page.url()).searchParams.get('conversation')).toBe(saved);
  expect(wire.calls.filter(call => call.method === 'POST' && call.path.endsWith('/chat'))).toHaveLength(1);
 
+ const timeline = page.waitForResponse(response => response.url().includes(`/conversations/${saved}/timeline`));
+ await page.route('**/api/v1/agents{,?*}', async route => {
+  await timeline;
+  await route.fallback();
+ });
  await page.reload();
  await expect(page.getByText('Start a focused conversation', { exact: true })).toBeVisible();
+ await expect(page.getByRole('button', { name: 'Model: GPT-5.4 Mini', exact: true })).toBeVisible();
  await expect(page.getByText('Hello from Core', { exact: true })).toBeVisible();
  await expect(list).toHaveCount(0);
  expect(wire.calls.filter(call => call.method === 'GET' && call.path === '/api/v1/conversations')).toEqual([]);

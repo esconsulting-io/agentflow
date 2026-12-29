@@ -6,8 +6,8 @@ import { AcornButton, AcornText, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import { formatModelName } from "../../../lib/model-display";
 import type { ReviewApi, Run } from "../../../lib/evaluations/contracts";
 import { formatRatio, setTitle } from "./evaluation-format";
-const props = defineProps<{ link: (path: string) => string; api: ReviewApi; run: Run; owner: boolean; busy: boolean }>();
-const emit = defineEmits<{ blind: []; reserved: [] }>();
+const props = defineProps<{ canPrepare: boolean; link: (path: string) => string; api: ReviewApi; run: Run; owner: boolean; busy: boolean }>();
+const emit = defineEmits<{ blind: []; reserved: []; improve: [id: string] }>();
 const confirming = ref(false);
 const source = ref<HTMLElement | null>(null);
 function requestHoldout(event: MouseEvent) { source.value = event.currentTarget as HTMLElement; confirming.value = true; }
@@ -17,12 +17,17 @@ const failed = ref(false);
 const reserving = ref(false);
 const saved = ref("");
 const reserveError = ref("");
-async function reserve() {
+async function reserve(split: "development" | "holdout" = "holdout") {
   confirming.value = false;
   if (!props.api.reserve || reserving.value || saved.value) return;
   reserving.value = true;
   reserveError.value = "";
   try {
+    if (split === "development" && props.api.prepare) {
+      const set = await props.api.prepare(props.run.id, split, controller.signal);
+      emit("improve", set.id);
+      return;
+    }
     saved.value = setTitle(await props.api.reserve(props.run.id, controller.signal));
     emit("reserved");
   } catch (error) {
@@ -62,7 +67,10 @@ void load();
       <div v-if="group.confusion_matrix.judge_fail_human_pass">False failures: {{ group.confusion_matrix.judge_fail_human_pass }}</div>
       <template v-if="!saved && !run.is_holdout && canImprove && result && index === result.groups.length - 1">
         <AcornStack direction="inline" gap="--acorn-space-sm">
-          <AcornButton variant="secondary" size="sm">
+          <AcornButton v-if="canPrepare" variant="secondary" size="sm">
+            <button type="button" :disabled="reserving || busy" @click="reserve('development')">Improve judge</button>
+          </AcornButton>
+          <AcornButton v-else variant="secondary" size="sm">
             <a :href="link(`/chat/conversations?layout=focused&judgeRun=${run.id}`)">Improve judge in chat</a>
           </AcornButton>
           <AcornButton v-if="owner && api.reserve && result?.can_reserve" variant="secondary" size="sm" :loading="reserving">
@@ -71,7 +79,7 @@ void load();
         </AcornStack>
         <EvaluationConfirmation :open="confirming" title="Reserve reviews for testing?"
           message="Save these verdicts for a separate judge test. The improver won’t see these reviews or the original question sets."
-          confirm="Reserve reviews" cancel="Cancel" :source="source" @accept="reserve" @dismiss="confirming = false" />
+          confirm="Reserve reviews" cancel="Cancel" :source="source" @accept="reserve()" @dismiss="confirming = false" />
         <AcornText v-if="reserveError" size="sm"><p role="alert">{{ reserveError }}</p></AcornText>
       </template>
     </dd>

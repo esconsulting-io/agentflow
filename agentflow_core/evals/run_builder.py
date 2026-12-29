@@ -263,8 +263,10 @@ async def reject_reused_validation_questions(
     source_evaluation: dict[str, Any] | None,
 ) -> None:
     """Refuse a validation run that repeats a question its compared runs already asked."""
+    splits = {q.turns[0].get("review_split") for q in question_rows}
+    if "holdout" in splits and len(splits) > 1:
+        raise ValueError("Run validation questions separately from development questions.")
     if any(q.turns[0].get("reviewed_turn_count") for q in question_rows):
-        splits = {q.turns[0].get("review_split") for q in question_rows}
         if len(splits) != 1 or not all(q.turns[0].get("reviewed_turn_count") for q in question_rows):
             raise ValueError("Use one judge dataset split per run, separate from agent questions.")
         split = next(iter(splits))
