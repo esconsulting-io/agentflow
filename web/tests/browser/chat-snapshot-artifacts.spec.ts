@@ -62,8 +62,10 @@ for (const { type, sample } of cases) {
           ({ name, kind: 'Dimension', definition: name === 'Region' ? 'Assigned territory' : name + ' on the order' })));
       }
     }
+    const scrollable = type === 'record_list' || type === 'record_review';
+    if (scrollable) await page.setViewportSize({ width: 375, height: 820 });
+    if (type === 'record_review') example_data.rows[0].record = 'Cedar Health';
     if (type === 'record_list') {
-      await page.setViewportSize({ width: 375, height: 820 });
       const fields = { Team: 'Engineering', Status: 'In progress', Review: 'September 15' };
       example_data.columns.push(...Object.keys(fields).map(key => ({ key, label: key })));
       Object.assign(example_data.rows[0], fields);
@@ -83,19 +85,21 @@ for (const { type, sample } of cases) {
     try {
       await waitForChatComposer(page);
       const view = page.locator('[data-acorn-chat-inline-media]');
-      if (type === 'record_list') {
+      if (scrollable) {
         const port = view.locator('acorn-table');
-        await expect(port.getByText('Prototype')).toBeInViewport();
+        const firstCell = port.getByText(type === 'record_list' ? 'Prototype' : 'Cedar Health', { exact: true });
+        await expect(firstCell).toBeInViewport();
         await expect(view.getByRole('button', { name: /^Show all columns/ })).toHaveCount(0);
         await expect(port).toHaveAttribute('data-acorn-table-scroll-fades', 'right');
         await port.evaluate(el => { el.scrollLeft = (el.scrollWidth - el.clientWidth) / 2; });
         await expect(port).toHaveAttribute('data-acorn-table-scroll-fades', 'left right');
         await port.evaluate(el => { el.scrollLeft = el.scrollWidth; });
         await expect(port).toHaveAttribute('data-acorn-table-scroll-fades', 'left');
-        await expect(port.getByText('September 15')).toBeInViewport({ ratio: 1 });
+        if (type === 'record_review') await expect(port.getByText('Central')).toBeInViewport();
+        await expect(port.getByText(type === 'record_list' ? 'September 15' : 'West', { exact: true })).toBeInViewport({ ratio: 1 });
         await page.setViewportSize({ width: 1440, height: 900 });
         await port.evaluate(el => { el.scrollLeft = 0; });
-        await expect(port.getByText('Prototype')).toBeInViewport();
+        await expect(firstCell).toBeInViewport();
         await expect.poll(() => port.evaluate(el => el.hasAttribute('data-acorn-table-scroll-fades') === (el.scrollWidth > el.clientWidth))).toBe(true);
         return;
       }
