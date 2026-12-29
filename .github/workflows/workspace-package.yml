@@ -23,7 +23,6 @@ defaults:
 
 jobs:
   changes:
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -35,13 +34,14 @@ jobs:
           sparse-checkout: .github/actions
           fetch-depth: 2
       - id: diff
+        if: github.event_name == 'pull_request'
         uses: ./.github/actions/code-changed
         with:
           non-code: "!(web/*|LICENSE|NOTICE|.github/workflows/workspace-package.yml|.github/actions/install-web-dependencies/*|.github/actions/code-changed/*)"
 
   verify:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.web != 'false' }}
+    if: ${{ needs.changes.outputs.web != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     outputs:
