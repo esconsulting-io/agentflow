@@ -160,10 +160,14 @@ for (const { type, sample } of cases) {
           await expect(view.getByText('March report')).toBeVisible();
         } else {
           await expect(view.getByRole('heading', { name: 'Cedar Labs' })).toBeVisible();
+          await page.setViewportSize({ width: 360, height: 820 });
+          await expect(view.getByRole('columnheader')).toHaveCount(1);
+          await expect.poll(() => view.locator('acorn-table').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
           await view.getByRole('searchbox', { name: 'Search evidence' }).fill('ledger');
           const match = view.locator('tbody tr');
           await expect(match).toHaveCount(1);
           await expect(match).toContainText('Overdue invoices');
+          await expect(match.getByText('Billing ledger')).toBeVisible();
           await expect(match.getByText('0', { exact: true })).toBeVisible();
         }
         return;
