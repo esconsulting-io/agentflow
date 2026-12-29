@@ -77,3 +77,15 @@ async def test_reverse_horizontal_fill_rebases_quoted_references():
     )
     assert content["sheets"][1]["cells"]["B1"]["formula"] == "='Unit costs'!B$2*10"
     assert content["calculation"]["sheets"][1]["cells"]["B1"]["value"] == 20
+
+
+async def test_identifiers_cannot_be_silently_rounded_in_excel():
+    identifier = 12345678901234567
+    cell = {"value": identifier}
+    data = {"title": "Orders", "sheets": [{"name": "Orders", "cells": {"A1": cell}}]}
+    with pytest.raises(SpreadsheetCalculationError, match="as text"):
+        await prepare_spreadsheet(data)
+    cell["value"] = str(identifier)
+    saved = await prepare_spreadsheet(data)
+    file = load_workbook(BytesIO(base64.b64decode(saved["calculation"]["xlsx_base64"])))
+    assert file.active["A1"].value == str(identifier)

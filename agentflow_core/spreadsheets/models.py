@@ -35,6 +35,13 @@ class CellPresentation(_Model):
 class ValueCell(CellPresentation):
     value: Scalar
 
+    @field_validator("value")
+    @classmethod
+    def exact_integer(cls, value: Scalar) -> Scalar:
+        if isinstance(value, int) and abs(value) > 2**53 - 1:
+            raise ValueError("Supply integers outside the safe range as text to preserve every digit.")
+        return value
+
 
 class FormulaCell(CellPresentation):
     formula: str = Field(min_length=2, max_length=4096, pattern=r"^=")
