@@ -12,6 +12,22 @@ from agentflow_core.evals.run_requests import EvaluationJudgeCreateRequest
 from agentflow_core.llm.reasoning import ReasoningConfig
 
 
+class EvaluationRequestLookup(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: str | None
+    cancel_requested: bool
+    owner_user_id: str
+    tenant_name: str
+    authority_sha256: str
+
+
+class ReviewSetRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    split: Literal["development", "holdout"]
+    ai_labels: dict[str, Literal["pass", "fail"]] | None = None
+
+
 class EvaluationJudgeResponse(BaseModel):
     """The judge model and reasoning every judge attempt of a run dispatches with, reruns included."""
 

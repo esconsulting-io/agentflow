@@ -108,6 +108,7 @@ async def test_the_improver_receives_exactly_its_tools_and_prompt_blocks(improve
         "inspect_evaluation",
         "launch_eval_run",
         "load_artifact_spec",
+        "load_skill",
         "message_agent",
         "prepare_judge_evaluation",
         "python_analysis",
