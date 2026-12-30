@@ -32,7 +32,6 @@ let focusRequest = 0;
 function focusHeading() {
   const title = heading.value;
   if (!title) return;
-  // Focusing a clipped Acorn heading opens its tooltip over the verdict.
   const target = headerGroup.value && title.scrollWidth > title.clientWidth ? headerGroup.value : title;
   target.focus({ preventScroll: true });
 }
