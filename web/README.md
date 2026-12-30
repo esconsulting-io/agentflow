@@ -4,6 +4,10 @@ A standalone AgentFlow Admin app built with Vue and the Acorn Vue component bind
 
 The Cloudflare Worker serves the app and exposes browser-safe runtime configuration plus an AgentFlow API proxy. Live Agents reads and supported saves use `@es-agentflow/sdk` through that proxy. The app does not start live sign-in or connect to a tenant in preview mode.
 
+## Install the packaged app
+
+The [Admin package](admin-package/README.md) provides the compiled app, Node server and bundled SDK as one npm installation. To build a local candidate from a full checkout, run `pnpm pack:admin` in `web/` after a frozen install. Pass the printed tarball path to `pnpm test:admin-package` to verify it in an isolated consumer.
+
 The public Core SDK supplies the HTTP client, streaming operations, and generated wire types.
 Standalone owns the response checks in `src/lib/responses/`. These preserve the UI's existing handling of dates,
 saved revisions, missing fields, and structured errors. The checks were ported from the previously installed

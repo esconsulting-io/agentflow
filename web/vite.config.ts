@@ -35,7 +35,7 @@ export default defineConfig(({ mode, command }) => {
     client: { build: { outDir: "dist/node/client" } },
     ssr: {
       resolve: { noExternal: true as const },
-      build: { outDir: "dist/node/server", copyPublicDir: false, rolldownOptions: { input: "server/node.ts", output: { entryFileNames: "node.mjs" } } },
+      build: { outDir: "dist/node/server", copyPublicDir: false, rolldownOptions: { input: { node: "server/node.ts", admin: "server/admin.ts" }, output: { entryFileNames: "[name].mjs" } } },
     },
   } } : !local ? { environments: {
     worker: { build: { sourcemap: true } },
