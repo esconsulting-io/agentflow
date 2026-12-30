@@ -67,10 +67,10 @@ function chooseReasoning(event: CustomEvent<ModelPickerSettingChangeRequestDetai
 </script>
 
 <template>
-  <fieldset data-acorn-fieldset :disabled="disabled" :aria-describedby="notice ? noticeId : undefined">
+  <fieldset data-acorn-model-picker-presentation="menu" data-acorn-fieldset :disabled="disabled" :aria-describedby="notice ? noticeId : undefined">
     <legend class="sr-only">{{ label ?? "Candidate model and reasoning" }}</legend>
     <AcornFormField :label="label ?? 'Model and reasoning'">
-      <AcornModelPicker presentation="menu" ref="picker" :options="choices" :value="pickerValue"
+      <AcornModelPicker ref="picker" :options="choices" :value="pickerValue"
         :reasoning-effort-options="reasoningChoices" :reasoning-effort="reasoning || null"
         @model-picker-change-request="chooseModel" @model-picker-reasoning-effort-change-request="chooseReasoning" />
     </AcornFormField>
