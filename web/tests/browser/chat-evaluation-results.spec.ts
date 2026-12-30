@@ -1,3 +1,4 @@
+import { createUiReviewCapture, createUiReviewProbes } from '../../vendor/bugspray-ui-review/probes/bugspray-probes.mjs';
 import { expect, test } from '@playwright/test';
 import { savedChatId, sdkChatApi } from '../fixtures/sdk-chat-api';
 import { connectLiveChat, waitForChatComposer } from './chat-live-fixture';
@@ -10,7 +11,7 @@ const candidates = [
   { label: 'revised_prompt', model_id: 'openai/gpt-5.4', cost: 0.03, seconds: 4.8, passed: 18 },
 ];
 
-for (const mode of ['standard', 'agreement', 'retry', 'empty']) {
+for (const mode of ['standard', 'agreement', 'retry', 'empty', 'saved baseline', 'multiple']) {
   test('chat evaluation results · ' + mode, async ({ context, page }) => {
     const wire = sdkChatApi();
     wire.artifactTypes.set('evaluation_results', 'inline');
@@ -25,8 +26,11 @@ for (const mode of ['standard', 'agreement', 'retry', 'empty']) {
     const fetch = wire.fetcher;
     const agreement = mode === 'agreement';
     let retry = mode === 'retry';
-    const configs = mode === 'empty' ? [] : candidates;
+    const configs = mode === 'empty' ? [] : [...candidates];
+    if (mode === 'multiple') configs.push({ ...candidates[1]!, label: 'other' });
+    if (mode === 'saved baseline') configs[1] = { ...candidates[1]!, cost: 0 };
     const summary = {
+      ...(mode === 'saved baseline' ? { source_evaluation: { baseline_candidate_position: 1, session_id: 's1', run_id: 'original' } } : {}),
       id, name: 'Support response quality', owner_user_id: 'reviewer', status: 'completed', created_at: now, updated_at: now,
       question_set_ids: ['support'], max_cost_usd: null, judge: { model_id: 'judge', reasoning: { mode: 'default' } },
       first_question: 'Where is the handbook?', question_count: 1, candidate_attempt_count: configs.length, completed_candidate_attempt_count: configs.length,
@@ -78,17 +82,28 @@ for (const mode of ['standard', 'agreement', 'retry', 'empty']) {
         return;
       }
       const table = view.getByRole('table');
-      await expect(table.getByText(agreement ? 'Agreement' : 'Pass rate')).toBeVisible();
-      await expect(table.getByRole('columnheader', { name: 'Model' })).toBeVisible();
-      const baseline = table.getByRole('row', { name: /Baseline/ });
-      await expect(baseline.getByRole('rowheader')).toHaveText('Baseline');
-      await expect(baseline.getByRole('cell', { name: 'GPT-5.4 Mini', exact: true })).toBeVisible();
-      await expect(baseline).toContainText('80%');
-      await expect(table.getByRole('row', { name: /Revised/ })).toContainText('4.8 s');
+      if (mode === 'multiple') {
+        await expect(table.getByRole('rowheader')).toHaveCount(3);
+        await expect(table.getByRole('columnheader', { name: 'Model' })).toBeVisible();
+        return;
+      }
+      if (mode === 'saved baseline') {
+        await expect(table.getByRole('row', { name: /Judged accuracy/ }).getByRole('cell')).toHaveText(['90%', '80%', '−10 pp']);
+        await expect(table.getByRole('row', { name: /Cost/ }).getByRole('cell')).toHaveText(['$0.00', '$0.008', '—']);
+        return;
+      }
+      await expect(table.getByRole('columnheader')).toHaveText(['Metric', 'Baseline', 'Candidate', 'Change']);
+      const score = table.getByRole('row', { name: agreement ? /Agreement/ : /Judged accuracy/ });
+      await expect(score.getByRole('cell')).toHaveText(agreement ? ['80% (16/20)', '90% (18/20)', '+10 pp'] : ['80%', '90%', '+10 pp']);
+      await expect(table.getByRole('row', { name: /Cost/ }).getByRole('cell')).toHaveText(['$0.008', '$0.03', '+275%']);
+      await expect(table.getByRole('row', { name: /Latency/ }).getByRole('cell')).toHaveText(['2.4 s', '4.8 s', '+100%']);
+      if (agreement) await expect(table.getByRole('row', { name: /False failures/ }).getByRole('cell')).toHaveText(['3', '1', '−2']);
       await page.setViewportSize({ width: 375, height: 900 });
       await expect(table).toBeHidden();
+      await expect(view.getByText('+10 pp', { exact: true }).filter({ visible: true })).toBeVisible();
+      const probes = createUiReviewProbes(createUiReviewCapture(page, page.url(), 'Evaluation comparison'), 250);
+      await probes.run('no-horizontal-overflow', { workspace: page.locator('html'), width: 375 });
       await expect(view.getByRole('heading', { name: 'Baseline', exact: true })).toBeVisible();
-      await expect(view.getByText('GPT-5.4 Mini', { exact: true }).filter({ visible: true })).toBeVisible();
       const cost = view.getByText('$0.008', { exact: true }).filter({ visible: true });
       await expect(cost).toBeVisible();
       await expect.poll(() => cost.evaluate(el => {

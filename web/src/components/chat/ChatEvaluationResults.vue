@@ -5,14 +5,14 @@ import {
   AcornLoadingIndicator, AcornStack, AcornTable, AcornText,
 } from '@es-agentflow/acorn-ui-vue';
 import type { ChatQuestionSetContext } from '../../lib/chat-question-set';
-import { candidateStats, type CandidateStats } from '../../lib/evaluations/analysis';
+import { baselinePosition, candidateStats, type CandidateStats } from '../../lib/evaluations/analysis';
 import { evaluationsPath } from '../../lib/evaluations/contracts';
 import { formatModelName } from '../../lib/model-display';
 import { partialCost, formatRatio, formatSeconds, formatUsd, displayLabel, evaluationTitle } from '../lab/evaluations/evaluation-format';
 import AppIcon from '../AppIcon.vue';
 
 const props = defineProps<{ runId: string; context: ChatQuestionSetContext }>();
-const result = shallowRef<{ name: string; partialCost: string | null; stats: CandidateStats[]; labels: Map<number,string>; agreement: boolean }>();
+const result = shallowRef<{ name: string; baseline: number; partialCost: string | null; stats: CandidateStats[]; labels: Map<number,string>; agreement: boolean }>();
 const metric = computed(() => result.value?.agreement ? 'Agreement' : 'Matched passes');
 const matched = computed(() => result.value?.stats[0]?.report.matched);
 const summary = computed(() => {
@@ -53,41 +53,78 @@ watch(() => [props.runId, props.context.repository.key, retry.value], async (_, 
     }
     if (!request.signal.aborted) result.value = {
       name: 'name' in run && typeof run.name === 'string' && run.name.trim() ? evaluationTitle(run.name) : 'Evaluation results',
+      baseline: baselinePosition(run),
       partialCost: partialCost(report.total_cost), stats: candidateStats(run, report), labels,
       agreement: run.questions.length > 0 && run.questions.every(q => 'reviewed_turn_count' in q.turns[0]!),
     };
   } catch { if (!request.signal.aborted) failed.value = true; }
 }, { immediate: true });
 
-function comparison(item: CandidateStats, agreement: boolean) {
+type Measure = { label: string; value: string | number; raw: number | null; unit: 'pp' | '%' | 'count' };
+
+function change({ raw: base, unit }: Measure, value: number | null) {
+  if (base === null || value === null || (unit === '%' && base === 0)) return '—';
+  const difference = value - base;
+  const delta = unit === '%' ? difference / base * 100 : unit === 'pp' ? difference * 100 : difference;
+  const magnitude = Math.abs(delta).toLocaleString(undefined, { maximumFractionDigits: unit === 'pp' ? 1 : 0 });
+  const sign = magnitude === '0' ? '' : delta < 0 ? '−' : '+';
+  const suffix = { pp: ' pp', '%': '%', count: '' };
+  return sign + magnitude + suffix[unit];
+}
+
+function comparison(item: CandidateStats, agreement: boolean): Measure[] {
   const matched = item.report.matched;
-  let score = '—';
-  if (matched?.scored) {
-    score = item.planned !== null && matched.scored < item.planned
-      ? `${matched.passed}/${matched.scored} passed (${matched.scored}/${item.planned} scored)`
-      : `${formatRatio(matched.passed / matched.scored)} (${matched.passed}/${matched.scored})`;
-  } else if (!matched && !agreement) {
-    score = formatRatio(item.accuracy);
+  const accuracy = matched?.scored ? matched.passed / matched.scored : matched || agreement ? null : item.accuracy;
+  let score = formatRatio(accuracy);
+  if (matched?.scored && item.planned !== null && matched.scored < item.planned) {
+    score = `${matched.passed}/${matched.scored} passed (${matched.scored}/${item.planned} scored)`;
+  } else if (matched?.scored && agreement) {
+    score += ` (${matched.passed}/${matched.scored})`;
   }
-  return [
-    { label: agreement ? 'Agreement' : 'Pass rate', value: score },
-    ...(agreement ? [
-      { label: 'False passes', value: matched?.scored ? matched.false_passes ?? '—' : '—' },
-      { label: 'False failures', value: matched?.scored ? matched.false_failures ?? '—' : '—' },
-    ] : []),
-    { label: 'Cost per attempt', value: formatUsd(item.costPerAttempt) },
-    { label: 'Avg. time', value: formatSeconds(item.latencyMean) },
-  ];
+  const metrics: Measure[] = [{ label: agreement ? 'Agreement' : 'Judged accuracy', value: score, raw: accuracy, unit: 'pp' }];
+  if (agreement) {
+    const count = (label: string, value?: number | null) => {
+      const raw = matched?.scored ? value ?? null : null;
+      metrics.push({ label, value: raw ?? '—', raw, unit: 'count' });
+    };
+    count('False passes', matched?.false_passes);
+    count('False failures', matched?.false_failures);
+  }
+  metrics.push(
+    { label: 'Cost per attempt', value: formatUsd(item.costPerAttempt), raw: item.costPerAttempt, unit: '%' },
+    { label: 'Latency', value: formatSeconds(item.latencyMean), raw: item.latencyMean, unit: '%' },
+  );
+  return metrics;
 }
 
 const rows = computed(() => {
   const run = result.value;
   return run?.stats.map(item => ({
     id: item.id,
+    position: item.position,
     label: run.labels.get(item.position),
     model: item.modelId ? formatModelName(item.modelId) : null,
     metrics: comparison(item, run.agreement),
   })) ?? [];
+});
+const pair = computed(() => {
+  if (rows.value.length !== 2) return;
+  const baseline = rows.value.find(row => row.position === result.value?.baseline);
+  const candidate = rows.value.find(row => row !== baseline);
+  if (!baseline || !candidate) return;
+  return baseline.metrics.map((metric, index) => {
+    const other = candidate.metrics[index]!;
+    return { label: metric.label, baseline: metric.value, candidate: other.value,
+      change: change(metric, other.raw) };
+  });
+});
+const narrowRows = computed(() => {
+  if (!pair.value) return rows.value;
+  const metrics = pair.value;
+  return (['baseline', 'candidate', 'change'] as const).map(key => ({
+    id: key, label: displayLabel(key), model: null,
+    metrics: metrics.map(metric => ({ label: metric.label, value: metric[key] })),
+  }));
 });
 </script>
 
@@ -106,11 +143,25 @@ const rows = computed(() => {
       </AcornStack>
       <AcornLoadingIndicator v-else-if="!result" variant="spinner" aria-label="Loading results" />
       <AcornEmptyState v-else-if="!rows.length" :value="{ heading: 'No results yet.', headingLevel: 4 }" />
-      <AcornStack v-else class="results" :class="{ agreement: result.agreement }">
-        <AcornText v-if="summary" size="sm"><p>{{ summary }}</p></AcornText>
+      <AcornStack v-else class="results" :class="{ agreement: result.agreement && !pair }">
+        <AcornText v-if="summary && (!pair || !matched?.scored || matched.excluded)" size="sm"><p>{{ summary }}</p></AcornText>
         <div class="wide">
           <AcornTable :density="result.agreement ? 'compact' : 'default'" row-dividers="all">
-            <table aria-label="Evaluation results">
+            <table v-if="pair" aria-label="Evaluation results">
+              <thead><tr>
+                <th scope="col">Metric</th>
+                <th scope="col" data-acorn-table-numeric><div class="number">Baseline</div></th>
+                <th scope="col" data-acorn-table-numeric><div class="number">Candidate</div></th>
+                <th scope="col" data-acorn-table-numeric><div class="number">Change</div></th>
+              </tr></thead>
+              <tbody>
+                <tr v-for="metric in pair" :key="metric.label">
+                  <th scope="row">{{ metric.label }}</th>
+                  <td v-for="key in (['baseline', 'candidate', 'change'] as const)" :key="key" data-acorn-table-numeric><div class="number">{{ metric[key] }}</div></td>
+                </tr>
+              </tbody>
+            </table>
+            <table v-else aria-label="Evaluation results">
               <thead><tr>
                 <th scope="col">Candidate</th>
                 <th scope="col">Model</th>
@@ -128,7 +179,7 @@ const rows = computed(() => {
         </div>
         <div class="narrow">
           <AcornStack>
-            <AcornStack v-for="row in rows" :key="row.id" class="candidate">
+            <AcornStack v-for="row in narrowRows" :key="row.id" class="candidate">
               <AcornHeading size="md"><h4>{{ row.label }}</h4></AcornHeading>
               <AcornText v-if="row.model" size="sm" tone="secondary"><span>{{ row.model }}</span></AcornText>
               <AcornInformationList separators="none">

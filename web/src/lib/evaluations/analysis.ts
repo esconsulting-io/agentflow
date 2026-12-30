@@ -95,6 +95,10 @@ export function judgeAgreement({ report, counts, judged }: CandidateStats) {
   };
 }
 
+export function baselinePosition(run: Run) {
+  return run.source_evaluation?.baseline_candidate_position ?? 0;
+}
+
 export function candidateStats(run: Run, report: Report): CandidateStats[] {
   const byPosition = new Map<number, Attempt[]>();
   const current = new Set(run.questions.flatMap(q => latestAttempts(q.candidate_attempts)));
@@ -141,7 +145,7 @@ export function candidateStats(run: Run, report: Report): CandidateStats[] {
     const judged = counts.pass + counts.fail;
     const summary = run.trial_summary?.status === "available" ? run.trial_summary : null;
     const comparison = summary?.candidates.find(c => c.candidate_position === candidate.candidate_position);
-    const baseline = run.source_evaluation?.baseline_candidate_position ?? 0;
+    const baseline = baselinePosition(run);
     const bounds = comparison ?? (attempts.some(a => a.attempt_number > 1) ? undefined :
       run.repetition_summary?.candidates.find(c => c.candidate_position === candidate.candidate_position));
     const questionCount = summary?.question_count ?? run.repetition_summary?.question_count;

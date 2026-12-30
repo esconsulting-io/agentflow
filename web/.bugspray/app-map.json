@@ -12637,6 +12637,43 @@
       "declaredIn": "src/lib/routed-views.ts"
     },
     {
+      "id": "chat-evaluation-comparison",
+      "name": "Evaluation results",
+      "kind": "table",
+      "view": "/chat/conversations",
+      "files": [
+        "src/components/chat/ChatEvaluationResults.vue"
+      ],
+      "facts": {
+        "source": "saved-run-report",
+        "placement": "inline-chat"
+      },
+      "modes": [
+        {
+          "id": "pair",
+          "name": "Compare two setups",
+          "facts": {
+            "columns": "metric-baseline-candidate-change"
+          }
+        },
+        {
+          "id": "configurations",
+          "name": "Review configurations",
+          "facts": {
+            "rows": "one-per-configuration"
+          }
+        },
+        {
+          "id": "narrow",
+          "name": "Read results on mobile",
+          "facts": {
+            "layout": "information-list"
+          }
+        }
+      ],
+      "declaredIn": "src/lib/routed-views.ts"
+    },
+    {
       "id": "chat-spreadsheet-artifact",
       "name": "Spreadsheet artifact",
       "kind": "table",
