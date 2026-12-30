@@ -55,7 +55,7 @@ async def test_artifact_default_for_an_unregistered_agent_fails_bootstrap_before
 @pytest.mark.usefixtures("owned_tenant")
 async def test_grants_for_an_agent_without_a_tenant_row_are_skipped_and_the_rest_land(contributions, monkeypatch):
     contributions.register_agent_artifact_defaults("MainAgent", ["saved_file"])
-    contributions.register_agent_artifact_defaults("ResearchAgent", ["python_execution_result"])
+    contributions.register_agent_artifact_defaults("ResearchAgent", ["code_execution_result"])
     db = await get_database()
     async with db.async_session_factory() as session:
         await session.execute(
@@ -85,7 +85,7 @@ async def test_grants_for_an_agent_without_a_tenant_row_are_skipped_and_the_rest
                     "JOIN agents ON agents.id = agent_artifacts.agent_id WHERE agent_artifacts.artifact_id = "
                     "ANY(CAST(:ids AS uuid[]))"
                 ),
-                {"ids": [artifact_id_for("saved_file"), artifact_id_for("python_execution_result")]},
+                {"ids": [artifact_id_for("saved_file"), artifact_id_for("code_execution_result")]},
             )
         ).all()
     assert [tuple(row) for row in granted] == [("MainAgent", True)]

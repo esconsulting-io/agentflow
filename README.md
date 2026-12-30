@@ -67,7 +67,7 @@ Every request flows through a single, auditable pipeline from client surfaces to
 | Layer | What AgentFlow Ships Out of the Box |
 |---|---|
 | **Multi-Agent Orchestration** | Root agent + specialist sub-agents (`MainAgent`, `DefaultSubAgent`, `ResearchAgent`, `SlackAgent`, `ResourceAuthorAgent`, `EvalImproverAgent`, `EvaluationJudgeAgent`, `ModelCouncilAgent`) with strict capability boundaries, synchronous or background delegation, and single-owner root turns. |
-| **Sandboxed Code Execution** | **SugarBun** JS/TS runtime for custom tenant tools and toolkits (JSDoc schema parsing, worker pooling, 10-host FQDN network allowlist) plus **Pyodide (Python 3.14 wasm32)** for `python_analysis` / `python_stats` with vendored `numpy` + `pandas` and zero network/write access. |
+| **Sandboxed Code Execution** | **SugarBun** JS/TS runtime for custom tenant tools and toolkits (JSDoc schema parsing, worker pooling, 10-host FQDN network allowlist) plus **Pyodide (Python 3.14 wasm32)** for `execute_code` / `python_stats` with vendored `numpy` + `pandas` and zero network/write access. |
 | **Rich Interactive Artifacts** | 27+ built-in artifact types (reports, magazines, formula-driven IronCalc spreadsheets, 8+ chart types, layered maps, static & animated HTML canvases, two-host xAI audio podcasts, draft plans) plus **A2MDX** custom artifacts (60 declarative components), button actions, and live view controls (`interact_artifact`). |
 | **Knowledge Bases, Vision & Citations** | Database-per-tenant `pgvector` hybrid search (semantic + keyword + reranking + contextual enrichment) across PDF, DOCX, PPTX, XLSX, HTML, images, and website crawls. Automatic PPTX slide rendering and ranking, `view_file` zoom inspection, and unified citations across KBs, web, attachments, and wiki. |
 | **Memory, Wiki & Context Hygiene** | Core & archival memory with pre-turn auto-recall and sleep-time curation; per-user Personal Markdown Wiki with 30-day version/trash retention and sleep-time curation; cache-aware batched tool-result eviction (**Hydration Retention**); summary & provider-native compaction; 10-category context inspection. |
@@ -90,7 +90,7 @@ AgentFlow is a general-purpose harness designed to power radically different pro
 | **White-Label Multi-Tenant SaaS Assistant** | Database-per-tenant isolation · Hierarchical scopes · Runtime session exchange · Custom A2MDX artifacts · Chat-only members |
 | **Enterprise Slack & Teams Knowledge Copilot** | Multi-bot Slack & Microsoft Teams · OIDC user self-linking · Personal Wiki & Memory · Human approvals · Bot budgets |
 | **Autonomous Long-Running Workflows** | Conversation Goals with evidence-backed criteria · `delay` / `wait_until` / `wait_for_any` · Background delegation events · Webhook callbacks |
-| **Sandboxed Data & Analytics Workbench** | Pyodide `python_analysis` (`numpy`/`pandas`) · IronCalc formula spreadsheets · Interactive charts & maps · SugarBun custom JS tools |
+| **Sandboxed Data & Analytics Workbench** | JavaScript and Python `execute_code` (`numpy`/`pandas`) · IronCalc formula spreadsheets · Interactive charts & maps · SugarBun custom JS tools |
 | **Continuous Agent Quality Engineering** | Agent Lab side-by-side comparisons · Repeated trials · Durable eval runs · Human judge calibration · Deterministic CI safety gate |
 | **Vertical Domain Platform** | `AgentFlowExtension` (`AgentFlowAPI`) · Isolated extension Postgres schemas · Scoped settings & secrets · Bundled content packs |
 

@@ -106,7 +106,7 @@ independent attachment policies. New source tools need an explicit disposition b
 | Wiki | `load_wiki`, `write_wiki`, `edit_wiki`, `move_wiki`, `delete_wiki` | Optional; existence of wiki content does not grant write operations. |
 | Research/web | `search_web`, `get_url_context` | Optional; no automatic network capability from an input URL. |
 | Creation/models | `generate_image`, `model_council` | Optional, retaining artifact and delegation contracts. |
-| Data analysis | `python_analysis`, `python_stats`, `forecast_timeseries` | Optional; `python_analysis` and `python_stats` code runs on Pyodide in the SugarBun sandbox with no host file, network, environment or subprocess access. `forecast_timeseries` runs fixed in-process exponential smoothing over a cached dataset. |
+| Data analysis | `execute_code`, `python_stats`, `forecast_timeseries` | Optional; `execute_code` and `python_stats` code runs on Pyodide in the SugarBun sandbox with no host file, network, environment or subprocess access. `forecast_timeseries` runs fixed in-process exponential smoothing over a cached dataset. |
 | General utilities | `calculator`, `search_youtube_videos`, `list_youtube_videos`, `get_youtube_transcript`, `ask_question`, `read_settings`, `edit_settings`, `read_budget_status` | Optional; interactive/client/auth rules remain enforced. |
 
 Tenant-created tools, imported MCP tools, toolkits, and extension tools keep their own catalogs and are never

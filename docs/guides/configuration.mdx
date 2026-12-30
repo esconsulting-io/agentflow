@@ -117,7 +117,7 @@ See [Authentication](/guides/authentication) and [Scopes & Access Control](/guid
 
 ## Sandboxes (SugarBun and Pyodide)
 
-Custom JavaScript/TypeScript tools and toolkits run in SugarBun (`sandbox_mode="sugarbun"`). `python_analysis` and `python_stats` run in single-use stateful Pyodide workers on SugarBun.
+Custom JavaScript/TypeScript tools and toolkits run in SugarBun (`sandbox_mode="sugarbun"`). `execute_code` runs Python or synchronous JavaScript on single-use SugarBun workers. Python and `python_stats` use Pyodide.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |

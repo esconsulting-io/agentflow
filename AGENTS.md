@@ -68,7 +68,7 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
  (`agentflow_core/tools/sandbox/sugarbun_*`); AgentFlow interprets JSDoc tags itself in `agentflow_core/tools/jsdoc_tool_parser.py`
  and owns worker pooling. The `sugarbun` wheel is not on PyPI: CI and the Dockerfile build it from the public
  `esconsulting-io/sugarbun` repo at the commit in `agentflow_core/sandbox/sugarbun.ref` (`--build-context sugarbun-source=...`). JavaScript
- tools use `sandbox_mode="sugarbun"`. `python_analysis` / `python_stats` run Pyodide on single-use stateful SugarBun
+ tools use `sandbox_mode="sugarbun"`. `execute_code` / `python_stats` run Pyodide on single-use stateful SugarBun
  workers (`agentflow_core/tools/sandbox/worker_pool.py`, `agentflow_core/sandbox/pyodide/runner.ts`) that read only the vendored Pyodide
  assets. Loading Pyodide takes about 1.5 seconds on Linux and over a minute on macOS, where JavaScriptCore interprets
  WebAssembly; set `SANDBOX_PYTHON_STARTUP_TIMEOUT_SECONDS` for local macOS runs.

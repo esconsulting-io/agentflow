@@ -28,7 +28,7 @@ CHAT_ONLY_SYSTEM_TOOLS = frozenset(
         "message_agent",
         "message_parent",
         "planning",
-        "python_analysis",
+        "execute_code",
         "python_stats",
         "read_artifact",
         "read_attachment",

@@ -1,9 +1,20 @@
+import { createUiReviewCapture, createUiReviewProbes } from '../../vendor/bugspray-ui-review/probes/bugspray-probes.mjs';
 import { expect, test, type Page } from '@playwright/test';
 import { savedChatId, sdkChatApi } from '../fixtures/sdk-chat-api';
 import { connectLiveChat } from './chat-live-fixture';
 
 const html = '<!doctype html><html><body><h1>Retention review</h1></body></html>';
 const turn = { round: 1, speaker: 'Risk reviewer', model: 'Review model', argument: 'Keep the conservative estimate.' };
+const executions = [
+  { type: 'code_execution_result', title: 'JavaScript execution', content: {
+    language: 'javascript', status: 'success', code: 'result = 6 * 7', stdout: 'Processed orders', result: 42,
+    execution_time: 0.24, error: null, stdout_truncated: false, dataset: { rows: 2, truncated: false },
+  } },
+  { type: 'code_execution_result', title: 'Python execution', content: {
+    language: 'python', status: 'error', code: 'result = 1 / 0', stdout: '', result: null,
+    execution_time: 1.2, error: 'ZeroDivisionError', stdout_truncated: false, dataset: null,
+  } },
+];
 const artifacts = [
   { type: 'python_execution_result', title: 'Python analysis', content: {
     status: 'success', code: 'print(42)', stdout: '42', result: { count: 42 }, execution_time: 0.24,
@@ -44,9 +55,11 @@ const artifacts = [
   } },
 ];
 
-function fixture(selected = artifacts) {
+function fixture(selected: (typeof artifacts | typeof executions)[number][] = artifacts) {
   const wire = sdkChatApi();
-  const markers = selected.map(({ title, type, content, displayMode }, index) => {
+  const markers = selected.map((item, index) => {
+    const { title, type, content } = item;
+    const displayMode = "displayMode" in item ? item.displayMode : undefined;
     wire.artifactTypes.set(type, displayMode ?? 'panel');
     const id = 'saved-artifact-' + index;
     wire.artifacts.set(id, {
@@ -420,3 +433,26 @@ test('standalone automation previews use only the saved artifact', async ({ cont
     expect(requests).toEqual([]);
   } finally { await close(); }
 });
+
+for (const width of [390, 1280]) {
+  test('code execution results show output, failure and source at ' + width, async ({ context, page }, info) => {
+    await page.setViewportSize({ width, height: 844 });
+    const { close } = await connectLiveChat(context, page, fixture(executions));
+    try {
+      for (const { title, content } of executions) {
+        await opener(page, title).click();
+        const panel = companion(page);
+        await expect(panel.getByText(content.error ?? content.stdout, { exact: true }).first()).toBeVisible();
+        const probes = createUiReviewProbes(createUiReviewCapture(page, page.url(), title), 200);
+        await probes.run('tab-content-gap', { tabs: panel.getByRole('tablist'), content: panel.locator('acorn-text p').first() });
+        await probes.run('no-horizontal-overflow', { workspace: page.locator('html'), width });
+        if (!content.error) await expect(panel.getByText('42', { exact: true }).first()).toBeVisible();
+        await page.screenshot({ path: info.outputPath(content.language + '-output.png') });
+        await panel.getByRole('tab', { name: title.split(' ')[0], exact: true }).click();
+        await expect(panel.locator('acorn-code-viewer[language="' + content.language + '"]')).toContainText(content.code);
+        await page.screenshot({ path: info.outputPath(content.language + '-source.png') });
+        await page.getByRole('button', { name: 'Close artifact', exact: true }).click();
+      }
+    } finally { await close(); }
+  });
+}

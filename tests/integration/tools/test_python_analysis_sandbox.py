@@ -1,8 +1,8 @@
-"""python_analysis / python_stats run real Python on Pyodide inside the SugarBun sandbox worker pool.
+"""execute_code / python_stats run real Python on Pyodide inside the SugarBun sandbox worker pool.
 
 Every test drives the registered tool functions through the real ``SandboxWorkerPool`` and a real SugarBun worker
-loading the vendored Pyodide assets, in a real tenant database where python_analysis saves each run as a
-``python_execution_result`` artifact. Cached datasets are served by replacing only the dataset read
+loading the vendored Pyodide assets, in a real tenant database where execute_code saves each run as a
+``code_execution_result`` artifact. Cached datasets are served by replacing only the dataset read
 (``resolve_dataset``) with in-memory ``ResolvedDataset`` values; ``tests/integration/test_data_bound_views.py``
 covers a dataset cached by a real agent turn.
 """
@@ -23,8 +23,8 @@ import pytest
 from agentflow_core.artifacts.artifact_service import ArtifactService
 from agentflow_core.artifacts.defaults import get_artifact_default, load_artifact_defaults
 from agentflow_core.bootstrap.resource_catalog import sync_resource_defaults
-from agentflow_core.bundled.tools.data import python_analysis as python_analysis_module
-from agentflow_core.bundled.tools.data.python_analysis import python_analysis, python_stats
+from agentflow_core.bundled.tools.data import execute_code as execute_code_module
+from agentflow_core.bundled.tools.data.execute_code import execute_code, python_stats
 from agentflow_core.context.tool_context import clear_context
 from agentflow_core.conversation_management.conversation_service import ConversationService
 from agentflow_core.database.connection import get_database
@@ -73,7 +73,7 @@ async def sandbox_tenant(processing_tenant):
     set_full_context_fixture(bearer_token=None, tenant_id=processing_tenant, user_id=user_id)
     try:
         load_artifact_defaults()
-        result_type = get_artifact_default("python_execution_result")
+        result_type = get_artifact_default("code_execution_result")
         assert result_type is not None
         await sync_resource_defaults(await get_database(), [], [result_type], {})
         conversation = await ConversationService.create_conversation(owner_user_id=user_id, title="Python analysis")
@@ -92,7 +92,7 @@ def cache(monkeypatch, sandbox_tenant):
         assert conversation_id == sandbox_tenant.conversation_id
         return datasets.get(cache_id)
 
-    monkeypatch.setattr(python_analysis_module, "resolve_dataset", resolve)
+    monkeypatch.setattr(execute_code_module, "resolve_dataset", resolve)
     return datasets
 
 
@@ -145,7 +145,8 @@ async def test_pandas_numpy_analysis_over_a_cached_dataset_returns_correct_resul
         {"region": "string", "amount": "numeric", "sold_on": "temporal"},
     )
 
-    response = await python_analysis(
+    response = await execute_code(
+        language="python",
         code=(
             "import numpy as np\n"
             "import pandas as pd\n"
@@ -175,7 +176,7 @@ async def test_pandas_numpy_analysis_over_a_cached_dataset_returns_correct_resul
     artifact = await ArtifactService.get_artifact(artifact_id)
     assert artifact is not None
     assert (artifact.artifact_type, artifact.conversation_id) == (
-        "python_execution_result",
+        "code_execution_result",
         sandbox_tenant.conversation_id,
     )
     assert artifact.content["status"] == "success"
@@ -188,9 +189,9 @@ async def test_pandas_numpy_analysis_over_a_cached_dataset_returns_correct_resul
 
 async def test_code_that_raises_is_saved_as_a_failed_python_result(sandbox_tenant):
     with pytest.raises(ToolError, match="ZeroDivisionError") as exc_info:
-        await python_analysis(code="print('before')\nresult = 1 / 0", runtime=_runtime(sandbox_tenant))
+        await execute_code(language="python", code="print('before')\nresult = 1 / 0", runtime=_runtime(sandbox_tenant))
 
-    assert exc_info.value.error_type == "PythonAnalysisError"
+    assert exc_info.value.error_type == "CodeExecutionError"
     assert exc_info.value.details["stdout"] == "before\n"
     [artifact_id] = exc_info.value.details["artifact_ids"]
     artifact = await ArtifactService.get_artifact(artifact_id)
@@ -283,7 +284,8 @@ async def test_sandbox_denies_every_host_capability(sandbox_tenant, tmp_path, mo
     host_file.write_text("host secret")
     written_file = tmp_path.resolve() / "written.txt"
 
-    response = await python_analysis(
+    response = await execute_code(
+        language="python",
         code=_ESCAPE_ATTEMPTS.format(host_file=str(host_file), written_file=str(written_file)),
         runtime=_runtime(sandbox_tenant),
     )
@@ -294,7 +296,7 @@ async def test_sandbox_denies_every_host_capability(sandbox_tenant, tmp_path, mo
         "read_through_python": "FileNotFoundError",
         "write_through_python": "FileNotFoundError",
         "fetch": "The Python sandbox has no network access: https://example.com/",
-        "host_call": "Host calls are not available to Python analysis",
+        "host_call": "Host calls are not available to sandboxed code",
         "run_process": "OSError",
     }
     environ = outcomes.pop("environ")
@@ -309,28 +311,30 @@ async def test_sandbox_denies_every_host_capability(sandbox_tenant, tmp_path, mo
 
 async def test_memory_exhaustion_and_a_hung_script_end_only_their_own_worker(sandbox_tenant, monkeypatch):
     with pytest.raises(ToolError, match="MemoryError"):
-        await python_analysis(code="block = bytearray(1536 * 1024 * 1024)", runtime=_runtime(sandbox_tenant))
+        await execute_code(
+            language="python", code="block = bytearray(1536 * 1024 * 1024)", runtime=_runtime(sandbox_tenant)
+        )
 
     hung_worker = _spare_worker(sandbox_tenant.id)
     assert hung_worker is not None and hung_worker.is_running()
-    monkeypatch.setattr(python_analysis_module, "EXECUTION_TIMEOUT_SECONDS", 2.0)
+    monkeypatch.setattr(execute_code_module, "EXECUTION_TIMEOUT_SECONDS", 2.0)
     with pytest.raises(ToolError, match="timed out after 2.0 seconds") as exc_info:
-        await python_analysis(code="while True:\n    pass", runtime=_runtime(sandbox_tenant))
+        await execute_code(language="python", code="while True:\n    pass", runtime=_runtime(sandbox_tenant))
 
-    assert exc_info.value.error_type == "PythonAnalysisTimeout"
+    assert exc_info.value.error_type == "CodeExecutionTimeout"
     assert not hung_worker.is_running()
-    response = await python_analysis(code="result = 6 * 7", runtime=_runtime(sandbox_tenant))
+    response = await execute_code(language="python", code="result = 6 * 7", runtime=_runtime(sandbox_tenant))
     assert response["result"] == 42
 
 
 async def test_every_run_gets_a_fresh_interpreter_from_its_own_tenants_workers(sandbox_tenant):
     patch_pandas = "import pandas\npandas.DataFrame.sum = lambda self, *a, **k: 'patched'\nresult = 1"
     sum_column = "import pandas\nresult = pandas.DataFrame({'a': [1, 2]}).sum()"
-    await python_analysis(code=patch_pandas, runtime=_runtime(sandbox_tenant))
+    await execute_code(language="python", code=patch_pandas, runtime=_runtime(sandbox_tenant))
     used_worker = _spare_worker(sandbox_tenant.id)
     assert used_worker is not None
 
-    response = await python_analysis(code=sum_column, runtime=_runtime(sandbox_tenant))
+    response = await execute_code(language="python", code=sum_column, runtime=_runtime(sandbox_tenant))
 
     assert response["result"] == {"a": 3}
     assert not used_worker.is_running()
@@ -338,7 +342,9 @@ async def test_every_run_gets_a_fresh_interpreter_from_its_own_tenants_workers(s
     assert replacement is not None and replacement is not used_worker and replacement.is_running()
 
     other_tenant = f"{sandbox_tenant.id}-other"
-    response = await python_analysis(code=sum_column, runtime=_runtime(sandbox_tenant, worker_tenant_id=other_tenant))
+    response = await execute_code(
+        language="python", code=sum_column, runtime=_runtime(sandbox_tenant, worker_tenant_id=other_tenant)
+    )
 
     assert response["result"] == {"a": 3}
     assert _spare_worker(sandbox_tenant.id) is replacement and replacement.is_running()
@@ -374,7 +380,7 @@ result = {"magic_number": importlib.util.MAGIC_NUMBER.hex(), "loaded": loaded, "
 
 
 async def test_the_runtime_loads_its_modules_from_the_shipped_bytecode(sandbox_tenant):
-    response = await python_analysis(code=_LOAD_WITHOUT_COMPILING, runtime=_runtime(sandbox_tenant))
+    response = await execute_code(language="python", code=_LOAD_WITHOUT_COMPILING, runtime=_runtime(sandbox_tenant))
 
     manifest = json.loads((REPO_ROOT / "agentflow_core/sandbox/pyodide/assets.json").read_text(encoding="utf-8"))
     assert response["result"]["magic_number"] == manifest["bytecode"]["magic_number"]
@@ -383,13 +389,15 @@ async def test_the_runtime_loads_its_modules_from_the_shipped_bytecode(sandbox_t
 
 
 async def test_datasets_over_the_row_limit_are_rejected(sandbox_tenant, cache):
-    rows = [{"i": index} for index in range(python_analysis_module.MAX_TABLE_ROWS + 1)]
+    rows = [{"i": index} for index in range(execute_code_module.MAX_TABLE_ROWS + 1)]
     dataset = _cached(cache, "cr_00000000a003", rows, {"i": "numeric"})
 
     with pytest.raises(ToolError, match="has 500,001 rows") as exc_info:
-        await python_analysis(code="result = len(df)", dataset=dataset, runtime=_runtime(sandbox_tenant))
+        await execute_code(
+            language="python", code="result = len(df)", dataset=dataset, runtime=_runtime(sandbox_tenant)
+        )
 
-    assert exc_info.value.error_type == "PythonAnalysisInputTooLarge"
+    assert exc_info.value.error_type == "CodeExecutionInputTooLarge"
     assert _spare_worker(sandbox_tenant.id) is None
 
 
@@ -397,17 +405,21 @@ async def test_datasets_over_the_csv_byte_limit_are_rejected(sandbox_tenant, cac
     rows = [{"i": index, "padding": "x" * 200} for index in range(100_000)]
     dataset = _cached(cache, "cr_00000000a004", rows, {"i": "numeric", "padding": "string"})
 
-    with pytest.raises(ToolError, match="bytes as CSV; python_analysis accepts at most 16,777,216") as exc_info:
-        await python_analysis(code="result = len(df)", dataset=dataset, runtime=_runtime(sandbox_tenant))
+    with pytest.raises(ToolError, match="bytes as CSV; execute_code accepts at most 16,777,216") as exc_info:
+        await execute_code(
+            language="python", code="result = len(df)", dataset=dataset, runtime=_runtime(sandbox_tenant)
+        )
 
-    assert exc_info.value.error_type == "PythonAnalysisInputTooLarge"
+    assert exc_info.value.error_type == "CodeExecutionInputTooLarge"
 
 
 async def test_unknown_cache_ids_are_rejected(sandbox_tenant, cache):
     with pytest.raises(ToolError, match="cr_00000000dead is not a cached dataset") as exc_info:
-        await python_analysis(code="result = len(df)", dataset="cr_00000000dead", runtime=_runtime(sandbox_tenant))
+        await execute_code(
+            language="python", code="result = len(df)", dataset="cr_00000000dead", runtime=_runtime(sandbox_tenant)
+        )
 
-    assert exc_info.value.error_type == "PythonAnalysisDatasetNotFound"
+    assert exc_info.value.error_type == "CodeExecutionDatasetNotFound"
 
 
 async def test_altered_pyodide_assets_are_refused(sandbox_tenant, tmp_path, monkeypatch):
@@ -424,4 +436,57 @@ async def test_altered_pyodide_assets_are_refused(sandbox_tenant, tmp_path, monk
         handle.write("\n")
 
     with pytest.raises(PyodideAssetError, match="'pyodide.mjs' failed its integrity check"):
-        await python_analysis(code="result = 1", runtime=_runtime(sandbox_tenant))
+        await execute_code(language="python", code="result = 1", runtime=_runtime(sandbox_tenant))
+
+
+async def test_javascript_dataset_and_artifact(sandbox_tenant, cache):
+    dataset = _cached(cache, "cr_00000000a004", [{"amount": 4}, {"amount": 7}], {"amount": "numeric"})
+    response = await execute_code(
+        language="javascript",
+        code="console.log(rows.length); result = rows.reduce((s,r)=>s+r.amount,0)",
+        dataset=dataset,
+        runtime=_runtime(sandbox_tenant),
+    )
+    assert response["result"] == 11
+    artifact = await ArtifactService.get_artifact(response["artifact_ids"][0])
+    assert artifact.content["language"] == "javascript"
+    assert artifact.content["stdout"] == "2\n"
+    assert artifact.content["result"] == 11
+
+
+async def test_javascript_errors_and_isolation(sandbox_tenant):
+    runtime = _runtime(sandbox_tenant)
+    with pytest.raises(ToolError, match="failed") as caught:
+        await execute_code(
+            language="javascript", code="globalThis.leak=1; console.log('before'); throw Error('stop')", runtime=runtime
+        )
+    artifact = await ArtifactService.get_artifact(caught.value.details["artifact_ids"][0])
+    assert "stop" in artifact.content["error"]
+    assert artifact.content["stdout"] == "before\n"
+    response = await execute_code(
+        language="javascript", code="result = [typeof leak,typeof process,typeof require]", runtime=runtime
+    )
+    assert response["result"] == ["undefined"] * 3
+
+
+async def test_javascript_timeout_then_fresh_run_and_bounded_console(sandbox_tenant, monkeypatch):
+    runtime = _runtime(sandbox_tenant)
+    monkeypatch.setattr(execute_code_module, "EXECUTION_TIMEOUT_SECONDS", 2.0)
+    with pytest.raises(ToolError) as caught:
+        await execute_code(language="javascript", code="while (true) {}", runtime=runtime)
+    assert caught.value.error_type == "CodeExecutionTimeout"
+    recovered = await execute_code(
+        language="javascript", code="console.log('x'.repeat(100001)); result = 0", runtime=runtime
+    )
+    assert recovered["result"] == 0
+    assert recovered["stdout_truncated"] and len(recovered["stdout"]) == recovered["stdout_char_limit"] == 100000
+
+
+@pytest.mark.parametrize("code", ["result = ;", "result = 1n", "result = Infinity"])
+async def test_javascript_invalid_program_or_result_is_a_failed_artifact(sandbox_tenant, code):
+    with pytest.raises(ToolError) as caught:
+        await execute_code(language="javascript", code=code, runtime=_runtime(sandbox_tenant))
+    artifact = await ArtifactService.get_artifact(caught.value.details["artifact_ids"][0])
+    assert artifact.content["status"] == "error"
+    assert artifact.content["error"]
+    assert artifact.content["code"] == code

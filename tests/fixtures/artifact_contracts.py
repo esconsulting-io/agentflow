@@ -133,7 +133,8 @@ MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
             },
         ],
     },
-    "python_execution_result": {
+    "code_execution_result": {
+        "language": "python",
         "status": "success",
         "code": "print('hello')\nresult = 1",
         "result": 1,

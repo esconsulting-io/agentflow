@@ -127,18 +127,18 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-  Data["Uploaded Files / Cached Dataset (cr_*)"] --> Py["python_analysis & python_stats (Pyodide on SugarBun)"]
+  Data["Uploaded Files / Cached Dataset (cr_*)"] --> Py["execute_code & python_stats (Pyodide on SugarBun)"]
   Data --> JS["Custom JS/TS Tools (sandbox_mode='sugarbun')"]
-  Py --> PyArt["python_execution_result artifact"]
+  Py --> PyArt["code_execution_result artifact"]
   Py --> Sheet["spreadsheet artifact (IronCalc formulas -> XLSX/CSV)"]
   Py --> Viz["chart & map artifacts"]
 ```
 
 | Primitive | Role in this workflow |
 |---|---|
-| **Pyodide on SugarBun workers** | `python_analysis` and `python_stats` run model-written Python (with `pandas`) inside single-use stateful SugarBun workers that can read only vendored Pyodide assets and have zero network, environment, subprocess, or filesystem write access. Cached datasets stream in as CSV up to 500,000 rows or 16 MiB. |
+| **Pyodide on SugarBun workers** | `execute_code` and `python_stats` run model-written Python (with `pandas`) inside single-use stateful SugarBun workers that can read only vendored Pyodide assets and have zero network, environment, subprocess, or filesystem write access. Cached datasets stream in as CSV up to 500,000 rows or 16 MiB. |
 | **IronCalc formula spreadsheets** | The `spreadsheet` artifact builds multi-sheet workbooks with real calculated Excel-style formulas via IronCalc, persisted with revision checks and one-click XLSX or CSV export. |
-| **Interactive charts & maps** | Built-in `chart`, `map`, `kpi_card`, `sparkline`, `table`, and `python_execution_result` artifacts render data directly beside the conversation while keeping large raw datasets out of the LLM context window via cache-refs. |
+| **Interactive charts & maps** | Built-in `chart`, `map`, `kpi_card`, `sparkline`, `table`, and `code_execution_result` artifacts render data directly beside the conversation while keeping large raw datasets out of the LLM context window via cache-refs. |
 | **SugarBun JS/TS tools & toolkits** | Teams author reusable JavaScript/TypeScript data transformation tools (`sandbox_mode="sugarbun"`) with JSDoc schemas that execute in isolated SugarBun workers. |
 
 **Start building:** [Sandbox execution](/concepts/sandbox-execution), [Toolkits](/concepts/toolkits), [Artifacts](/concepts/artifacts), [Attachments and vision](/concepts/attachments-and-vision).

@@ -33,7 +33,7 @@ eval_ run id. For prepared sets call inspect_evaluation with question_set_id and
 Use its actual model, resources, prompts and failed AND passing examples. If a read fails, correct it and retry
 before proposing changes. Use the returned examples and candidates directly. For deeper reads use its context_path.
 Read cached pages when truncated. Omit fields on unfamiliar API routes instead of guessing field names.
-Use agentflow_get_table and python_analysis for large runs. Read failure conversations when needed.
+Use agentflow_get_table and execute_code for large runs. Read failure conversations when needed.
 3. Identify the underlying failure before editing. Prefer changes that transfer to unrelated examples.
 If the reference is ambiguous, distinguish a grading convention from a defect. Avoid rules tailored to
 incidental details of individual examples. Check whether the baseline reproduces the failure under matched conditions.

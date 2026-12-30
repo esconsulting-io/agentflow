@@ -48,7 +48,7 @@ Choose the authoring path that matches who owns the tool and where it should run
 | **4. External MCP & Custom API integrations** | Remote MCP server or declarative HTTP operations | Imported into the tenant catalog (`source="mcp_server"` or integration-backed) | Connecting third-party SaaS platforms or internal microservices without writing custom execution code. See [MCP Servers](/concepts/mcp-servers) and [Integrations](/concepts/integrations). |
 
 <Note>
-Custom JavaScript/TypeScript tools and toolkits execute exclusively in the **SugarBun** sandbox (`sandbox_mode="sugarbun"`). Persisted customer Python `function_code` is not supported; use an extension `@tool` for server-side Python tools or `python_analysis` for sandboxed Pyodide data analysis. See [Sandbox Execution](/concepts/sandbox-execution) for full runtime guarantees.
+Custom JavaScript/TypeScript tools and toolkits execute exclusively in the **SugarBun** sandbox (`sandbox_mode="sugarbun"`). Persisted customer Python `function_code` is not supported; use an extension `@tool` for server-side Python tools or `execute_code` for sandboxed Pyodide data analysis. See [Sandbox Execution](/concepts/sandbox-execution) for full runtime guarantees.
 </Note>
 
 ### Authoring an extension Python tool
@@ -142,7 +142,7 @@ AgentFlow Core bundles standard tools organized by domain. Assignments are manag
 | Category | Representative tools | What they do |
 | --- | --- | --- |
 | **Basic & files** | `calculator`, `write_file`, `edit_file`, `view_file`, `save_as_file` | Exact arithmetic, workspace file authoring, and exportable file creation (`saved_file` artifacts). |
-| **Data & Python analysis** | `python_analysis`, `python_stats`, forecast tools | Execute isolated Python 3.14 (Pyodide with `numpy` and `pandas`) over cached `cr_` datasets and produce `python_execution_result` artifacts. |
+| **Code execution and data analysis** | `execute_code`, `python_stats`, forecast tools | Run synchronous JavaScript or isolated Python 3.14 (Pyodide with `numpy` and `pandas`) over cached `cr_` datasets and produce `code_execution_result` artifacts. |
 | **Research & web** | `search_web`, `get_url_context`, `search_youtube_videos`, `list_youtube_videos`, `get_youtube_transcript` | Web search through the tenant's configured provider, full-page reading, and YouTube discovery and transcript lookup. |
 | **Knowledge & wiki** | `retrieval`, `read_kb_document`, `load_wiki`, `write_wiki`, `edit_wiki`, `move_wiki`, `delete_wiki` | Hybrid RAG search across assigned knowledge bases, full source-document reading, and structured workspace wiki maintenance. |
 | **Memory & conversations** | `save_memory`, `recall_memory`, `forget_memory`, `read_conversation`, `search_current_conversation`, `search_past_conversations` | Core and archival memory operations plus bounded conversation history lookup. |
@@ -164,7 +164,7 @@ Tenant administrators can pin specific arguments on a tool so the model cannot s
 Tools return their natural structured output without manually truncating data to fit a model's context window. AgentFlow handles large payloads through two complementary mechanisms:
 
 1. **Automatic result bounding:** Right before each LLM request, AgentFlow fits every tool and sub-agent result (native, custom, or MCP) to 10% of the active model's context window. If a result exceeds that budget, the model receives a `tool_result_truncated_preview` envelope listing the trimmed paths and a retrieval handle, and can page or search the complete stored value using `get_cached_result`.
-2. **Explicit result caching (`@tool(cache=...)`):** Tools opt into caching with `cache="never"` (default for retrieval/cache reads), `"threshold"`, or `"always"`, paired with a registered domain summarizer. Cached payloads receive a `cr_` cache ID that both clients (`GET /api/v1/conversations/{conversation_id}/cached-results/{cache_id}` and `/items`) and `python_analysis` can consume directly.
+2. **Explicit result caching (`@tool(cache=...)`):** Tools opt into caching with `cache="never"` (default for retrieval/cache reads), `"threshold"`, or `"always"`, paired with a registered domain summarizer. Cached payloads receive a `cr_` cache ID that both clients (`GET /api/v1/conversations/{conversation_id}/cached-results/{cache_id}` and `/items`) and `execute_code` can consume directly.
 
 ## Concurrency, side-effect safety, and replay guarantees
 

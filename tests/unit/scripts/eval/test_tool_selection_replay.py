@@ -22,9 +22,10 @@ def test_offline_bundled_probe_replay_retains_exact_argument_and_selection_contr
         ],
         "analysis_grouping": [
             (
-                "python_analysis",
+                "execute_code",
                 {
                     "dataset": "cr_0123456789ab",
+                    "language": "python",
                     "code": "result = df.groupby('region')['revenue'].sum().reset_index().to_dict('records')",
                 },
             )

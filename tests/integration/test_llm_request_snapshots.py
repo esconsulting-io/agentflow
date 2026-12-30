@@ -548,7 +548,7 @@ class TestRequestSnapshotRedaction:
         assert snapshot.tools[0]["function"]["description"] == (
             "Compute one arithmetic step exactly: number1 <operator> number2 for +, -, *, / or ^ (power), or the "
             "square root of number1 for sqrt. Returns 'Result: <value>'. For multi-step formulas, statistics or data, "
-            "use python_analysis or python_stats instead. Errors (VALIDATION_ERROR): division by zero, square root of "
+            "use execute_code or python_stats instead. Errors (VALIDATION_ERROR): division by zero, square root of "
             "a negative number."
         )
 

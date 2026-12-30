@@ -51,7 +51,7 @@ Tool export requires authoring permission. A tool with locked or bound arguments
 | `magazine` | Spec loader. Its HTML contract is self-contained; research and brand resources remain optional. |
 | `draft_email` | Spec loader. Drafting grants no sending or mailbox permissions. |
 | `warehouse_query_result` | Spec loader for its cached-reference presentation. Grants no database query tools. |
-| `python_execution_result` | python_analysis; selecting the tool includes its output. Selecting the type grants no execution tool. Tool-produced. |
+| `code_execution_result` | execute_code; selecting the tool includes its output. Selecting the type grants no execution tool. Tool-produced. |
 
 Non-authored outputs remain excluded from model-authored XML parsing and `load_artifact_spec`. Extensions retain
 ownership of their artifacts, dependencies, and new-agent recommendations; no tenant-specific producers are inferred.

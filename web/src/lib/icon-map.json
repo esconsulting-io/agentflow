@@ -158,6 +158,7 @@
     "model_election": "users",
     "motion_html_canvas": "video",
     "podcast_episode": "microphone",
+    "code_execution_result": "terminal",
     "python_execution_result": "terminal",
     "records_table": "table",
     "report": "file-text",

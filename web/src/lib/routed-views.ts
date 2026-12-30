@@ -6587,6 +6587,17 @@ export const routedViews = {
           },
         },
         'chat-attachment-picker': createRegion('Choose chat attachments', 'dialog', ['src/components/FileDropDialog.vue'], 'parent-draft'),
+        'chat-code-execution': {
+          name: 'Code execution result',
+          kind: 'panel',
+          files: ['src/artifacts/CodeExecutionResult.vue', 'src/artifacts/shared-renderers.ts'],
+          facts: { placement: 'artifact-companion', opensFrom: 'assistant-artifact-result', edits: 'read-only' },
+          modes: {
+            output: { name: 'Inspect output and runtime', facts: { shows: 'console-and-result' } },
+            failure: { name: 'Inspect a failed run', facts: { shows: 'diagnostic-and-console' } },
+            source: { name: 'Read or copy source', facts: { languages: 'python-and-javascript' } },
+          },
+        },
         'chat-evaluation-question-set': {
           name: 'Evaluation question set artifact',
           kind: 'panel',

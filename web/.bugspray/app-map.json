@@ -13375,6 +13375,45 @@
       "declaredIn": "src/lib/routed-views.ts"
     },
     {
+      "id": "chat-code-execution",
+      "name": "Code execution result",
+      "kind": "panel",
+      "view": "/chat/conversations",
+      "files": [
+        "src/artifacts/CodeExecutionResult.vue",
+        "src/artifacts/shared-renderers.ts"
+      ],
+      "facts": {
+        "placement": "artifact-companion",
+        "opensFrom": "assistant-artifact-result",
+        "edits": "read-only"
+      },
+      "modes": [
+        {
+          "id": "output",
+          "name": "Inspect output and runtime",
+          "facts": {
+            "shows": "console-and-result"
+          }
+        },
+        {
+          "id": "failure",
+          "name": "Inspect a failed run",
+          "facts": {
+            "shows": "diagnostic-and-console"
+          }
+        },
+        {
+          "id": "source",
+          "name": "Read or copy source",
+          "facts": {
+            "languages": "python-and-javascript"
+          }
+        }
+      ],
+      "declaredIn": "src/lib/routed-views.ts"
+    },
+    {
       "id": "chat-evaluation-question-set",
       "name": "Evaluation question set artifact",
       "kind": "panel",

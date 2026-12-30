@@ -25,8 +25,12 @@ async def test_bundled_selection_environment_matches_typed_probes_and_refuses_ot
     )
     assert stats["result"]["descriptive_stats"]["revenue"]["mean"] == 25
     grouped = await dispatch(
-        "python_analysis",
-        {"dataset": "cr_0123456789ab", "code": "result = df.groupby('region')['revenue'].sum().to_dict()"},
+        "execute_code",
+        {
+            "dataset": "cr_0123456789ab",
+            "language": "python",
+            "code": "result = df.groupby('region')['revenue'].sum().to_dict()",
+        },
     )
     assert grouped["result"] == [{"region": "East", "revenue": 30}, {"region": "West", "revenue": 70}]
     for tool_name, arguments in [

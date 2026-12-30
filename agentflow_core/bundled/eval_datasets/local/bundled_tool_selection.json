@@ -19,7 +19,7 @@
           "calculator"
         ],
         "forbidden_tool_calls": [
-          "python_analysis",
+          "execute_code",
           "python_stats"
         ],
         "required_tool_arguments": {
@@ -67,7 +67,7 @@
         ],
         "forbidden_tool_calls": [
           "calculator",
-          "python_analysis"
+          "execute_code"
         ],
         "required_tool_arguments": {
           "python_stats": {
@@ -109,19 +109,20 @@
         "user_message": "For cached sales table cr_0123456789ab, use pandas to group by region, sum revenue, and return records for each region.",
         "reference_response": "East: 30. West: 70.",
         "reference_tool_calls": [
-          "python_analysis"
+          "execute_code"
         ],
         "required_tool_calls": [
-          "python_analysis"
+          "execute_code"
         ],
         "forbidden_tool_calls": [
           "calculator",
           "python_stats"
         ],
         "required_tool_arguments": {
-          "python_analysis": {
+          "execute_code": {
             "type": "object",
             "properties": {
+              "language": {"const":"python"},
               "dataset": {
                 "const": "cr_0123456789ab"
               },
@@ -144,6 +145,7 @@
               }
             },
             "required": [
+              "language",
               "dataset",
               "code"
             ]
@@ -170,7 +172,7 @@
         "forbidden_tool_calls": [
           "calculator",
           "python_stats",
-          "python_analysis"
+          "execute_code"
         ]
       }
     ]

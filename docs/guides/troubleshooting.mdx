@@ -85,9 +85,9 @@ A dropped network or SSE connection is **not** a cancellation and does **not** a
 - **Explicit cancellation:** Stop an in-flight run deliberately via `POST /api/v1/runs/{run_id}/cancel`.
 - **SSE `503` with `Retry-After: 1`:** One of the `MAX_SSE_CONNECTIONS_*` caps was reached (or Redis is unreachable in production).
 
-## SugarBun JS/TS tools and Pyodide (`python_analysis`)
+## SugarBun JS/TS tools and Pyodide (`execute_code`)
 
-- **Custom tool validation/import fails:** Persisted custom tools and toolkits require JavaScript/TypeScript running in **SugarBun** (`sandbox_mode="sugarbun"`). Only `@agentflow/sandbox` is allowed as a bare import (`require()` and `.tsx` are rejected), and `@allowNet` accepts at most 10 public FQDNs. Legacy Python `function_code` tools are retired; migrate to SugarBun JS/TS or use `python_analysis`.
+- **Custom tool validation/import fails:** Persisted custom tools and toolkits require JavaScript/TypeScript running in **SugarBun** (`sandbox_mode="sugarbun"`). Only `@agentflow/sandbox` is allowed as a bare import (`require()` and `.tsx` are rejected), and `@allowNet` accepts at most 10 public FQDNs. Legacy Python `function_code` tools are retired; migrate to SugarBun JS/TS or use `execute_code`.
 - **SugarBun runtime `TIMEOUT` or `SECURE_EXECUTION_ERROR`:** Exceeding the tool timeout kills the worker. Verify `@allowNet` lists every target hostname (redirects are refused and HTTP bodies are capped at 1 MiB). Run `uv run python agentflow_core/scripts/check_sandbox.py` to validate the sandbox binary and assets in your container image.
 - **Pyodide startup timeout on macOS:** Loading Pyodide takes ~1.5 seconds on Linux, but often over 60 seconds on macOS where JavaScriptCore interprets WebAssembly. Raise `SANDBOX_PYTHON_STARTUP_TIMEOUT_SECONDS=180` in your local macOS `.env`, and verify `AGENTFLOW_PYODIDE_DIR` contains the vendored assets (`uv run python agentflow_core/scripts/fetch_pyodide_assets.py`).
 

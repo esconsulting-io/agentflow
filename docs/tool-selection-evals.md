@@ -6,7 +6,7 @@ product evaluations and the existing product judge. It adds no execution engine,
 model client or grading rubric.
 
 The bundled reference set currently covers `calculator`, `python_stats` and
-`python_analysis`, plus an inappropriate-tool negative. A changed tool needs a
+`execute_code`, plus an inappropriate-tool negative. A changed tool needs a
 positive required-tool probe with a complete argument predicate; forbidden-only
 mentions do not establish coverage. Uncovered changed tools stop the study.
 A source-only change with identical exposed contracts selects no work.
