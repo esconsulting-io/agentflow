@@ -2408,7 +2408,8 @@
       "parent": "evaluation-leaderboard-collection",
       "files": [
         "src/components/lab/evaluations/EvaluationComparison.vue",
-        "src/components/lab/evaluations/EvaluationLeaderboard.vue"
+        "src/components/lab/evaluations/EvaluationLeaderboard.vue",
+        "src/components/lab/evaluations/EvaluationSettingsDrawer.vue"
       ],
       "facts": {
         "presentation": "card",
@@ -4491,6 +4492,7 @@
       "kind": "form",
       "view": "/configuration/agents/:agentId/config",
       "files": [
+        "src/components/agents/EvaluateDraft.vue",
         "src/components/agents/AgentConfigSection.vue",
         "src/components/agents/ReadOnlyModelField.vue",
         "src/components/agents/create/P02ModelFields.vue",

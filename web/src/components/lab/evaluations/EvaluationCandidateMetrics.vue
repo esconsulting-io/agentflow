@@ -7,20 +7,14 @@ import { formatCount, formatRatio, formatSeconds, formatUsd, readable } from "./
 
 const props = defineProps<{ stats: CandidateStats; summary?: boolean }>();
 const comparison = computed(() => props.stats.report.verdict_comparison);
-const tokenUsage = computed(() => {
+const tokenBreakdown = computed(() => {
   const tokens = props.stats.tokenSplit;
   if (!tokens) return null;
   const parts = [
     { label: "Input", value: tokens.input }, { label: "Output", value: tokens.output },
     { label: "Reasoning", value: tokens.reasoning }, { label: "Cached", value: tokens.cached },
   ];
-  const total = parts.reduce((sum, part) => sum + part.value, 0);
-  if (total <= 0) return null;
-  return {
-    total,
-    attempts: tokens.attempts,
-    breakdown: parts.filter(part => part.value > 0).map(part => `${part.label} ${formatCount(part.value)}`).join(", "),
-  };
+  return parts.filter(part => part.value > 0).map(part => `${part.label} ${formatCount(part.value)}`).join(", ");
 });
 </script>
 
@@ -47,18 +41,12 @@ const tokenUsage = computed(() => {
       </template>
       <div v-if="stats.skillUsage"><dt>Attempts that loaded a skill</dt><dd>{{ stats.skillUsage.loaded }} of {{ stats.skillUsage.recorded }}</dd></div>
       <div v-if="!comparison && stats.taskSuccess !== null"><dt>Task success</dt><dd>{{ formatRatio(stats.taskSuccess) }}</dd></div>
-      <div><dt>Cost per attempt</dt><dd>{{ formatUsd(stats.costPerAttempt) }} ({{ formatUsd(stats.totalCost) }} so far)</dd></div>
+      <div><dt>Cost per attempt</dt><dd>{{ formatUsd(stats.costPerAttempt) }} ({{ formatUsd(stats.totalCost) }} spent)</dd></div>
       <div><dt>Latency</dt><dd>p50 {{ formatSeconds(stats.latencyP50) }}, p90 {{ formatSeconds(stats.latencyP90) }}</dd></div>
       <div><dt>Calls per attempt</dt><dd>{{ formatCount(stats.llmCallsPerAttempt, 1) }} model and {{ formatCount(stats.toolCallsPerAttempt, 1) }} tool</dd></div>
       <div v-if="stats.scored !== null"><dt>Scored</dt><dd>{{ stats.scored }} of {{ stats.planned ?? "—" }}</dd></div>
-      <div v-if="tokenUsage || stats.tokensPerAttempt !== null">
-        <dt>Tokens per attempt</dt>
-        <dd>
-          {{ formatCount(tokenUsage?.total ?? stats.tokensPerAttempt) }}
-          <template v-if="tokenUsage"> over {{ formatCount(tokenUsage.attempts) }} {{ tokenUsage.attempts === 1 ? "attempt" : "attempts" }}</template>
-        </dd>
-      </div>
-      <div v-if="tokenUsage"><dt>Token breakdown</dt><dd>{{ tokenUsage.breakdown }}</dd></div>
+      <div v-if="stats.tokensPerAttempt !== null"><dt>Tokens per attempt</dt><dd>{{ formatCount(stats.tokensPerAttempt) }}</dd></div>
+      <div v-if="tokenBreakdown"><dt>Token breakdown</dt><dd>{{ tokenBreakdown }}</dd></div>
     </dl>
   </AcornInformationList>
   <template v-if="!summary && stats.errorsByCategory.length">

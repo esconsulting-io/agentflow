@@ -7,7 +7,7 @@ import type { CandidateStats, ParetoAxis } from "../../../lib/evaluations/analys
 import { axisValue } from "../../../lib/evaluations/analysis";
 import EvaluationCandidateMetrics from "./EvaluationCandidateMetrics.vue";
 import { paretoAxes } from "./evaluation-scatter";
-import { formatModelName } from "../../../lib/model-display";
+import { candidateIdentity } from "./evaluation-format";
 
 const props = defineProps<{
   stats: CandidateStats; axis: ParetoAxis; onFrontier: boolean; bestAtTarget: boolean; dominatedBy: CandidateStats | undefined;
@@ -40,7 +40,7 @@ function dismissOnEscape(event: KeyboardEvent) {
         <div class="candidate-quick-identity">
           <AcornHeading size="md">
             <h4 :id="headingId" ref="heading" tabindex="-1">
-              <AcornModelChip v-if="stats.modelId" :key="stats.position" :model="stats.modelId" :label="formatModelName(stats.modelId)"
+              <AcornModelChip v-if="stats.modelId" :key="stats.position" :model="stats.modelId" :label="candidateIdentity(label(stats.position), reasoning).modelLabel"
                 :reasoning-effort="reasoning" presentation="inline" overflow="wrap" />
               <template v-else>{{ label(stats.position) }}</template>
             </h4>

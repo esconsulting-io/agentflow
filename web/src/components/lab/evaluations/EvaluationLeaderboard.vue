@@ -98,7 +98,8 @@ function delta(item: CandidateStats) {
   const base = baselineStats.value;
   if (!base || base.id === item.id || item.accuracy === null || base.accuracy === null) return null;
   const points = (item.accuracy - base.accuracy) * 100;
-  return `${points >= 0 ? "+" : "−"}${Math.abs(points).toLocaleString(undefined, { maximumFractionDigits: 1 })} pts`;
+  if (points === 0) return "0 pts";
+  return `${points > 0 ? "+" : "−"}${Math.abs(points).toLocaleString(undefined, { maximumFractionDigits: 1 })} pts`;
 }
 function costRatio(item: CandidateStats) {
   const base = baselineStats.value;
@@ -106,7 +107,7 @@ function costRatio(item: CandidateStats) {
   return `${(item.costPerAttempt / base.costPerAttempt).toLocaleString(undefined, { maximumFractionDigits: 1 })}× baseline`;
 }
 function comparisonValue(value: Metric, base: Metric | undefined) {
-  if (!base || value.value === null || base.value === null || value.status !== "available" || base.status !== "available") return null;
+  if (!base || value.value === base.value || value.value === null || base.value === null || value.status !== "available" || base.status !== "available") return null;
   const change: Metric = { ...value, value: value.value - base.value };
   return `${change.value! >= 0 ? "+" : ""}${metricLabel(change)}`;
 }
@@ -251,7 +252,8 @@ function comparisonValue(value: Metric, base: Metric | undefined) {
 </template>
 <style scoped>
 .record-name { white-space: normal; overflow-wrap: anywhere; }
-.evaluation-leaderboard-header { display: flex; align-items: center; justify-content: space-between; gap: var(--acorn-space-sm); }
+.evaluation-leaderboard-header { display: flex; align-items: center; flex-wrap: wrap; gap: var(--acorn-space-sm); }
+.evaluation-leaderboard-header > :first-child { margin-inline-end: auto; }
 .evaluation-leaderboard-scroll { overflow-x: auto; max-inline-size: 100%; }
 .evaluation-leaderboard:not(.evaluation-leaderboard-compact) { min-inline-size: 56rem; }
 .evaluation-leaderboard-compact .evaluation-leaderboard-candidate { min-inline-size: 8rem; }

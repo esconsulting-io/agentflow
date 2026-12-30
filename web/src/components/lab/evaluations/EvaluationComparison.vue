@@ -5,12 +5,13 @@ import { AcornHeading, AcornText } from "../../AcornTypography";
 import AppIcon from "../../AppIcon.vue";
 import type { Report, Run } from "../../../lib/evaluations/contracts";
 import type { CandidateStats, ParetoAxis, QuestionDifficulty } from "../../../lib/evaluations/analysis";
-import { bestAtTarget, defaultTarget, dominatedBy, paretoFrontier } from "../../../lib/evaluations/analysis";
+import { baselinePosition, bestAtTarget, defaultTarget, dominatedBy, paretoFrontier } from "../../../lib/evaluations/analysis";
 import { settleToolsFocus } from "../../../lib/tools-focus";
 import { judgedAccuracyDefinition, taskSuccessDefinition } from "./evaluation-format";
 import { highlightPaints, paretoAxes } from "./evaluation-scatter";
 import EvaluationAttemptMatrix from "./EvaluationAttemptMatrix.vue";
 import EvaluationCandidatePanel from "./EvaluationCandidatePanel.vue";
+import EvaluationSettingsDrawer from "./EvaluationSettingsDrawer.vue";
 import EvaluationLeaderboard from "./EvaluationLeaderboard.vue";
 import EvaluationParetoChart from "./EvaluationParetoChart.vue";
 
@@ -26,6 +27,7 @@ const emit = defineEmits<{
 const axis = ref<ParetoAxis>("cost"), log = ref(true), target = ref<number | null>(null);
 const showLabels = ref(false);
 const baseline = ref<string | null>(null), chosen = ref<string | null>(null);
+const settingsOpen = ref(false);
 const quickOpen = ref(true);
 const plot = ref<InstanceType<typeof EvaluationParetoChart> | null>(null);
 const quickPanel = ref<InstanceType<typeof EvaluationCandidatePanel> | null>(null);
@@ -36,9 +38,8 @@ const paints = computed(() => highlightPaints(props.stats, axis.value, log.value
 const best = computed(() => effectiveTarget.value === null ? undefined : bestAtTarget(props.stats, axis.value, effectiveTarget.value));
 const highest = computed(() => [...props.stats].sort((a, b) => (b.accuracy ?? -1) - (a.accuracy ?? -1) || a.position - b.position)[0]);
 const selected = computed(() => props.stats.find(item => item.id === chosen.value) ?? highest.value);
-watch(() => props.stats.map(item => item.id).join(), () => {
-  if (baseline.value && !props.stats.some(item => item.id === baseline.value)) baseline.value = null;
-});
+watch(() => props.stats.length > 1 ? props.stats.find(item => item.position === baselinePosition(props.run))?.id : undefined,
+  id => { baseline.value = id ?? null; }, { immediate: true });
 function openQuickView(id: string) {
   chosen.value = id;
   quickOpen.value = true;
@@ -136,8 +137,14 @@ watch([configurationPosition, configurationWarning], ([position, qualityWarning]
     <EvaluationLeaderboard :running="run.status === 'running'" :queued="run.status === 'queued'" :agreement="agreement" :questions="run.questions.length / (run.trials_per_question ?? 1)" :summary="run.repetition_summary" @changes="(change, position) => emit('changes', change, position)" v-model:baseline="baseline" :axis="axis" :stats="stats" :frontier="frontier" :best-value="best?.id ?? null" :target="effectiveTarget"
       :selected="rowSelection" :label="label" :reasoning="reasoning"
       @candidate="(position, opener) => emit('candidate', position, opener)">
-      <template v-if="stats.length === 1 && !agreement && run.agent_configuration" #actions><slot name="configuration-menu" /></template>
+      <template #actions>
+        <AcornButton v-if="stats.length > 1" variant="secondary" size="sm">
+          <button type="button" @click="settingsOpen = true">Compare settings</button>
+        </AcornButton>
+        <slot v-else-if="!agreement && run.agent_configuration" name="configuration-menu" />
+      </template>
     </EvaluationLeaderboard>
+    <EvaluationSettingsDrawer v-if="settingsOpen" :run="run" :label="label" @close="settingsOpen = false" />
     <slot v-if="stats.length === 1 && !agreement && run.agent_configuration" name="configuration-form" />
     <EvaluationAttemptMatrix v-if="!agreement && stats.length > 1" :run="run" :stats="stats" :difficulty="difficulty" :selected-attempt-id="selectedAttemptId"
       :label="label" :reasoning="reasoning" @open-attempt="(id, opener) => emit('open-attempt', id, opener)" />

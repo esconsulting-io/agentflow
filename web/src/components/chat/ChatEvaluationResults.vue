@@ -6,12 +6,14 @@ import {
 } from '@es-agentflow/acorn-ui-vue';
 import type { ChatQuestionSetContext } from '../../lib/chat-question-set';
 import { baselinePosition, candidateStats, type CandidateStats } from '../../lib/evaluations/analysis';
+import { createVisibilityAwarePoller } from '../../lib/query-cache';
+import { runActive } from '../../lib/evaluations/state';
 import { evaluationsPath } from '../../lib/evaluations/contracts';
 import { formatModelName } from '../../lib/model-display';
 import { partialCost, formatRatio, formatSeconds, formatUsd, displayLabel, evaluationTitle } from '../lab/evaluations/evaluation-format';
 import AppIcon from '../AppIcon.vue';
 
-const props = defineProps<{ runId: string; context: ChatQuestionSetContext }>();
+const props = defineProps<{ runId: string; context: ChatQuestionSetContext; openInNewTab?: boolean }>();
 const result = shallowRef<{ name: string; baseline: number; partialCost: string | null; stats: CandidateStats[]; labels: Map<number,string>; agreement: boolean }>();
 const metric = computed(() => result.value?.agreement ? 'Agreement' : 'Matched passes');
 const matched = computed(() => result.value?.stats[0]?.report.matched);
@@ -43,6 +45,13 @@ watch(() => [props.runId, props.context.repository.key, retry.value], async (_, 
   try {
     const { repository } = props.context;
     const run = await repository.run(props.runId, request.signal);
+    if (request.signal.aborted) return;
+    if (props.openInNewTab && runActive(run)) {
+      const poller = createVisibilityAwarePoller({ baseMs: 5000, onPoll: () => { retry.value++; } });
+      cleanup(() => poller.stop());
+      poller.start();
+      return;
+    }
     const report = await repository.report(run, request.signal);
     const labels = new Map<number,string>();
     for (const question of run.questions) {
@@ -133,7 +142,8 @@ const narrowRows = computed(() => {
     <AcornContentSection>
       <AcornHeading slot="heading" size="lg"><h3>{{ result?.name ?? 'Evaluation results' }}</h3></AcornHeading>
       <AcornButton slot="actions" size="icon-sm" variant="ghost">
-        <a :href="context.href(path)" aria-label="Open evaluation" title="Open evaluation" @click="context.navigate($event, path)">
+        <a :href="context.href(path)" aria-label="Open evaluation" title="Open evaluation" :target="openInNewTab ? '_blank' : undefined"
+          @click="!openInNewTab && context.navigate($event, path)">
           <AppIcon name="action.continue" data-acorn-button-icon="start" />
         </a>
       </AcornButton>

@@ -1279,7 +1279,7 @@ export const routedViews = {
               name: 'Candidate leaderboard',
               kind: 'table',
               parent: 'evaluation-leaderboard-collection',
-              files: ['src/components/lab/evaluations/EvaluationComparison.vue', 'src/components/lab/evaluations/EvaluationLeaderboard.vue'],
+              files: ['src/components/lab/evaluations/EvaluationComparison.vue', 'src/components/lab/evaluations/EvaluationLeaderboard.vue', 'src/components/lab/evaluations/EvaluationSettingsDrawer.vue'],
               facts: {
                 presentation: 'card',
                 headerWrap: 'none',
@@ -2173,7 +2173,7 @@ export const routedViews = {
         'agent-config-editor': {
           name: 'Agent configuration',
           kind: 'form',
-          files: ['src/components/agents/AgentConfigSection.vue', 'src/components/agents/ReadOnlyModelField.vue',
+          files: ['src/components/agents/EvaluateDraft.vue', 'src/components/agents/AgentConfigSection.vue', 'src/components/agents/ReadOnlyModelField.vue',
     'src/components/agents/create/P02ModelFields.vue', 'src/components/agents/create/P05StartingPrompts.vue',
     'src/components/agents/create/P05PromptFields.vue', 'src/components/agents/AgentsWorkspace.vue',
     'src/components/agents/edit/P08SavedDetail.vue', 'src/components/agents/edit/P16AccessVariants.vue',

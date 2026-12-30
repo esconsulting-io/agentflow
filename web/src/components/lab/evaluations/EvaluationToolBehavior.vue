@@ -84,13 +84,14 @@ function apply() {
 </script>
 <template>
   <SettingsSection :title="splitMocks ? 'Tool expectations' : `Tool expectations for question ${number}`" variant="form" :heading-level="3">
+    <AcornText v-if="editable" size="sm" tone="secondary"><p>Enter exact tool names, one per line.</p></AcornText>
     <template v-for="(turn, index) in question.turns" :key="index">
       <template v-if="editable && (turnIndex === undefined || turnIndex === index)">
-        <AcornTextArea><AcornFormField :label="`Expected tools for turn ${index + 1}`" help-text="Enter exact tool names, one per line.">
+        <AcornTextArea><AcornFormField :label="`Expected tools for turn ${index + 1}`">
           <textarea :value="toolNames(turn, 'required_tool_calls')" rows="2" placeholder="e.g. load_wiki" :disabled="busy"
             @[namesEvent]="(event: Event) => setNames(index, 'required_tool_calls', (event.target as HTMLTextAreaElement).value)"></textarea>
         </AcornFormField></AcornTextArea>
-        <AcornTextArea><AcornFormField :label="`Forbidden tools for turn ${index + 1}`" help-text="Enter exact tool names, one per line.">
+        <AcornTextArea><AcornFormField :label="`Forbidden tools for turn ${index + 1}`">
           <textarea :value="toolNames(turn, 'forbidden_tool_calls')" rows="2" placeholder="e.g. send_email" :disabled="busy"
             @[namesEvent]="(event: Event) => setNames(index, 'forbidden_tool_calls', (event.target as HTMLTextAreaElement).value)"></textarea>
         </AcornFormField></AcornTextArea>

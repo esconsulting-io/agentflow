@@ -14,7 +14,7 @@ const setsById = shallowRef(new Map<string, QuestionSet>());
 const choices = computed(() => {
   const first = setsById.value.get(selected.value[0] ?? "");
   const catalog = [...setsById.value.values()];
-  const mixed = new Set(catalog.map(setPurpose)).size > 1;
+  const mixed = !first && props.reviews === undefined && new Set(catalog.map(setPurpose)).size > 1;
   return catalog.filter(set =>
     (!first || setPurpose(set) === setPurpose(first)) &&
     (props.reviews === undefined || !!set.questions[0]?.turns[0]?.reviewed_turn_count === props.reviews)
@@ -68,7 +68,7 @@ onBeforeUnmount(() => lifetime.abort());
 
 <template>
   <AcornStack>
-    <AcornFormField label="Question sets" :help-text="status === 'ready' && !selected.length ? 'Select at least one question set.' : undefined">
+    <AcornFormField label="Question sets">
       <AcornCombobox ref="picker" :multiple="true" selection-layout="truncate" search="local" :selection-only="disabled"
         :options="options" :value="value" :status="status"
         :status-message="status === 'loading' ? 'Loading question sets…' : undefined" @combobox-change-request="choose">

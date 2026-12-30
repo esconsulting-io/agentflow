@@ -277,6 +277,13 @@ test("question sets preserve saved scenario and turn order while blocking duplic
   assert.equal(canEditQuestionSet(saved, { userId: "somebody else", admin: true }), true);
   assert.equal(canEditQuestionSet({ ...saved, source: "packaged" }, { userId: "creator", admin: true }), false);
 });
+test("a prompt edit can run against the same saved model, while labels alone cannot create a comparison", () => {
+  const saved = { ...setup.candidates[0]!, label: "Saved" };
+  const draft = { ...saved, label: "Draft" };
+  assert.equal(validInput({ ...setup, candidates: [saved, draft] }), false);
+  const overrides = { prompt_blocks: { unsaved: [{ name: "instructions", body: "Use the supplied facts.", message: "system" as const }] } };
+  assert.equal(validInput({ ...setup, candidates: [saved, { ...draft, overrides }] }), true);
+});
 test("run setup refuses a zero cap and duplicate configuration, but allows distinct reasoning for the same model", () => {
   assert.equal(validInput(setup), true);
   assert.equal(reasoningChoice({ mode: "omitted" }), "default");

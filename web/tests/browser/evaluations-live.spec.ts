@@ -479,11 +479,15 @@ test("candidate details retain the selection and the matrix shows the recovered 
   }));
   wire.reportCandidates = wire.runAttempts.map(({ candidate_position }) => ({
     candidate_position, model_id: null, conditional_accuracy: score, planned_task_success: score,
-    scoring_coverage: score, cost: metric, latency: metric, tokens: metric,
+    scoring_coverage: score, cost: metric, latency: metric, tokens: { status: "available", value: 150, unit: "count" },
   }));
   const recovered = wire.runAttempts[0]!;
   wire.runAttempts.push({ ...recovered, id: "first-error", status: "failed", candidate_answer: null });
   recovered.attempt_number = 2;
+  recovered.metrics = {
+    cost: metric, execution_time: metric,
+    tokens: { status: "available", total: 150, input: 120, output: 30, cached: 80, reasoning: 10 },
+  };
   await page.route("**/api/agentflow/api/v1/agent-lab/candidates", route => route.fulfill({ json: { candidates: [{
     id: "retired-catalog-entry", agent_id: agentId, kind: "agent",
     name: "SupportAgent", display_name: "Support assistant", tool_count: 0, is_available: false,
@@ -497,6 +501,8 @@ test("candidate details retain the selection and the matrix shows the recovered 
   const firstPanel = page.locator('acorn-panel[label="Candidate 1"]');
   const overview = firstPanel.getByRole("tabpanel", { name: "Overview" });
   const information = overview.locator('acorn-information-list[layout="stacked"] > dl[aria-label="Candidate overview"]');
+  await expect(information.locator("div").filter({ hasText: "Tokens per attempt" }).locator("dd")).toHaveText("150");
+  await expect(information.getByText(/Cached 80/)).toBeVisible();
   const agent = information.locator("div").filter({ hasText: "Agent" });
   await expect(agent.locator("dd")).toHaveText("Support assistant");
   await expect(information.getByText("Task success", { exact: true })).toBeVisible();

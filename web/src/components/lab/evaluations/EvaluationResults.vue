@@ -243,6 +243,13 @@ function label(id: number) {
   if (title && matchesReviews.value) return readable(title);
   return candidateLabels.value.get(String(id)) ?? `Candidate ${id + 1}`;
 }
+function configurationName(position: number) {
+  const item = configurationsByPosition.value.get(position);
+  if (matchesReviews.value) return item?.label ? readable(item.label) : "Judge";
+  const name = candidateIdentity(label(position), candidateReasoning(position)).modelLabel;
+  if (item?.label && item.model_id && name !== formatModelName(item.model_id)) return name;
+  return props.run.agent_configuration?.name || "Candidate";
+}
 function configurationLabel(id: number) {
   const model = configurationsByPosition.value.get(id)?.model_id;
   const name = label(id);
@@ -457,7 +464,7 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
                   </span></dd>
                 </div>
                 <div v-for="item in configurations" :key="item.candidate_position">
-                  <dt>{{ matchesReviews ? (item.label ? readable(item.label) : "Judge") : run.agent_configuration?.name || "Candidate" }}</dt>
+                  <dt>{{ configurationName(item.candidate_position) }}</dt>
                   <dd>
                     <AcornModelChip v-if="item.model_id" :model="item.model_id" :label="formatModelName(item.model_id)" :reasoning-effort="candidateReasoning(item.candidate_position)" presentation="inline" />
                     <template v-else>{{ label(item.candidate_position) }}</template>
