@@ -868,8 +868,9 @@ test("p02/a saved agent immediately says when no model can run", async ({ page, 
   await expect(modelSelectionLabel(modelField(page))).toHaveText("Disabled model");await expect(statement).toBeVisible();
   await enterAgentEdit(page);
   await expect(statement).toBeVisible();
-  await openAgentModelMenu(page, "Model");
-  await expect(menuChoice(page, /^Default/)).toHaveCount(0);
+  await modelField(page).click();
+  await expect(page.getByRole("menuitem", { name: /^Model:/ })).toBeDisabled();
+  await expect(page.getByRole("menuitemradio")).toHaveCount(0);
 });
 test("p02/a confirmed save is said on the page until the next change", async ({ page, context }) => {
   const api = await openEdit(page, context);

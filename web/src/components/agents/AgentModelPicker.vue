@@ -60,7 +60,7 @@ function request(setting: "model" | "reasoningEffort", event: CustomEvent<ModelP
 </script>
 
 <template>
-  <div class="model-settings-row" data-acorn-settings-action-row role="group" :aria-labelledby="labelId"
+  <div class="model-settings-row" data-acorn-model-picker-presentation="menu" data-acorn-settings-action-row role="group" :aria-labelledby="labelId"
     :aria-describedby="error ? errorId : undefined">
     <div>
       <AcornText size="sm" weight="medium"><p :id="labelId">Model and reasoning</p></AcornText>
@@ -68,7 +68,6 @@ function request(setting: "model" | "reasoningEffort", event: CustomEvent<ModelP
     </div>
     <AcornModelPicker
       ref="picker"
-      presentation="menu"
       data-agent-model-picker
       :options="options"
       :value="selected?.disabled ? selected.label : modelKey(model)"
