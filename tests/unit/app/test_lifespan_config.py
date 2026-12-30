@@ -118,6 +118,7 @@ def _configure_lifespan_test(
     monkeypatch.setattr("agentflow_core.app.lifespan.mark_sse_shutting_down", lambda: None)
     monkeypatch.setattr("agentflow_core.app.endpoints.shared.set_agent_registry", lambda _registry: None)
     monkeypatch.setattr("agentflow_core.app.lifespan.set_agent_registry", lambda _registry: None)
+    monkeypatch.setattr(lifespan_module, "get_sandbox_worker_pool", MagicMock())
     return FastAPI(), resolve_business_tenants, start_worker
 
 
@@ -169,13 +170,16 @@ async def test_startup_heap_is_frozen_before_workers_start(monkeypatch):
         assert start_worker.call_count > 0
 
 
-async def test_web_lifespan_skips_background_workers(monkeypatch):
+async def test_web_lifespan_prepares_python_without_starting_background_jobs(monkeypatch, tmp_path):
+    monkeypatch.setattr(lifespan_module, "resolve_pyodide_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(lifespan_module, "sugarbun_runtime_ready", lambda: True)
     monkeypatch.delenv("AGENTFLOW_INSTALLATION_ID", raising=False)
     monkeypatch.setattr(lifespan_module.settings, "ENVIRONMENT", "production")
     app, resolve_business_tenants, start_worker = _configure_lifespan_test(monkeypatch, worker_mode="web")
 
     async with lifespan_module.lifespan(app):
         assert app.state.worker_mode == "web"
+        lifespan_module.get_sandbox_worker_pool.return_value.prewarm.assert_called_once_with()
         resolve_business_tenants.assert_not_called()
         assert app.state.worker_tasks == []
         start_worker.assert_not_called()

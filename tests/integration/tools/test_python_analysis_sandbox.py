@@ -9,6 +9,7 @@ covers a dataset cached by a real agent turn.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import json
@@ -127,9 +128,14 @@ def _runtime(sandbox_tenant: SandboxTenant, *, worker_tenant_id: str | None = No
     )
 
 
-def _spare_worker(tenant_id: str):
-    """The tenant's pre-warmed spare, which serves its next run."""
-    return get_sandbox_worker_pool()._python_spares.get(tenant_id)
+def _ready_spare():
+    pool = get_sandbox_worker_pool()
+    with pool._active_condition:
+        assert pool._active_condition.wait_for(lambda: pool._spare is not None, timeout=10)
+        worker = pool._spare
+    assert worker is not None
+    worker.ensure_ready(timeout=60)
+    return worker
 
 
 async def test_pandas_numpy_analysis_over_a_cached_dataset_returns_correct_results(sandbox_tenant, cache):
@@ -315,7 +321,7 @@ async def test_memory_exhaustion_and_a_hung_script_end_only_their_own_worker(san
             language="python", code="block = bytearray(1536 * 1024 * 1024)", runtime=_runtime(sandbox_tenant)
         )
 
-    hung_worker = _spare_worker(sandbox_tenant.id)
+    hung_worker = await asyncio.to_thread(_ready_spare)
     assert hung_worker is not None and hung_worker.is_running()
     monkeypatch.setattr(execute_code_module, "EXECUTION_TIMEOUT_SECONDS", 2.0)
     with pytest.raises(ToolError, match="timed out after 2.0 seconds") as exc_info:
@@ -327,29 +333,23 @@ async def test_memory_exhaustion_and_a_hung_script_end_only_their_own_worker(san
     assert response["result"] == 42
 
 
-async def test_every_run_gets_a_fresh_interpreter_from_its_own_tenants_workers(sandbox_tenant):
+async def test_pristine_reserve_is_consumed_once_across_tenants(sandbox_tenant):
+    pool = get_sandbox_worker_pool()
+    pool.prewarm()
+    first = await asyncio.to_thread(_ready_spare)
     patch_pandas = "import pandas\npandas.DataFrame.sum = lambda self, *a, **k: 'patched'\nresult = 1"
     sum_column = "import pandas\nresult = pandas.DataFrame({'a': [1, 2]}).sum()"
-    await execute_code(language="python", code=patch_pandas, runtime=_runtime(sandbox_tenant))
-    used_worker = _spare_worker(sandbox_tenant.id)
-    assert used_worker is not None
+    response = await execute_code(language="python", code=patch_pandas, runtime=_runtime(sandbox_tenant))
+    assert response["result"] == 1
+    assert not first.is_running()
 
-    response = await execute_code(language="python", code=sum_column, runtime=_runtime(sandbox_tenant))
-
-    assert response["result"] == {"a": 3}
-    assert not used_worker.is_running()
-    replacement = _spare_worker(sandbox_tenant.id)
-    assert replacement is not None and replacement is not used_worker and replacement.is_running()
-
-    other_tenant = f"{sandbox_tenant.id}-other"
-    response = await execute_code(
-        language="python", code=sum_column, runtime=_runtime(sandbox_tenant, worker_tenant_id=other_tenant)
-    )
-
-    assert response["result"] == {"a": 3}
-    assert _spare_worker(sandbox_tenant.id) is replacement and replacement.is_running()
-    other_spare = _spare_worker(other_tenant)
-    assert other_spare is not None and other_spare is not replacement
+    for tenant in (f"{sandbox_tenant.id}-other", sandbox_tenant.id):
+        worker = await asyncio.to_thread(_ready_spare)
+        response = await execute_code(
+            language="python", code=sum_column, runtime=_runtime(sandbox_tenant, worker_tenant_id=tenant)
+        )
+        assert response["result"] == {"a": 3}
+        assert not worker.is_running()
 
 
 # Python compiles a module again, without an error, when it cannot use the bytecode beside the source. This reloads the
@@ -398,7 +398,6 @@ async def test_datasets_over_the_row_limit_are_rejected(sandbox_tenant, cache):
         )
 
     assert exc_info.value.error_type == "CodeExecutionInputTooLarge"
-    assert _spare_worker(sandbox_tenant.id) is None
 
 
 async def test_datasets_over_the_csv_byte_limit_are_rejected(sandbox_tenant, cache):
