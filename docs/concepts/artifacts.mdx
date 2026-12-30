@@ -69,14 +69,14 @@ Always treat `GET /api/v1/artifact-types` as the authoritative catalog for a dep
 | `map` | Layered geographic map (`schema_version: 2`) with named datasets, registered boundaries or coordinates, layers, filters, and detail cards | Supports live camera, fitting, point selection, and visual inspection through `interact_artifact` without mutating saved content |
 | `chart` | Structured data visualization (bar, line, area, scatter, donut, etc.) | Supports visual inspection and interactive tooltips |
 | `table` | Paginated, sortable, searchable structured data table | Handles large tabular outputs cleanly |
-| `warehouse_query_result` | Tool-owned SQL / warehouse query result table | Linked to cached dataset IDs (`cr_`) for downstream `python_analysis` or export |
+| `warehouse_query_result` | Tool-owned SQL / warehouse query result table | Linked to cached dataset IDs (`cr_`) for downstream `execute_code` or export |
 | `kpi_card`, `metric`, `sparkline`, `timeline`, `word_cloud`, `quiz` | Focused inline visual widgets for metrics, trends, chronological events, term frequency, and interactive quizzes | Lightweight inline presentation inside chat turns |
 
 ### Tool & authoring outputs
 
 | Artifact type | What it renders |
 | --- | --- |
-| `python_execution_result` | Persisted code, `stdout`, JSON `result`, dataset summary, and error trace from every `python_analysis` run |
+| `code_execution_result` | Persisted code, `stdout`, JSON `result`, dataset summary, and error trace from every `execute_code` run |
 | `saved_file` | Downloadable file produced by `save_as_file` (HTML, XLSX, CSV, Markdown, PDF, etc.) |
 | `draft_plan` | Multi-step user-visible plan maintained by the `planning` tool |
 | `evaluation_results` | Structured candidate comparison table emitted during evaluation and `EvalImproverAgent` runs |

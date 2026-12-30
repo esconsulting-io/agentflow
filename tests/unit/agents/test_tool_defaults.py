@@ -43,7 +43,7 @@ def test_special_purpose_utility_tools_are_catalog_opt_ins_not_bundled_defaults(
     }
 
     assert all(opt_in_tool_names.isdisjoint(tool_names) for tool_names in SYSTEM_AGENT_TOOL_DEFAULTS.values())
-    assert "python_analysis" in SYSTEM_AGENT_TOOL_DEFAULTS[MAIN_AGENT_NAME]
+    assert "execute_code" in SYSTEM_AGENT_TOOL_DEFAULTS[MAIN_AGENT_NAME]
 
 
 def test_every_bundled_agent_can_read_a_result_it_is_told_to_read() -> None:

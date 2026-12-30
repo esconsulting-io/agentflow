@@ -100,8 +100,12 @@ def contract(tmp_path):
             {"dataset": "cr_0123456789ab", "columns": ["revenue"], "include_correlations": False},
         ),
         "analysis_grouping": (
-            "python_analysis",
-            {"dataset": "cr_0123456789ab", "code": "result = df.groupby('region')['revenue'].sum().to_dict()"},
+            "execute_code",
+            {
+                "dataset": "cr_0123456789ab",
+                "language": "python",
+                "code": "result = df.groupby('region')['revenue'].sum().to_dict()",
+            },
         ),
     }
     for run, catalog, fingerprint in [(baseline, before, "a" * 64), (candidate, after, "b" * 64)]:
@@ -237,7 +241,7 @@ def contract(tmp_path):
                         {
                             "name": "tool_selection",
                             "live_tools": state.get("live_tools", []),
-                            "mocked_tools": ["calculator", "python_stats", "python_analysis"],
+                            "mocked_tools": ["calculator", "python_stats", "execute_code"],
                         }
                     ]
                 },

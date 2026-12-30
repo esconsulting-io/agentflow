@@ -3274,21 +3274,22 @@ async def test_layered_map_shared_refs_snapshot_identity_and_bounded_source_read
 
 
 # ---------------------------------------------------------------------------
-# python_analysis over a dataset cached by a real tool call
+# execute_code over a dataset cached by a real tool call
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.usefixtures("sugarbun_runtime")
 @pytest.mark.usefixtures("pyodide_assets")
-async def test_python_analysis_reads_a_dataset_cached_by_an_earlier_tool_call(data_view_harness):
+async def test_execute_code_reads_a_dataset_cached_by_an_earlier_tool_call(data_view_harness):
     conversation_id = await data_view_harness.new_conversation()
     expected_rows = sales_timeseries("month", "2025-01-01", "2025-12-31", "none", False)["rows"]
     results: list[dict[str, Any]] = []
 
     def analyse(messages):
         return None, tool_call(
-            "python_analysis",
+            "execute_code",
             {
+                "language": "python",
                 "dataset": latest_cache_id(messages),
                 "code": "result = {'rows': len(df), 'revenue': int(df['revenue'].sum()), 'first': df['period'][0]}",
             },
@@ -3319,7 +3320,7 @@ async def test_python_analysis_reads_a_dataset_cached_by_an_earlier_tool_call(da
     [artifact_id] = results[0]["artifact_ids"]
     artifact = await ArtifactService.get_artifact(artifact_id)
     assert artifact is not None
-    assert (artifact.artifact_type, artifact.conversation_id) == ("python_execution_result", conversation_id)
+    assert (artifact.artifact_type, artifact.conversation_id) == ("code_execution_result", conversation_id)
     assert artifact.content["result"] == results[0]["result"]
     assert artifact.content["dataset"]["rows"] == len(expected_rows)
 

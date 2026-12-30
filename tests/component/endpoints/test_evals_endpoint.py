@@ -476,7 +476,7 @@ def test_eval_environment_list_exposes_registered_names_and_reference_datetimes(
         ("tool_selection", None),
     ]
     assert selection["live_tools"] == []
-    assert selection["mocked_tools"] == ["calculator", "python_analysis", "python_stats"]
+    assert selection["mocked_tools"] == ["calculator", "execute_code", "python_stats"]
     assert "load_wiki" in generic["mocked_tools"]
     assert "recall_memory" in generic["mocked_tools"]
     assert "ResearchAgent" in generic["live_tools"]

@@ -11,6 +11,7 @@ _WEATHER_RETIRED_MESSAGE = (
     "otherwise tell the user live weather is unavailable."
 )
 _RETIRED_TOOL_MESSAGES = {
+    "python_analysis": 'Use execute_code(language="python", code=..., dataset=...).',
     "get_current_time": "Use the latest <sent_at utc=.../> timestamp as the reference time for this turn.",
     "message_parent": 'Use message_agent(recipient={"type": "parent"}, message=..., mode=...).',
     "message_sub_agent": 'Use message_agent(recipient={"type": "task", "task_id": ...}, message=..., mode=...).',

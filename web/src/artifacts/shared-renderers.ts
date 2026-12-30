@@ -1,3 +1,4 @@
+import CodeExecutionResult, { codeExecutionResult } from './CodeExecutionResult.vue';
 import { invitation } from './invitation';
 import ToolPreview, { toolDraft } from './ToolPreview.vue';
 import SkillPreview from './SkillPreview.vue';
@@ -75,6 +76,7 @@ const recommendations = z.object({ rows: z.array(recommendation) });
 export function sharedArtifactRenderers(repository: ChatRepository) {
   const drafts = new Map<string, PendingEmail>();
   return {
+    code_execution_result: ({ artifact, headerStatus }) => h(CodeExecutionResult, { run: codeExecutionResult.parse(artifact.content), headerStatus }),
     work_item_draft: ({ artifact, headerStatus, saveWorkItemDraft, signal }) => h(WorkItemDraft, { draft: workItemDraft.parse(artifact.content), headerStatus, saveWorkItemDraft, signal }),
     draft_tool: ({ artifact, headerStatus }) => h(ToolPreview, { headerStatus, draft: toolDraft.parse(artifact.content), state: artifact.artifactState }),
     draft_skill: ({ artifact, headerStatus }) => h(SkillPreview, { headerStatus, draft: parseSkillDraft(artifact.content), state: artifact.artifactState, title: artifact.title }),

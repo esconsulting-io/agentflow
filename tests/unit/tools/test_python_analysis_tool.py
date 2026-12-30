@@ -1,17 +1,17 @@
-"""Provider-facing contract of the registered python_analysis / python_stats tools."""
+"""Provider-facing contract of the registered execute_code / python_stats tools."""
 
 from __future__ import annotations
 
 import pytest
 
 from agentflow_core.bundled.agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
-from agentflow_core.bundled.tools.data.python_analysis import python_analysis, python_stats
+from agentflow_core.bundled.tools.data.execute_code import execute_code, python_stats
 from agentflow_core.config.agent_identity import MAIN_AGENT_NAME
 from agentflow_core.exceptions import ToolValidationError
 from agentflow_core.tools.registry import tool_registry
 
 
-@pytest.mark.parametrize("name", ["python_analysis", "python_stats"])
+@pytest.mark.parametrize("name", ["execute_code", "python_stats"])
 def test_python_tools_register_as_synchronous_system_tools_without_credentials(name: str) -> None:
     tool = tool_registry.get_tool(name)
 
@@ -19,29 +19,28 @@ def test_python_tools_register_as_synchronous_system_tools_without_credentials(n
     assert (tool.source, tool.auth, tool.supports_async, tool.cache) == ("system", None, False, "never")
     assert tool.func is not None and tool.function_code is None
     default_consumers = {agent for agent, tool_names in SYSTEM_AGENT_TOOL_DEFAULTS.items() if name in tool_names}
-    assert default_consumers == ({MAIN_AGENT_NAME, "EvalImproverAgent"} if name == "python_analysis" else set())
+    assert default_consumers == ({MAIN_AGENT_NAME, "EvalImproverAgent"} if name == "execute_code" else set())
 
 
-def test_python_analysis_schema_states_code_and_dataset_contract() -> None:
-    assert python_analysis.get().get_tool_definition()["function"]["parameters"] == {
+def test_execute_code_schema_states_code_and_dataset_contract() -> None:
+    assert execute_code.get().get_tool_definition()["function"]["parameters"] == {
         "type": "object",
         "properties": {
+            "language": {"description": "Runtime for this call.", "enum": ["python", "javascript"], "type": "string"},
             "code": {
-                "description": "Python source to run. Assign the answer to `result`.",
+                "description": "Source to run. Assign the answer to `result`.",
                 "maxLength": 200000,
                 "minLength": 1,
                 "type": "string",
             },
             "dataset": {
-                "description": (
-                    "Optional cache_id (cr_...) of a dataset from this conversation, loaded as the DataFrame `df`."
-                ),
+                "description": ("Conversation dataset ID (cr_...), available as Python `df` or JavaScript `rows`."),
                 "pattern": "^cr_[a-f0-9]{12}$",
                 "type": ["string", "null"],
                 "default": None,
             },
         },
-        "required": ["code"],
+        "required": ["language", "code"],
     }
 
 
@@ -74,10 +73,12 @@ def test_python_stats_schema_states_dataset_and_column_contract() -> None:
 @pytest.mark.parametrize(
     ("tool_function", "arguments"),
     [
-        (python_analysis, {"code": ""}),
-        (python_analysis, {"code": "x" * 200_001}),
-        (python_analysis, {"code": "result = 1", "dataset": "data_1"}),
-        (python_analysis, {"code": "result = 1", "dataset": " cr_0123456789ab"}),
+        (execute_code, {"code": "result = 1"}),
+        (execute_code, {"language": "js", "code": "result = 1"}),
+        (execute_code, {"language": "python", "code": ""}),
+        (execute_code, {"language": "python", "code": "x" * 200_001}),
+        (execute_code, {"language": "python", "code": "result = 1", "dataset": "data_1"}),
+        (execute_code, {"language": "python", "code": "result = 1", "dataset": " cr_0123456789ab"}),
         (python_stats, {"dataset": "cr_0123456789ab", "columns": []}),
     ],
 )

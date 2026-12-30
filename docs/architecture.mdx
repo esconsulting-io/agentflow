@@ -126,7 +126,7 @@ graph TD
   Root["MainAgent (root_call_id: call_1)"] --> Research["ResearchAgent (call_id: call_2, parent: call_1)"]
   Research --> Web["search_web (call_id: call_3, parent: call_2)"]
   Research --> KB["retrieval (call_id: call_4, parent: call_2)"]
-  Root --> Py["python_analysis (call_id: call_5, parent: call_1)"]
+  Root --> Py["execute_code (call_id: call_5, parent: call_1)"]
 ```
 
 - **Root agent**: Entry point (`MainAgent` or another configured root). Answers directly or delegates to assigned sub-agents. Delegation never grants a capability that is not assigned to the child.
@@ -193,11 +193,12 @@ AgentFlow catalogs **84 chat models across 6 providers** (`anthropic`, `bedrock`
 Untrusted or tenant-authored code never runs in the FastAPI process:
 
 - **Custom JS/TS tools and toolkits**: Execute in **SugarBun** (`sandbox_mode="sugarbun"`). AgentFlow parses JSDoc metadata in `agentflow_core/tools/jsdoc_tool_parser.py` and manages worker pooling (`agentflow_core/tools/sandbox/worker_pool.py`).
-- **Python data analysis (`python_analysis`, `python_stats`)**: Executes model-written Python inside **Pyodide** on single-use stateful SugarBun workers with read-only access to vendored Pyodide assets and no network, environment, subprocess, or filesystem write access. Cached conversation datasets (`cr_*`) stream in as CSV up to 500,000 rows or 16 MiB and produce a persisted `python_execution_result` artifact.
+- **JavaScript execution**: `execute_code` runs synchronous JavaScript in a fresh SugarBun worker with no host grants and accepts cached datasets as JSON rows.
+- **Python data analysis (`execute_code`, `python_stats`)**: Executes model-written Python inside **Pyodide** on single-use stateful SugarBun workers with read-only access to vendored Pyodide assets and no network, environment, subprocess, or filesystem write access. Cached conversation datasets (`cr_*`) stream in as CSV up to 500,000 rows or 16 MiB and produce a persisted `code_execution_result` artifact.
 
 ### A2MDX artifacts and cache-ref resolution
 
-Artifacts are structured outputs (`report`, `spreadsheet`, `chart`, `map`, `podcast_episode`, `python_execution_result`, `table`, `timeline`, plus custom tenant and extension A2MDX types).
+Artifacts are structured outputs (`report`, `spreadsheet`, `chart`, `map`, `podcast_episode`, `code_execution_result`, `table`, `timeline`, plus custom tenant and extension A2MDX types).
 
 When a tool opts into result caching via `register_cached_tool`:
 

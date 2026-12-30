@@ -186,7 +186,7 @@ AgentFlow interprets the JSDoc tags itself:
 - Tenant-created tools with `function_code` are JavaScript modules with `sandbox_mode="sugarbun"`. No runtime executes
   Python `function_code`: a past migration archived every saved Python function-code tool (`available = false`,
   `configuration.disabled_reason = "python_function_code_retired"`) and deleted its agent assignments. Recreate such a
-  tool as a JavaScript tool, or use `python_analysis` for Python analysis.
+  tool as a JavaScript tool, or use `execute_code` for Python analysis.
 - Inline custom tools do not require S3. Imported toolkit modules do: configure `S3_ENDPOINT_URL` (or
   `AWS_ENDPOINT_URL_S3`) for S3rver, LocalStack, or MinIO during local development, then provision the tenant bucket
   with `make s3-create-bucket TENANT=<tenant> S3_ENDPOINT_URL=<endpoint>`.

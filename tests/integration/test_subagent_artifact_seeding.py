@@ -76,7 +76,7 @@ async def test_create_sub_agent_persists_exact_artifact_selection() -> None:
             assert sources == ({"user"} if expected else set())
 
         assert _DEFAULT_ARTIFACT_IDS
-        assert artifact_id_for("python_execution_result") not in _DEFAULT_ARTIFACT_IDS
+        assert artifact_id_for("code_execution_result") not in _DEFAULT_ARTIFACT_IDS
     finally:
         if db is not None:
             for agent_id in created_ids:

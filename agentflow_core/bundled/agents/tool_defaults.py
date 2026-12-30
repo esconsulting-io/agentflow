@@ -68,7 +68,7 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "get_url_context",
         "list_models",
         "planning",
-        "python_analysis",
+        "execute_code",
         "read_settings",
         "reopen_goal",
         "save_as_file",
@@ -96,7 +96,7 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         {
             "agentflow_get",
             "agentflow_get_table",
-            "python_analysis",
+            "execute_code",
             "inspect_evaluation",
             "launch_eval_run",
             "replay_eval_run",

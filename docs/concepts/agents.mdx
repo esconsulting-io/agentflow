@@ -43,7 +43,7 @@ A fresh AgentFlow Core installation ships with a small set of code-defined agent
 
 | Agent | Role | Parent(s) | Purpose & Notes |
 | --- | --- | --- | --- |
-| `MainAgent` | Root assistant | None (root) | Primary AI assistant that chats with users, uses general tools (`python_analysis`, web research, planning, goals, wiki, memory), and delegates to specialists. Always available. |
+| `MainAgent` | Root assistant | None (root) | Primary AI assistant that chats with users, uses general tools (`execute_code`, web research, planning, goals, wiki, memory), and delegates to specialists. Always available. |
 | `DefaultSubAgent` | Delegated worker | `MainAgent`, `ResearchAgent`, `SlackAgent` | General-purpose scoped worker for multi-step or parallel tasks. Inherits the parent's plain tools (`_inherit_parent_tools = True`) without expanding privileges. |
 | `ResearchAgent` | Research specialist | `MainAgent` | Performs scoped web and knowledge-base research with full-page source reading (`search_web`, `get_url_context`, KB retrieval) and cited findings. |
 | `SlackAgent` | Channel specialist | Configurable | Reads and acts in Slack as the requesting user with their exact visibility across channels, DMs, and threads. |

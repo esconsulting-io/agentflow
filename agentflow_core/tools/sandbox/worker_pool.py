@@ -1,6 +1,6 @@
-"""Single-use Pyodide workers for Python analysis, run on SugarBun.
+"""Single-use SugarBun workers for Python and JavaScript.
 
-``python_analysis`` / ``python_stats`` run model-written Python on Pyodide (CPython compiled to WebAssembly). Each
+``execute_code`` / ``python_stats`` run model-written Python on Pyodide (CPython compiled to WebAssembly). Each
 worker is a stateful SugarBun worker bound to the runner bundle (``sandbox/pyodide/runner.ts``): the stateful mode
 keeps the interpreter loaded by the ``warm`` call alive for the one ``run`` call that follows, and the worker is
 discarded after it. Customer JavaScript tools use the stateless pool in ``sugarbun_pool``.
@@ -14,6 +14,7 @@ import time
 from typing import Any
 
 from agentflow_core.config.database_pool import parse_env_int
+from agentflow_core.core_paths import SANDBOX_ROOT
 from agentflow_core.observability.enhanced_logger import get_logger
 from agentflow_core.security.redaction import exception_log_data
 from agentflow_core.tools.sandbox.pyodide_assets import require_pyodide_dir
@@ -50,7 +51,7 @@ def _first_line(error: BaseException) -> str:
 
 def _refuse_host_call(name: str, _payload: Any) -> Any:
     """``sugarbun.hostCall`` is reachable from Python through ``js``; Python analysis has no host bridge."""
-    raise PermissionError(f"Host calls are not available to Python analysis: {name}")
+    raise PermissionError(f"Host calls are not available to sandboxed code: {name}")
 
 
 class SandboxWorker:
@@ -162,6 +163,9 @@ class SandboxWorkerPool:
         self._lock = threading.Lock()
         self._active_condition = threading.Condition(self._lock)
         self._shutting_down = False
+        self._javascript_slots = threading.BoundedSemaphore(
+            parse_env_int("SANDBOX_MAX_JAVASCRIPT_WORKERS", 2, minimum=1)
+        )
         self._max_python_workers = parse_env_int("SANDBOX_MAX_PYTHON_WORKERS", 2, minimum=1)
         self._python_spares: dict[str, SandboxWorker] = {}
         self._python_running = 0
@@ -233,6 +237,47 @@ class SandboxWorkerPool:
         if len(self._python_spares) + self._python_running >= self._max_python_workers:
             return
         self._python_spares[tenant_id] = self._spawn_python_worker()
+
+    def run_javascript(self, *, tenant_id: str, params: dict[str, Any], timeout: float) -> Any:
+        """Run the fixed JS entry point without toolkit modules, grants or reusable process state."""
+        _require_tenant_id(tenant_id)
+        if not self._javascript_slots.acquire(timeout=timeout):
+            raise SandboxWorkerTimeoutError("No JavaScript worker available")
+        try:
+            if self._shutting_down:
+                raise RuntimeError("Sandbox worker pool is shutting down")
+            sugarbun = import_sugarbun()
+            bundle = sugarbun.bundle(SANDBOX_ROOT / "javascript" / "runner.ts")
+            worker = sugarbun.Worker.spawn(
+                memory_mb=256,
+                cpu=1,
+                max_stdout_bytes=_MAX_RESULT_BYTES,
+                max_stderr_bytes=_MAX_STDERR_BYTES,
+                max_body_mb=1,
+            )
+            watchdog = threading.Timer(timeout + _SUPERVISOR_GRACE_SECONDS, worker.kill)
+            watchdog.daemon = True
+            watchdog.start()
+            try:
+                worker.load(
+                    bundle,
+                    toolkit=False,
+                    allow_net=[],
+                    allow_env=[],
+                    allow_read=[],
+                    allow_private_net=False,
+                    ca_certs=[],
+                )
+                return worker.call(None, params, timeout_s=timeout, host_call=_refuse_host_call).value
+            except sugarbun.SugarbunError as exc:
+                if "wall-clock" in str(exc) or watchdog.finished.is_set():
+                    raise SandboxWorkerTimeoutError(f"JavaScript exceeded {timeout} seconds") from None
+                raise RuntimeError(_first_line(exc)) from None
+            finally:
+                watchdog.cancel()
+                worker.kill()
+        finally:
+            self._javascript_slots.release()
 
     def run_python(
         self,

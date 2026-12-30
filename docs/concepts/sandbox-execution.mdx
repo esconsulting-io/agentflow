@@ -6,7 +6,7 @@ keywords:
   - sandbox
   - SugarBun
   - Pyodide
-  - python_analysis
+  - execute_code
   - python_stats
   - JSDoc
   - network allowlist
@@ -16,7 +16,7 @@ keywords:
 Running untrusted or dynamically generated code inside a multi-tenant AI platform is dangerous if that code shares memory, environment variables, filesystem access, or network reachability with your backend. AgentFlow solves this with **SugarBun**, an isolated worker runtime that powers two distinct execution environments:
 
 1. **JavaScript / TypeScript Tool Sandbox (`sandbox_mode="sugarbun"`):** Runs tenant-authored custom tools and multi-tool toolkits with deterministic bundling, JSDoc contract discovery, warm per-tenant worker pools, and host-mediated HTTP and integration calls.
-2. **Pyodide Python 3.14 Sandbox (`python_analysis` and `python_stats`):** Runs model-written Python data analysis inside CPython compiled to WebAssembly (`wasm32`) on single-use stateful SugarBun workers with vendored `numpy` and `pandas` and zero network or filesystem write access.
+2. **Pyodide Python 3.14 Sandbox (`execute_code` and `python_stats`):** Runs model-written Python data analysis inside CPython compiled to WebAssembly (`wasm32`) on single-use stateful SugarBun workers with vendored `numpy` and `pandas` and zero network or filesystem write access.
 
 ```mermaid
 flowchart TB
@@ -30,7 +30,7 @@ flowchart TB
     subgraph PY["2. Python Analysis (Pyodide wasm32)"]
         Code["Model-written Python + optional cr_ dataset CSV"] --> PyPool["SandboxWorkerPool<br/>(single-use stateful workers + 1 warm spare/tenant)"]
         PyPool --> Wasm["Pyodide CPython 3.14 wasm32<br/>(vendored stdlib, numpy, pandas)"]
-        Wasm -->|"No network, no env, no hostCall, read-only assets"| Art["python_execution_result artifact"]
+        Wasm -->|"No network, no env, no hostCall, read-only assets"| Art["code_execution_result artifact"]
     end
 ```
 
@@ -137,11 +137,27 @@ During [Tool Draft Previews](/concepts/versioning-and-portability#tool-and-skill
 
 ---
 
-## Part 2: Pyodide Python 3.14 Sandbox (`python_analysis` and `python_stats`)
+## Running code in chat
+
+Assign **Code Execution** to the agent. The tool requires `language` and `code` and accepts an optional
+conversation dataset ID. Each call starts fresh and has a 60-second execution limit. Open the result
+to inspect output, errors and the original source. Earlier Python results remain readable.
+
+| Language | Dataset | Example |
+| --- | --- | --- |
+| `python` | pandas DataFrame `df` | `result = df["amount"].sum()` |
+| `javascript` | Array of objects `rows` | `result = rows.reduce((sum, row) => sum + row.amount, 0)` |
+
+JavaScript runs synchronously in a disposable 256 MiB SugarBun worker with no toolkit modules, network,
+environment, host filesystem or integration grants. Assign a JSON value to the predeclared `result` and
+use `console.log` to capture output. The JSON dataset limit is 500,000 rows and 16 MiB.
+`SANDBOX_MAX_JAVASCRIPT_WORKERS` defaults to two per process.
+
+## Part 2: Pyodide Python 3.14 Sandbox (`execute_code` and `python_stats`)
 
 When an agent needs to crunch numbers, clean tabular data, run regressions, or summarize a large query result, AgentFlow provides two built-in sandboxed Python tools:
 
-- **`python_analysis`:** Runs arbitrary model-written Python 3 code with `numpy` and `pandas`. Assign the final answer to `result` (scalars, lists, dicts, DataFrames, and Series serialize cleanly to JSON); `print()` output is captured in `stdout`. Every run, whether it succeeds or raises an exception, persists a `python_execution_result` artifact in the conversation.
+- **`execute_code(language="python", ...)`:** Runs arbitrary model-written Python 3 code with `numpy` and `pandas`. Assign the final answer to `result` (scalars, lists, dicts, DataFrames, and Series serialize cleanly to JSON); `print()` output is captured in `stdout`. Every run, whether it succeeds or raises an exception, persists a `code_execution_result` artifact in the conversation.
 - **`python_stats`:** Computes descriptive statistics (`describe`), data types, missing-value counts and percentages, shape, and optional pairwise numeric correlations for a cached conversation dataset using the same sandbox.
 
 ### Architecture and strict isolation
@@ -154,7 +170,7 @@ Each Python execution runs on a **single-use stateful SugarBun worker** that boo
 
 ### Passing cached datasets (`cr_` IDs)
 
-When an earlier tool caches a tabular dataset in the conversation (returning a `cr_<12-hex-chars>` cache ID), the agent can pass `dataset="cr_..."` to `python_analysis` or `python_stats`. AgentFlow validates conversation ownership, exports the dataset to UTF-8 CSV (enforcing row and byte limits), and loads it into the sandbox automatically as a pandas DataFrame named `df` (with date/time columns arriving as ISO strings).
+When an earlier tool caches a tabular dataset in the conversation (returning a `cr_<12-hex-chars>` cache ID), the agent can pass `dataset="cr_..."` to `execute_code` or `python_stats`. AgentFlow validates conversation ownership, exports the dataset to UTF-8 CSV (enforcing row and byte limits), and loads it into the sandbox automatically as a pandas DataFrame named `df` (with date/time columns arriving as ISO strings).
 
 ### Exact limits and environment controls
 
@@ -162,16 +178,16 @@ When an earlier tool caches a tabular dataset in the conversation (returning a `
 | --- | --- | --- |
 | Code length (`MAX_CODE_CHARS`) | `200,000` chars | Rejected before execution |
 | Captured stdout (`MAX_STDOUT_CHARS`) | `100,000` chars | Truncated with `stdout_truncated: true` |
-| Dataset rows (`MAX_TABLE_ROWS`) | `500,000` rows | Rejected with `PythonAnalysisInputTooLarge` |
-| Dataset CSV payload (`MAX_TABLE_CSV_BYTES`) | `16 MiB` | Rejected with `PythonAnalysisInputTooLarge` |
-| Execution timeout (`EXECUTION_TIMEOUT_SECONDS`) | `60` seconds | Worker killed; raises `PythonAnalysisTimeout` |
+| Dataset rows (`MAX_TABLE_ROWS`) | `500,000` rows | Rejected with `CodeExecutionInputTooLarge` |
+| Dataset CSV payload (`MAX_TABLE_CSV_BYTES`) | `16 MiB` | Rejected with `CodeExecutionInputTooLarge` |
+| Execution timeout (`EXECUTION_TIMEOUT_SECONDS`) | `60` seconds | Worker killed; raises `CodeExecutionTimeout` |
 | Result payload (`_MAX_RESULT_BYTES`) | `32 MiB` | Hard SugarBun stdout cap (`64 KiB` stderr) |
 | WebAssembly address space (`wasm32`) | `4096` MB hard ceiling | `SANDBOX_PYTHON_MEMORY_LIMIT_MB` (default `1024`, min `64`) must stay strictly below `4096` MB; process cap adds `608` MB headroom for JS/runtime overhead |
 | Concurrent Python workers (`SANDBOX_MAX_PYTHON_WORKERS`) | `2` | Caps running workers plus warm spares |
 | Startup timeout (`SANDBOX_PYTHON_STARTUP_TIMEOUT_SECONDS`) | `60` seconds | Time allowed for a cold worker to load Pyodide before the 60s execution timer begins |
 
 <Tip>
-**Local macOS development note:** Loading Pyodide takes roughly 1.5 seconds on Linux, but can take over a minute on macOS because JavaScriptCore interprets WebAssembly rather than JIT-compiling it. Increase `SANDBOX_PYTHON_STARTUP_TIMEOUT_SECONDS` (for example to `120`) when running `python_analysis` locally on macOS.
+**Local macOS development note:** Loading Pyodide takes roughly 1.5 seconds on Linux, but can take over a minute on macOS because JavaScriptCore interprets WebAssembly rather than JIT-compiling it. Increase `SANDBOX_PYTHON_STARTUP_TIMEOUT_SECONDS` (for example to `120`) when running `execute_code` locally on macOS.
 </Tip>
 
 ## Related concepts
@@ -184,7 +200,7 @@ When an earlier tool caches a tabular dataset in the conversation (returning a `
     Validate, import, export, and uninstall multi-tool SugarBun modules.
   </Card>
   <Card title="Artifacts" icon="shapes" href="/concepts/artifacts">
-    See how python_execution_result and other structured artifacts render in chat.
+    See how code_execution_result and other structured artifacts render in chat.
   </Card>
   <Card title="Versioning & Portability" icon="clock-rotate-left" href="/concepts/versioning-and-portability">
     Preview custom tool drafts safely before registering them in the catalog.

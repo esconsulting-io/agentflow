@@ -222,7 +222,7 @@ async def agentflow_get(path: ApiPath, query: Query | None = None, fields: Field
     side_effects="none",
     description=(
         "GET an AgentFlow API route like agentflow_get and turn one list in its response into a cached dataset "
-        "for python_analysis. rows is a dotted path to that list; [] after a key expands every item of a list, "
+        "for execute_code. rows is a dotted path to that list; [] after a key expands every item of a list, "
         "e.g. questions[].candidate_attempts[] on /api/v1/evals/runs/{run_id}. Each row holds the item's fields "
         "(nested objects as dotted columns, lists as JSON text) plus the scalar fields of every expanded parent, "
         "prefixed by its path (questions.id). fields keeps only the listed paths of the response before rows are "

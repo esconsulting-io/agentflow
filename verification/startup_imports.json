@@ -4,7 +4,7 @@
     "ddtrace": "the Datadog backend loads when DD_TRACE_ENABLED or DD_LLMOBS_ENABLED turns it on",
     "litellm": "the LLM SDK loads when the first LiteLLM request, embedding, rerank or batch is sent",
     "openai": "loads with LiteLLM, or for an OpenAI embedding client, when a request is sent",
-    "pandas": "loads when python_analysis hands a dataset to the sandbox or a forecast is fitted",
+    "pandas": "loads when execute_code hands a dataset to the sandbox or a forecast is fitted",
     "statsmodels": "loads when a forecast is fitted",
     "microsoft_teams": "the Teams SDK loads when the first message from a Teams bot arrives",
     "xhtml2pdf": "the PDF renderer loads when a report is exported as PDF",
