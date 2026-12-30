@@ -112,10 +112,10 @@ test("sdk/config.agents.edit.start", async ({ page, context }) => {
     await expect(actions.locator('acorn-button[data-acorn-button-variant="primary"]')).toHaveCount(1);
     await expect(actions.locator('acorn-button[data-acorn-button-variant="primary"]')).toContainText("Save changes");
   }
-  await goSection(page, "Instructions");await expect(actions.getByRole("button")).toHaveText(["Save instructions", "Cancel", "Save changes"]);
+  await goSection(page, "Instructions");await expect(actions.getByRole("button")).toHaveText(["Evaluate draft", "Save instructions", "Cancel", "Save changes"]);
   // At phone width the actions wrap as one group, inside the page.
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(actions.getByRole("button")).toHaveText(["Save instructions", "Cancel", "Save changes"]);
+  await expect(actions.getByRole("button")).toHaveText(["Evaluate draft", "Save instructions", "Cancel", "Save changes"]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   for (const button of await actions.getByRole("button").all()) expect(await button.evaluate(element => { const box = element.getBoundingClientRect();return box.left >= 0 && box.right <= window.innerWidth; })).toBe(true);
   expectNoWrites(api, since);
