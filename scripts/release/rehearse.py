@@ -53,6 +53,7 @@ import urllib.request
 import uuid
 
 from scripts.release import populate
+from scripts.release.next_version import parse_release
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 RELEASE_REPOSITORY = "esconsulting-io/agentflow"
@@ -181,6 +182,24 @@ def dedupe_baselines(values: Iterable[str], *, candidate_version: str | None = N
         if version not in baselines:
             baselines.append(version)
     return baselines
+
+
+def add_reference_pin(baselines: Sequence[str], pin: str | None, *, candidate_version: str) -> list[str]:
+    """Add the reference deployment's pin, unless that deployment already runs the candidate or something newer.
+
+    An rc soaks while the deployment moves on to later builds, so at promotion its pin is often newer than the
+    candidate. Nobody upgrades from a newer version, and a newer schema makes the candidate's upgrade plan fail.
+    """
+    pin = (pin or "").strip()
+    if not pin:
+        return list(baselines)
+    pinned, candidate = parse_release(f"v{pin}"), parse_release(f"v{candidate_version}")
+    if pinned is None or candidate is None:
+        raise RehearsalError(f"Cannot compare the reference pin {pin!r} with the candidate {candidate_version!r}")
+    if pinned >= candidate:
+        print(f"Reference pin {pin} is not older than the candidate {candidate_version}: no upgrade to rehearse")
+        return list(baselines)
+    return dedupe_baselines([*baselines, pin], candidate_version=candidate_version)
 
 
 def sha256_file(path: Path) -> str:
@@ -847,7 +866,11 @@ def rehearse(args: argparse.Namespace, work: Path) -> dict[str, object]:
         return report
     candidate_info.update(version=candidate.version, head=candidate.head, source_sha=manifest.get("source_sha"))
     try:
-        baselines = dedupe_baselines(args.baseline, candidate_version=candidate.version)
+        baselines = add_reference_pin(
+            dedupe_baselines(args.baseline, candidate_version=candidate.version),
+            args.reference_pin,
+            candidate_version=candidate.version,
+        )
     except RehearsalError as exc:
         candidate_info["error"] = str(exc)
         report = build_report(candidate_info, [])
@@ -902,6 +925,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     parser.add_argument("--candidate-dir", type=Path, required=True, help="built wheel, requirements and manifest")
     parser.add_argument("--baseline", action="append", default=[], help="published version to upgrade from")
+    parser.add_argument(
+        "--reference-pin", help="version the reference deployment runs; a baseline only when older than the candidate"
+    )
     parser.add_argument("--admin-database-url", required=True, help="PostgreSQL URL of the admin database")
     parser.add_argument("--redis-url", default="redis://localhost:6379/0", help="Redis for the baseline start check")
     parser.add_argument("--output", type=Path, required=True)
@@ -928,7 +954,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     dedupe_baselines(args.baseline)
     if shutil.which("uv") is None:
         parser.error("uv must be on PATH")
-    if args.baseline and shutil.which("gh") is None:
+    if (args.baseline or args.reference_pin) and shutil.which("gh") is None:
         parser.error("gh must be on PATH to download baselines")
     return args
 

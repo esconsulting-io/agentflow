@@ -22,9 +22,9 @@ run-name: Release cut ${{ inputs.channel || 'rc' }}${{ inputs.rc_tag && format('
 # Needs, in the `release` environment: variable RELEASE_APP_CLIENT_ID and secret RELEASE_APP_PRIVATE_KEY for the
 # agentflow-release GitHub App. Without them the cut fails before anything is created. Optional: secret
 # REFERENCE_PIN_READ_TOKEN (contents: read on the repository variable REFERENCE_ROLLOUT_REPOSITORY) adds the
-# reference deployment's pin (its agentflow-package.lock) to the rehearsal baselines; without it the rehearsal still
-# covers the last stable, the previous rc and the latest five published alphas/dev builds, which include any pin a
-# consumer's auto-pin bot keeps near the head (docs/releasing.md, 2.4).
+# reference deployment's pin (its agentflow-package.lock) to the rehearsal baselines when it is older than the
+# candidate; without it the rehearsal still covers the last stable, the previous rc and the latest five published
+# alphas/dev builds, which include any pin a consumer's auto-pin bot keeps near the head (docs/releasing.md, 2.4).
 
 on:
   workflow_dispatch:
@@ -320,11 +320,10 @@ jobs:
         run: |
           set -euo pipefail
           args=()
-          for version in $BASELINES $REFERENCE_PIN; do
-            # A pin can equal the candidate (a promotion after the rc soaked on dev-next): nothing to upgrade from.
-            # rehearse.py drops duplicates (the pin is usually one of the recent alphas).
-            if [ "$version" != "${TAG#v}" ]; then args+=(--baseline "$version"); fi
-          done
+          for version in $BASELINES; do args+=(--baseline "$version"); done
+          # rehearse.py leaves the pin out when it is a duplicate, the candidate or newer: dev-next has usually moved
+          # on to a later build by the time an rc is promoted.
+          if [ -n "$REFERENCE_PIN" ]; then args+=(--reference-pin "$REFERENCE_PIN"); fi
           python -m scripts.release.rehearse --candidate-dir dist/release "${args[@]}" \
             --admin-database-url postgresql://postgres:postgres@localhost:5432/postgres \
             --redis-url redis://localhost:6379/0 --s3-endpoint-url http://127.0.0.1:4566 \

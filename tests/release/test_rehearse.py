@@ -12,6 +12,7 @@ from scripts.release import rehearse as rehearsal
 from scripts.release.rehearse import (
     RUNTIME_ENV,
     RehearsalError,
+    add_reference_pin,
     build_report,
     classify,
     database_url,
@@ -52,6 +53,32 @@ class BaselineTest(unittest.TestCase):
     def test_the_candidate_cannot_be_its_own_baseline(self):
         with self.assertRaisesRegex(RehearsalError, "candidate itself"):
             dedupe_baselines(["0.3.0rc1"], candidate_version="0.3.0rc1")
+
+
+class ReferencePinTest(unittest.TestCase):
+    def test_a_newer_pin_is_not_an_upgrade_source(self):
+        # Every pair is a stable cut that failed because dev-next had moved on to a newer rc.
+        for candidate, pin in (("0.20.0", "0.22.0rc1"), ("0.22.0", "0.23.0rc1"), ("0.29.0", "0.30.0rc1")):
+            with self.subTest(candidate=candidate):
+                self.assertEqual(add_reference_pin(["0.19.0rc1"], pin, candidate_version=candidate), ["0.19.0rc1"])
+
+    def test_the_candidate_itself_is_left_out(self):
+        self.assertEqual(add_reference_pin(["0.29.0"], "0.30.0", candidate_version="0.30.0"), ["0.29.0"])
+
+    def test_an_older_pin_is_rehearsed_once(self):
+        for pin in ("0.9.0", "0.10.0.dev2", "0.10.0rc1"):
+            with self.subTest(pin=pin):
+                self.assertEqual(add_reference_pin(["0.8.0"], pin, candidate_version="0.10.0"), ["0.8.0", pin])
+        self.assertEqual(add_reference_pin(["0.8.0"], " 0.8.0 ", candidate_version="0.10.0"), ["0.8.0"])
+
+    def test_no_pin_changes_nothing(self):
+        for pin in (None, ""):
+            with self.subTest(pin=pin):
+                self.assertEqual(add_reference_pin(["0.8.0"], pin, candidate_version="0.10.0"), ["0.8.0"])
+
+    def test_a_malformed_pin_is_refused(self):
+        with self.assertRaisesRegex(RehearsalError, "reference pin"):
+            add_reference_pin([], "main", candidate_version="0.10.0")
 
 
 class ReleaseFilesTest(unittest.TestCase):
@@ -199,6 +226,7 @@ class RehearsalStagingTest(unittest.TestCase):
             log_dir=self.work / "logs",
             python="3.11",
             baseline=self.baselines,
+            reference_pin=None,
             populate=False,
             repository="esconsulting-io/agentflow",
             ledger=self.work / "no-ledger.json",
