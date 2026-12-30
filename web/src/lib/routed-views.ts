@@ -6149,6 +6149,17 @@ export const routedViews = {
             allows: 'sort',
           },
         },
+        'chat-evaluation-comparison': {
+          name: 'Evaluation results',
+          kind: 'table',
+          files: ['src/components/chat/ChatEvaluationResults.vue'],
+          facts: { source: 'saved-run-report', placement: 'inline-chat' },
+          modes: {
+            pair: { name: 'Compare two setups', facts: { columns: 'metric-baseline-candidate-change' } },
+            configurations: { name: 'Review configurations', facts: { rows: 'one-per-configuration' } },
+            narrow: { name: 'Read results on mobile', facts: { layout: 'information-list' } },
+          },
+        },
         'chat-spreadsheet-artifact': {
           name: 'Spreadsheet artifact',
           kind: 'table',
