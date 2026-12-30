@@ -425,3 +425,49 @@ async def test_altered_pyodide_assets_are_refused(sandbox_tenant, tmp_path, monk
 
     with pytest.raises(PyodideAssetError, match="'pyodide.mjs' failed its integrity check"):
         await python_analysis(code="result = 1", runtime=_runtime(sandbox_tenant))
+
+
+@pytest.mark.parametrize("extension,language", [("ts", "typescript"), ("js", "javascript")])
+async def test_sugarbun_publishes_only_explicitly_shared_output(sandbox_tenant, extension, language):
+    from agentflow_core.models.executable import ExecutionContext
+    from agentflow_core.models.tool_data import ToolData
+    from agentflow_core.tools.tool_service import tool_runtime_from_data
+
+    spec = get_artifact_default("runtime_result")
+    assert spec is not None
+    await sync_resource_defaults(await get_database(), [], [spec], {})
+    data = ToolData(
+        is_public=True,
+        id="regional-orders",
+        name="regional_orders",
+        description="Order totals by region.",
+        function_code="export function regional_orders() { "
+        'return [{region:"North",orders:13},{region:"South",orders:11}]; }',
+        metadata={"module_s3_key": f"orders/module.{extension}"},
+        configuration={
+            "secure_execution": True,
+            "sandbox_mode": "sugarbun",
+            "execution_timeout": 30,
+            "export_name": "regional_orders",
+            "param_names": [],
+        },
+        source="toolkit",
+    )
+    tool = tool_runtime_from_data(data)
+    runtime = _runtime(sandbox_tenant)
+    rows = [{"region": "North", "orders": 13}, {"region": "South", "orders": 11}]
+    assert await tool._execute_live({}, ExecutionContext(call_id="private"), runtime, call_timeout=30) == rows
+    data.configuration["result_artifact"] = "runtime_result"
+    tool = tool_runtime_from_data(data)
+    published = await tool._execute_live({}, ExecutionContext(call_id="shared"), runtime, call_timeout=30)
+    [key] = published["artifact_ids"]
+    saved = await ArtifactService.get_artifact(key)
+    assert saved is not None and saved.conversation_id == sandbox_tenant.conversation_id
+    assert saved.artifact_type == "runtime_result" and published["result"] == rows
+    assert saved.content["execution_time"] >= 0
+    assert saved.content == {
+        "result": rows,
+        "language": language,
+        "status": "success",
+        "execution_time": saved.content["execution_time"],
+    }
