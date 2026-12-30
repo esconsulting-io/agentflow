@@ -6,14 +6,13 @@ import DrawerRegion from "../../DrawerRegion.vue";
 import { tableColumns, vResponsiveColumns } from "../../tables/responsive-columns";
 import { evaluationSettings } from "../../../lib/evaluations/settings";
 import { attempts } from "../../../lib/evaluations/state";
-import { baselinePosition } from "../../../lib/evaluations/analysis";
 import type { Run } from "../../../lib/evaluations/contracts";
 
-const props = defineProps<{ run: Run; label: (position: number) => string }>();
+const props = defineProps<{ run: Run; baseline: string | null; label: (position: number) => string }>();
 defineEmits<{ close: [] }>();
 const columns = computed(() => {
   const unique = new Map(attempts(props.run).map(item => [item.candidate_position, item]));
-  const base = baselinePosition(props.run);
+  const base = props.baseline === null ? null : Number(props.baseline);
   return [...unique.entries()].sort(([a], [b]) => Number(b === base) - Number(a === base) || a - b)
     .map(([position, attempt]) => ({ position, label: props.label(position), values: evaluationSettings(attempt) }));
 });

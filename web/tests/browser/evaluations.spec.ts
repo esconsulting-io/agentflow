@@ -1492,6 +1492,8 @@ test("chart points open a quick view and full candidate details at desktop and p
   const question = panel.getByRole("button", { name: "What should I do on my first day?", exact: true });
   await question.click();
   const evidence = page.locator('acorn-panel[label="What should I do on my first day?"]');
+  await expect(evidence.getByRole("group", { name: "What should I do on my first day?", exact: true })).toBeFocused();
+  await page.keyboard.press("Tab");
   await expect(evidence.getByRole("heading", { name: "What should I do on my first day?", exact: true })).toBeFocused();
   await expect(question).toBeHidden();
   await evidence.getByRole("button", { name: "Back to question results" }).click();
@@ -1694,6 +1696,12 @@ test("leaderboard options choose, change, and clear the baseline for deltas", as
   await expect(fast.getByText("Baseline", { exact: true })).toBeVisible();
   await expect(support.getByText("+100 pts", { exact: true })).toBeVisible();
   await expect(support).toHaveAttribute("aria-selected", "true");
+
+  await expect(support).not.toContainText("task success");
+  await leaderboard.getByRole("button", { name: "Compare settings" }).click();
+  await expect(settings.getByRole("columnheader").nth(1)).toHaveText("Claude Haiku 4.5");
+  await page.keyboard.press("Escape");
+  await expect(leaderboard.getByRole("button", { name: "Compare settings" })).toBeFocused();
 
   await options.click();
   await page.getByRole("menuitem", { name: "Hide baseline deltas", exact: true }).click();

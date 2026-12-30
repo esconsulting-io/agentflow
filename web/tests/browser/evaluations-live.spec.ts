@@ -1201,6 +1201,8 @@ test("a completed passing evaluation shows metrics and truncates the answer head
   await summary.getByRole("button", { name: "Passed attempts, 1" }).click();
   await page.getByRole("table", { name: "Question results" }).getByRole("button", { name: question }).press("Enter");
   const panel = page.locator("acorn-panel").filter({ has: page.getByRole("heading", { name: question, exact: true }) });
+  await expect(panel.getByRole("group", { name: question, exact: true })).toBeFocused();
+  await expect(page.getByRole("tooltip").filter({ hasText: question })).toHaveCount(0);
   await expect(panel.getByRole("button", { name: "Draft email", exact: true })).toBeVisible();
   await expect(panel).not.toContainText("<artifact-marker");
   await expect(panel.getByText("Lists all three launch checklist items.", { exact: true })).toBeVisible();

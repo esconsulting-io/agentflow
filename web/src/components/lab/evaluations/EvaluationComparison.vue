@@ -144,7 +144,7 @@ watch([configurationPosition, configurationWarning], ([position, qualityWarning]
         <slot v-else-if="!agreement && run.agent_configuration" name="configuration-menu" />
       </template>
     </EvaluationLeaderboard>
-    <EvaluationSettingsDrawer v-if="settingsOpen" :run="run" :label="label" @close="settingsOpen = false" />
+    <EvaluationSettingsDrawer v-if="settingsOpen" :run="run" :baseline="baseline" :label="label" @close="settingsOpen = false" />
     <slot v-if="stats.length === 1 && !agreement && run.agent_configuration" name="configuration-form" />
     <EvaluationAttemptMatrix v-if="!agreement && stats.length > 1" :run="run" :stats="stats" :difficulty="difficulty" :selected-attempt-id="selectedAttemptId"
       :label="label" :reasoning="reasoning" @open-attempt="(id, opener) => emit('open-attempt', id, opener)" />

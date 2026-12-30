@@ -94,10 +94,14 @@ function openRow({ detail }: CustomEvent<CollectionRowActivateRequestDetail>) {
   const candidate = props.stats.find(item => item.id === detail.id);
   if (candidate) emit("candidate", candidate.position, detail.row);
 }
-function delta(item: CandidateStats) {
+function delta(item: CandidateStats, metric: "accuracy" | "taskSuccess" = "accuracy") {
   const base = baselineStats.value;
-  if (!base || base.id === item.id || item.accuracy === null || base.accuracy === null) return null;
-  const points = (item.accuracy - base.accuracy) * 100;
+  if (!base || base.id === item.id || item[metric] === null || base[metric] === null) return null;
+  if (metric === "taskSuccess") {
+    if (item.report.planned_task_success.status !== "available" || base.report.planned_task_success.status !== "available") return null;
+    if (item.taskSuccess === item.accuracy && base.taskSuccess === base.accuracy) return null;
+  }
+  const points = (item[metric] - base[metric]) * 100;
   if (points === 0) return "0 pts";
   return `${points > 0 ? "+" : "−"}${Math.abs(points).toLocaleString(undefined, { maximumFractionDigits: 1 })} pts`;
 }
@@ -238,8 +242,8 @@ function comparisonValue(value: Metric, base: Metric | undefined) {
                 </template>
                 <td v-if="baseline !== null && !narrow" data-acorn-table-numeric>
                   <div>{{ delta(item) ?? "—" }}</div>
-                  <AcornText v-if="baselineStats && item !== baselineStats && comparisonValue(item.report.planned_task_success, baselineStats.report.planned_task_success)" size="sm" tone="secondary">
-                    <span>task success {{ comparisonValue(item.report.planned_task_success, baselineStats.report.planned_task_success) }}</span>
+                  <AcornText v-if="delta(item, 'taskSuccess')" size="sm" tone="secondary">
+                    <span>task success {{ delta(item, 'taskSuccess') }}</span>
                   </AcornText>
                 </td>
               </tr>
