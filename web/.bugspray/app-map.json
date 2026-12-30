@@ -2408,7 +2408,8 @@
       "parent": "evaluation-leaderboard-collection",
       "files": [
         "src/components/lab/evaluations/EvaluationComparison.vue",
-        "src/components/lab/evaluations/EvaluationLeaderboard.vue"
+        "src/components/lab/evaluations/EvaluationLeaderboard.vue",
+        "src/components/lab/evaluations/EvaluationSettingsDrawer.vue"
       ],
       "facts": {
         "presentation": "card",
@@ -3068,13 +3069,13 @@
       "name": "Candidate configuration actions",
       "kind": "menu",
       "view": "/lab/evals?run=:runId&runTab=overview",
-      "parent": "evaluation-candidate-quick-view",
       "files": [
         "src/components/lab/evaluations/EvaluationCandidatePanel.vue",
+        "src/components/lab/evaluations/EvaluationResults.vue",
         "src/components/lab/evaluations/EvaluationRunActions.vue"
       ],
       "facts": {
-        "placement": "candidate-header",
+        "placement": "quick-view-or-candidate-details-header",
         "scope": "selected-candidate"
       },
       "modes": [
@@ -3112,15 +3113,17 @@
     {
       "id": "evaluation-candidate-validation-form",
       "name": "Candidate validation setup",
-      "kind": "form",
+      "kind": "dialog",
       "view": "/lab/evals?run=:runId&runTab=overview",
       "parent": "evaluation-candidate-configuration-actions",
       "files": [
-        "src/components/lab/evaluations/EvaluationRunActions.vue"
+        "src/components/lab/evaluations/EvaluationRunActions.vue",
+        "src/components/lab/evaluations/EvaluationQuestionSetPicker.vue",
+        "src/components/CreateDialog.vue"
       ],
       "facts": {
         "task": "validate-candidate",
-        "placement": "candidate-card",
+        "placement": "dialog",
         "saves": "itself",
         "fields": "question-sets-and-cost-cap"
       },
@@ -3139,7 +3142,7 @@
       "facts": {
         "task": "create",
         "saves": "itself",
-        "qualityWarning": "explicit-acknowledgment"
+        "fields": "name"
       },
       "declaredIn": "src/lib/routed-views.ts"
     },
@@ -4491,6 +4494,7 @@
       "kind": "form",
       "view": "/configuration/agents/:agentId/config",
       "files": [
+        "src/components/agents/EvaluateDraft.vue",
         "src/components/agents/AgentConfigSection.vue",
         "src/components/agents/ReadOnlyModelField.vue",
         "src/components/agents/create/P02ModelFields.vue",

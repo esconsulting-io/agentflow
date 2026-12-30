@@ -290,7 +290,7 @@ const runTable = computed<DataTableValue<RunSummary>>(() => ({
   emptyMessage: runSearch.value ? "No matching runs" : "No evaluation runs yet",
   columns: [
     { id: "run", label: "Evaluation", value: row => row.name ? evaluationTitle(row.name) : row.first_question ?? row.id, identity: true, responsivePriority: "primary", minWidth: "13rem" },
-    { id: "created", label: "Created", value: row => new Date(row.created_at).toLocaleDateString(), responsivePriority: "secondary" },
+    { id: "created", label: "Created", value: row => new Date(row.created_at).toLocaleDateString(), minWidth: "8rem", responsivePriority: "secondary" },
     { id: "owner", label: "Launched by", value: row => owner(row.owner_user_id), responsivePriority: "secondary" },
     { id: "progress", label: "Attempts completed", value: row => `${row.completed_candidate_attempt_count} / ${row.candidate_attempt_count}`, alignment: "end", responsivePriority: "secondary" },
     { id: "cost", label: "Cost", value: row => metricLabel(row.total_cost), alignment: "end", responsivePriority: "secondary" },
@@ -632,7 +632,7 @@ holdStartupWhile(() => runsLoading.value || setsLoading.value
           </template>
     </AcornPageContent>
     <EvaluationResults v-else-if="result" :key="result.id" :covered="!!setup" :repository="repository" :run="result"
-      :report="report" :report-error="reportError" :params="route.params" :sets="sets" :set-names="setNames" :viewer="viewer" :link="link"
+      :report="report" :report-error="reportError" :params="route.params" :set-names="setNames" :viewer="viewer" :link="link"
       :page-content="{ title: resultName, headingId: runHeadingId }" :result-feedback="resultFeedback"
       @adopted="$emit('adopted', $event)" @reload="reloadResult" @params="change" @navigate="$emit('navigate', $event)"
       @refresh="loadReport(result)" @repeat="repeatRun" @changed="changed" />
@@ -642,7 +642,7 @@ holdStartupWhile(() => runsLoading.value || setsLoading.value
     </AcornPageContent>
     <div v-if="setup" class="evaluation-setup-page">
       <EvaluationSetup ref="setupEditor" :heading-id="setupHeadingId" :repository="repository"
-        :selected="detail && route.set ? [detail.id] : selection" :source="setup.source" :holdout="setup.holdout" :source-report="report" :position="setup.position"
+        :selected="detail && route.set ? [detail.id] : selection" :source="setup.source" :holdout="setup.holdout" :position="setup.position"
         @create-set="createSet" @close="closeSetup" @launched="launched" @sets-loaded="setsCatalog.remember" />
     </div>
     <div v-if="route.set && recordHeader" class="question-set-page" :data-composition-type="routedViews.evaluationQuestionSet.type">

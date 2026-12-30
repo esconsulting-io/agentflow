@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { baselinePosition } from "../../../lib/evaluations/analysis";
 import { AcornMarkdown } from "@es-agentflow/acorn-ui-vue";
 import { tableColumns, vResponsiveColumns } from '../../tables/responsive-columns';
 import { computed, inject, ref, shallowRef, useId, watch } from "vue";
@@ -37,7 +38,7 @@ const grouped = computed(() => canGroup.value && (params.value.get("questionView
 const comparison = computed(() => {
   if (!grouped.value) return;
   const summary = props.run.trial_summary;
-  const baseline = props.run.source_evaluation?.baseline_candidate_position ?? 0;
+  const baseline = baselinePosition(props.run);
   if (summary?.status !== "available" || baseline == null) return;
   const candidates = summary.candidates.filter(c => c.candidate_position !== baseline);
   const selected = params.value.get("questionOutcome")?.split("-")[1];

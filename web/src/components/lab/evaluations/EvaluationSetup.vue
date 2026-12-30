@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { judgeAgentId } from "../../../lib/evaluations/contracts";
-import { estimateRunCost } from "../../../lib/evaluations/analysis";
-import { formatUsd, formatBudgetUsd, questionLabel } from "./evaluation-format";
+import { type EvaluationDraft, judgeAgentId } from "../../../lib/evaluations/contracts";
+import { formatBudgetUsd, questionLabel } from "./evaluation-format";
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from "vue";
 import { AcornBadge, AcornButton, AcornCheckbox, AcornFormField, AcornInformationList, AcornInlineAlert, AcornInput,
-  AcornStack, AcornSwitch, AcornTooltip } from "@es-agentflow/acorn-ui-vue";
+  AcornStack, AcornConfigurationForm, type ConfigurationFormConfiguration } from "@es-agentflow/acorn-ui-vue";
 import { AcornItemManagement } from "@es-agentflow/acorn-ui-vue/item-management";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import CreateWizardPage from "../../CreateWizardPage.vue";
@@ -18,9 +17,9 @@ import { effortLabel } from "../../../lib/agents/reasoning";
 import { formatModelName, withSavedModel } from "../../../lib/model-display";
 import EvaluationSelect from "./EvaluationSelect.vue";
 import { attempts, evaluationRunNameLimit, hasDistinctCandidates, makeReasoning, reasoningChoice, validCap, validInput } from "../../../lib/evaluations/state";
-import type { Attempt, EvaluationsRepository, MonthlyBudget, Preflight, QuestionSet, Reasoning, Report, Run, RunInput, SetupOptions } from "../../../lib/evaluations/contracts";
+import type { Attempt, EvaluationsRepository, MonthlyBudget, Preflight, QuestionSet, Reasoning, Run, RunInput, SetupOptions } from "../../../lib/evaluations/contracts";
 
-const props = defineProps<{ headingId: string; repository: EvaluationsRepository; selected: string[]; source: Run | null; sourceReport?: Report | null; holdout?: boolean; position?: number }>();
+const props = defineProps<{ editorDraft?: EvaluationDraft; headingId: string; repository: EvaluationsRepository; selected: string[]; source: Run | null; holdout?: boolean; position?: number }>();
 const emit = defineEmits<{ "create-set": []; close: []; launched: [run: Run]; "sets-loaded": [sets: QuestionSet[]] }>();
 const available = ref<SetupOptions | null>(null);
 const name = ref(props.holdout
@@ -39,7 +38,7 @@ const reviewRun = computed(() => Boolean((props.source?.questions ?? selectedQue
 
 const originals = props.source ? [...new Map(attempts(props.source).map(item => [item.candidate_position, item])).values()]
   .filter(item => props.position === undefined || item.candidate_position === props.position) : [];
-const agent = ref(originals[0]?.agent_id ?? "");
+const agent = ref(props.editorDraft?.agentId ?? originals[0]?.agent_id ?? "");
 const candidate = computed(() => available.value?.models.filter(item => !reviewRun.value || item.judge).map(item => ({
   value: item.id, label: item.name, model: item.id, provider: item.provider, judge: item.judge,
 })) ?? []);
@@ -56,9 +55,16 @@ const configuredJudge = "__configured_judge__";
 const judgeSelection = ref(props.source?.judge.model_id ?? configuredJudge);
 const judgeModel = computed(() => judgeSelection.value === configuredJudge ? "" : judgeSelection.value);
 const judgeReasoning = ref(savedReasoning(props.source?.judge.reasoning));
+const editorCandidates = computed<RunInput["candidates"] | undefined>(() => {
+  if (!props.editorDraft) return;
+  const saved = available.value?.agents.find(item => item.id === agent.value);
+  if (!saved?.model) return [];
+  const base = { model_id: saved.model, reasoning: saved.reasoning ?? { mode: "omitted" } };
+  return [{ ...base, label: "Saved" }, { ...(props.editorDraft.model ?? base), label: "Draft", overrides: props.editorDraft.overrides }];
+});
 const needsReasoning = computed(() => configs.value.some(item => item.model && !item.reasoning) ||
   Boolean(!reviewRun.value && judgeModel.value && !judgeReasoning.value));
-const runCandidates = computed<RunInput["candidates"]>(() => configs.value.map(item => ({
+const runCandidates = computed<RunInput["candidates"]>(() => editorCandidates.value ?? configs.value.map(item => ({
   model_id: item.model,
   reasoning: item.original && item.model === item.original.model_id && item.reasoning === reasoningChoice(item.original.reasoning)
     ? item.original.reasoning : makeReasoning(item.reasoning),
@@ -74,7 +80,11 @@ const selectedRows = ref(savedRows.value.map(q => q.id));
 const reuse = ref("replay");
 const acknowledged = ref(false);
 const capNeedsAmount = computed(() => capEnabled.value && !validCap(maxCost.value));
-const capSwitchId = useId(), capAmountId = useId();
+const costLimit: ConfigurationFormConfiguration = {
+  fields: [{ key: "enabled", kind: "boolean", label: "Limit run cost" }],
+  values: { enabled: optionalCap.value },
+  defaults: { enabled: false },
+};
 const currentSets = ref(!!props.holdout);
 watch(currentSets, active => {
   if (active && reviewRun.value) selected.value = [];
@@ -93,11 +103,13 @@ const candidateWarning = computed(() => {
     }
     if (new Set(questions.map(q => q.turns[0]?.review_split)).size > 1) return "Run improvement sets separately from reviews reserved for testing.";
   }
+  if (props.editorDraft && !runCandidates.value.length) return "This agent needs an available saved model to compare drafts.";
   if (!runCandidates.value.length) return "Add at least one candidate to run the evaluation.";
-  if (!savedQuestions.value && configs.value.some(item => item.model && !candidate.value.some(option => option.value === item.model))) {
+  if (!savedQuestions.value && runCandidates.value.some(item => item.model_id && !candidate.value.some(option => option.value === item.model_id))) {
     return "Choose an available model for each candidate.";
   }
-  if (configs.value.every(item => item.model && item.reasoning) && !hasDistinctCandidates(runCandidates.value)) {
+  if ((props.editorDraft || configs.value.every(item => item.model && item.reasoning)) && !hasDistinctCandidates(runCandidates.value)) {
+    if (props.editorDraft) return "The draft matches the saved configuration.";
     return "Choose a different model or reasoning setting for each candidate.";
   }
   return undefined;
@@ -175,7 +187,7 @@ function modelEffort(id: string) {
 }
 let customized = false;
 watch([agent, reviewRun], ([, review], [, previous]) => {
-  if (props.source || (review === previous && (customized || candidateEdit.value))) return;
+  if (props.editorDraft || props.source || (review === previous && (customized || candidateEdit.value))) return;
   customized = false;
   candidateEdit.value = null;
   const current = available.value?.agents.find(item => item.id === agent.value);
@@ -228,7 +240,7 @@ onBeforeUnmount(() => lifetime.abort());
 const input = computed<RunInput | null>(() => {
   if (candidateWarning.value || !available.value || error.value || needsReasoning.value) return null;
   if (!savedQuestions.value && ((!reviewRun.value && !available.value.agents.some(item => item.id === agent.value)) ||
-    configs.value.some(item => !available.value?.models.some(model => model.id === item.model)) ||
+    runCandidates.value.some(item => !available.value?.models.some(model => model.id === item.model_id)) ||
     !reviewRun.value && judgeModel.value && !available.value.models.some(item => item.id === judgeModel.value && item.judge))) return null;
   const body: RunInput = {
     ...(!capNeedsAmount.value && repeated.value ? { trials_per_question: Number(trials.value) } : {}),
@@ -248,35 +260,9 @@ const input = computed<RunInput | null>(() => {
   };
   return validInput(body) ? body : null;
 });
-const repetitions = computed(() => capNeedsAmount.value ? Number(trials.value) : 1);
 const fingerprint = computed(() => input.value ? JSON.stringify(input.value) : null);
 const retryLaunch = computed(() => !!fingerprint.value && unconfirmedLaunches.value.has(fingerprint.value));
 const accepted = computed(() => response.value?.fingerprint === fingerprint.value ? response.value.value : null);
-const volume = computed(() => {
-  if (!accepted.value) return "";
-  const attempts = accepted.value.candidate_slots * repetitions.value;
-  const judgments = accepted.value.judge_slots * repetitions.value;
-  return `${attempts} ${attempts === 1 ? "attempt" : "attempts"}` +
-    (reviewRun.value ? "" : ` and ${judgments} ${judgments === 1 ? "judgment" : "judgments"}`);
-});
-const replayCost = computed(() => {
-  const { source, sourceReport } = props;
-  if (!source || sourceReport?.run_id !== source.id || sourceReport.status !== "completed" ||
-      sourceReport.total_cost.status !== "available" || sourceReport.total_cost.value === null ||
-      !savedQuestions.value || reuse.value !== "replay" || selectedRows.value.length !== savedRows.value.length ||
-      configs.value.length !== sourceReport.candidates.length ||
-      configs.value.some(row => row.model !== row.original?.model_id || row.reasoning !== savedReasoning(row.original?.reasoning)) ||
-      (!reviewRun.value && (judgeModel.value !== source.judge.model_id || judgeReasoning.value !== savedReasoning(source.judge.reasoning)))) return null;
-  return sourceReport.total_cost.value * Number(trials.value) / (source.trials_per_question ?? 1);
-});
-const estimate = computed(() => {
-  if (!available.value || !accepted.value) return null;
-  const questions = savedQuestions.value ? savedRows.value.filter(row => selectedRows.value.includes(row.id)) : selectedQuestions.value;
-  const count = questions.length * configs.value.length * Number(trials.value);
-  if (count !== accepted.value.candidate_slots * repetitions.value) return null;
-  return replayCost.value ?? estimateRunCost(available.value.models, configs.value.map(item => item.model),
-    reviewRun.value ? null : accepted.value.judge.model_id, questions.map(q => q.turns.length), Number(trials.value));
-});
 const headroom = computed(() => [
   { label: "Shared remaining", amount: monthlyBudget.value?.shared_budget?.remaining_usd },
   { label: "Personal remaining", amount: monthlyBudget.value?.user_budget?.remaining_usd },
@@ -285,7 +271,7 @@ const judgeChoices = computed(() => {
   const resolved = judgeModel.value ? undefined : accepted.value?.judge.model_id;
   const name = resolved && (candidate.value.find(choice => choice.value === resolved)?.label ?? formatModelName(resolved));
   return withSavedModel(judgeSelection.value, [
-    { value: configuredJudge, label: name ? `Use configured judge (${name})` : "Use configured judge" },
+    { value: configuredJudge, label: name ? `${name} (default)` : "Default judge" },
     ...candidate.value.filter(option => option.judge),
   ]);
 });
@@ -367,7 +353,7 @@ async function launch() {
 }
 </script>
 <template>
-  <CreateWizardPage ref="wizard" :heading-id="headingId" :title="holdout ? 'Run held-out questions' : source ? 'Set up a repeat run' : 'New evaluation'" @submit="launch">
+  <CreateWizardPage ref="wizard" :heading-id="headingId" :title="editorDraft ? 'Compare draft with saved agent' : holdout ? 'Run held-out questions' : source ? 'Set up a repeat run' : 'New evaluation'" @submit="launch">
     <LoadingStatus v-if="loading" message="Loading evaluation setup…" />
     <AcornInlineAlert v-if="error" tone="critical" announcement="assertive">
       <p data-acorn-inline-alert-message>{{ error }}</p>
@@ -382,6 +368,9 @@ async function launch() {
           <input v-model="name" name="name" type="text" placeholder="Optional" :disabled="busy">
         </AcornFormField>
       </AcornInput>
+      <AcornInlineAlert v-if="editorDraft && (candidateWarning || agentHelp)" tone="warning" announcement="polite">
+        <p data-acorn-inline-alert-message>{{ candidateWarning || agentHelp }}</p>
+      </AcornInlineAlert>
       <SettingsSection v-if="holdout" variant="card" title="Saved configurations">
         <AcornText v-for="item in candidateItems" :key="item.id"><p>{{ item.label }}</p></AcornText>
         <AcornText v-if="!reviewRun" tone="secondary"><p>Judge: {{ formatModelName(judgeModel) }}</p></AcornText>
@@ -389,7 +378,7 @@ async function launch() {
           <p :id="candidateWarningId" data-acorn-inline-alert-message>{{ candidateWarning || judgeNotice || agentHelp }}</p>
         </AcornInlineAlert>
       </SettingsSection>
-      <SettingsSection v-else variant="card" :title="reviewRun ? 'Judge configurations' : 'Agent and candidates'">
+      <SettingsSection v-else-if="!editorDraft" variant="card" :title="reviewRun ? 'Judge configurations' : 'Agent and candidates'">
         <EvaluationSelect v-if="source && !reviewRun" v-model="reuse" label="Agent configuration" :disabled="busy"
           :choices="[{value:'replay',label:'Saved configuration'},{value:'questions_and_judge',label:'Current configuration'}]" />
         <div data-acorn-settings-rows>
@@ -430,18 +419,13 @@ async function launch() {
             </label></AcornCheckbox>
             <AcornText v-if="!selectedRows.length" role="alert"><p>Select at least one question.</p></AcornText>
           </template>
-          <EvaluationQuestionSetPicker v-else :key="addedSet" v-model="selected" :reviews="source ? reviewRun : undefined" :repository="repository" :disabled="busy || !!holdout"
+          <EvaluationQuestionSetPicker v-else :key="addedSet" v-model="selected" :reviews="editorDraft ? false : source ? reviewRun : undefined" :repository="repository" :disabled="busy || !!holdout"
             @loaded="loaded" />
-          <AcornButton v-if="!source && !reviewRun" variant="secondary" size="sm">
+          <AcornButton v-if="!editorDraft && !source && !reviewRun" variant="secondary" size="sm">
             <button type="button" :disabled="busy" @click="emit('create-set')">New question set</button>
           </AcornButton>
           <EvaluationSelect v-model="trials" label="Trials per question" :disabled="busy || !!holdout"
             :choices="['1','2','3','4','5'].map(value => ({value,label:value}))" />
-          <AcornTooltip v-if="estimate !== null">
-            <span tabindex="0"><AcornText size="sm" tone="secondary"><span>{{ volume }} (estimated {{ formatUsd(estimate) }})</span></AcornText></span>
-            <template #content><span v-if="replayCost !== null">Based on the original run’s cost per trial. Actual usage varies.</span><span v-else>Assumes {{ reviewRun ? '5k input tokens per review' : '20k input tokens per agent turn and 5k per judgment' }} and 500 output tokens per call at uncached rates. Actual usage varies.</span></template>
-          </AcornTooltip>
-          <AcornText v-else-if="accepted" size="sm" tone="secondary"><p>{{ volume }}</p></AcornText>
         </AcornStack>
       </SettingsSection>
       <SettingsSection v-if="!reviewRun && !holdout" variant="card" title="Judge settings">
@@ -453,16 +437,12 @@ async function launch() {
       </SettingsSection>
       <SettingsSection variant="card" title="Run limits">
         <div data-acorn-settings-rows>
-          <div v-if="!repeated" data-acorn-settings-action-row>
-            <label :for="capSwitchId"><AcornText><span>Limit run cost</span></AcornText></label>
-            <AcornSwitch>
-              <input :id="capSwitchId" v-model="optionalCap" type="checkbox" role="switch" :aria-controls="capAmountId" :disabled="busy">
-            </AcornSwitch>
-          </div>
-          <div :id="capAmountId" :hidden="!capEnabled">
+          <AcornConfigurationForm v-show="!repeated" :configuration="costLimit" layout="sectioned" mode="edit" :inert="busy"
+            @configuration-change="optionalCap = $event.values.enabled === true" />
+          <div :hidden="!capEnabled">
             <AcornInput>
               <AcornFormField label="Maximum cost (USD)" width="small"
-                :help-text="repeated ? 'Required for multiple trials.' : capEnabled && !maxCost ? 'Enter an amount to run with a cost limit.' : undefined"
+                :help-text="repeated ? 'Required for multiple trials.' : undefined"
                 :error-message="invalidCap ? 'Enter an amount above $0 and below $10 million, with up to eight decimal places.' : undefined">
                 <input v-model="maxCost" inputmode="decimal" placeholder="e.g. 2.00" required :disabled="busy || !capEnabled">
               </AcornFormField>

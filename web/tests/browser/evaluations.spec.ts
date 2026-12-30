@@ -478,9 +478,11 @@ test("local/lab.evals.run.setup", async ({ page }) => {
   await expect(cap).not.toBeChecked();
   await expect(cost).toBeHidden();
   await cap.press("Space");
+  await expect(cap).toBeFocused();
   await expect(cost).toHaveAttribute("placeholder", "e.g. 2.00");
   await expect(cost).toHaveValue("");
-  await expect(cost).toHaveAccessibleDescription("Enter an amount to run with a cost limit.");
+  await expect(cost).toHaveAttribute("required", "");
+  await expectMatchingStyle(limits.getByText("Limit run cost", { exact: true }), agentLabel, ["font-size", "font-weight", "line-height"]);
   const questionField = wizard.getByRole("region", { name: "Questions", exact: true }).locator("acorn-combobox");
   const fieldRows = [
     [wizard.getByText("Agent under test", { exact: true }), agent],
@@ -494,7 +496,7 @@ test("local/lab.evals.run.setup", async ({ page }) => {
     await expect(candidateSettings).toBeVisible();
     await expect(label).toBeVisible();
     await expect(label).toHaveCSS("font-weight", "400");
-    await expect(judgePicker).toHaveAccessibleName(/^Model and reasoning.*Use configured judge/);
+    await expect(judgePicker).toHaveAccessibleName(/^Model and reasoning.*Default judge/);
     await expectMatchingStyle(judge.locator("label"), agentLabel, ["font-size", "font-weight", "line-height"]);
     await expectMatchingStyle(judgePicker, agent, ["font-size", "height", "border-radius", "box-shadow"]);
     await expect.poll(async () => {
@@ -567,9 +569,8 @@ test("local/lab.evals.run.setup", async ({ page }) => {
   await expect(run).toBeDisabled();
   await chooseCandidateSettings(page, wizard, "GPT-5.4", "Low");
   await expect(run).toBeDisabled();
-  await expect(wizardQuestionSets(page)).toHaveAccessibleDescription("Select at least one question set.");
   await selectQuestionSet(page, "Onboarding essentials");
-  await expect(wizard.getByText("Select at least one question set.", { exact: true })).toBeHidden();
+  await expect(wizard.getByText(/attempts? and \d+ judgments?/)).toHaveCount(0);
   await expect(run).toBeEnabled();
   await cap.check();
   await expect(run).toBeDisabled();
@@ -584,7 +585,7 @@ test("local/lab.evals.run.setup", async ({ page }) => {
   await cap.check();
   await expect(cost).toHaveValue("2.00");
   await cap.uncheck();
-  await expect(judgePicker).toHaveAccessibleName(/^Model and reasoning.*Use configured judge.*GPT-5\.4 Mini/);
+  await expect(judgePicker).toHaveAccessibleName(/^Model and reasoning.*GPT-5\.4 Mini.*default/);
   await judgePicker.click();
   await page.getByRole("menuitem", { name: /^Model:/ }).click();
   await page.getByRole("menuitemradio", { name: "GPT-5.4 Mini", exact: true }).click();
@@ -716,7 +717,7 @@ test("Run selected returns to the same question sets and discards wizard edits",
   await expect(wizard.getByRole("button", { name: "Remove Onboarding essentials", exact: true })).toBeVisible();
   await expect(wizard.getByRole("combobox", { name: "Agent under test" })).toHaveText("Choose an agent");
   await expect(wizard.getByText("Model not selected", { exact: true })).toBeVisible();
-  await expect(wizard.getByRole("button", { name: /^Model and reasoning.*Use configured judge/ })).toBeVisible();
+  await expect(wizard.getByRole("button", { name: /^Model and reasoning.*Default judge/ })).toBeVisible();
   await selectQuestionSet(page, "Shared policies");
   await page.getByRole("link", { name: "Experiments", exact: true }).click();
   const discard = page.getByRole("dialog", { name: "Discard this evaluation setup?" });
@@ -1491,6 +1492,8 @@ test("chart points open a quick view and full candidate details at desktop and p
   const question = panel.getByRole("button", { name: "What should I do on my first day?", exact: true });
   await question.click();
   const evidence = page.locator('acorn-panel[label="What should I do on my first day?"]');
+  await expect(evidence.getByRole("group", { name: "What should I do on my first day?", exact: true })).toBeFocused();
+  await page.keyboard.press("Tab");
   await expect(evidence.getByRole("heading", { name: "What should I do on my first day?", exact: true })).toBeFocused();
   await expect(question).toBeHidden();
   await evidence.getByRole("button", { name: "Back to question results" }).click();
@@ -1662,7 +1665,14 @@ test("leaderboard options choose, change, and clear the baseline for deltas", as
   const supportOption = baseline.getByRole("menuitemradio", { name: "GPT-5.4 · Low", exact: true });
   const fastOption = baseline.getByRole("menuitemradio", { name: "Claude Haiku 4.5", exact: true });
 
-  await expect(deltaHeader).toHaveCount(0);
+  await expect(deltaHeader).toBeVisible();
+  await expect(support.getByText("Baseline", { exact: true })).toBeVisible();
+  await leaderboard.getByRole("button", { name: "Compare settings" }).click();
+  const settings = page.getByRole("table", { name: "Configuration comparison" });
+  await expect(settings.getByRole("row", { name: /^Model / })).toContainText("GPT-5.4");
+  await expect(settings.getByRole("row", { name: /^Reasoning effort/ })).toContainText("Low");
+  await page.keyboard.press("Escape");
+  await expect(settings).toBeHidden();
   await expect(page.getByRole("button", { name: "Set as baseline", exact: true })).toHaveCount(0);
   await options.press("Enter");
   await expect(menu).toBeFocused();
@@ -1686,6 +1696,12 @@ test("leaderboard options choose, change, and clear the baseline for deltas", as
   await expect(fast.getByText("Baseline", { exact: true })).toBeVisible();
   await expect(support.getByText("+100 pts", { exact: true })).toBeVisible();
   await expect(support).toHaveAttribute("aria-selected", "true");
+
+  await expect(support).not.toContainText("task success");
+  await leaderboard.getByRole("button", { name: "Compare settings" }).click();
+  await expect(settings.getByRole("columnheader").nth(1)).toHaveText("Claude Haiku 4.5");
+  await page.keyboard.press("Escape");
+  await expect(leaderboard.getByRole("button", { name: "Compare settings" })).toBeFocused();
 
   await options.click();
   await page.getByRole("menuitem", { name: "Hide baseline deltas", exact: true }).click();

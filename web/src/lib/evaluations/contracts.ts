@@ -48,6 +48,14 @@ export interface Environment {
   reference_datetime?: string | null;
   reference_timezone?: string | null;
 }
+export interface EvaluationDraft {
+  agentId: string;
+  model?: ModelConfig;
+  overrides?: {
+    prompt_blocks?: { unsaved?: { name: string; body: string; message: "system" }[]; remove?: string[] };
+    runtime_overrides?: Record<string, number | null>;
+  };
+}
 export interface RunInput extends Pick<EvaluationRunInput, "name"> {
   trials_per_question?: number;
   acknowledged_tool_effects?: string[];
@@ -55,7 +63,7 @@ export interface RunInput extends Pick<EvaluationRunInput, "name"> {
   source_reuse?: "questions_and_judge" | "replay";
   agent_id: string;
   question_set_ids: string[];
-  candidates: (ModelConfig & { source_candidate_position?: number })[];
+  candidates: (ModelConfig & { source_candidate_position?: number; label?: string; overrides?: EvaluationDraft["overrides"] })[];
   judge?: ModelConfig;
   max_cost_usd: string | null;
   source_run_id?: string;
@@ -92,7 +100,7 @@ export interface Judge extends ModelConfig {
   metrics?: Measures;
 }
 export interface Attempt {
-  overrides?: { skills?: { unsaved?: unknown[]; add?: string[] } | null } | null;
+  overrides?: Record<string, unknown> & { skills?: { unsaved?: unknown[]; add?: string[] } | null } | null;
   id: string;
   question_id: string;
   agent_id: string;
@@ -219,7 +227,7 @@ export type BulkInput = { errors_only?: boolean; include_unknown?: boolean; only
 export interface CatalogPage<T> { rows: T[]; next: string | null }
 export interface SetupOptions {
   agents: { id: string; name: string; model?: string | null; reasoning?: Reasoning | null }[];
-  models: { id: string; name: string; provider?: string; reasoning: string[]; defaultEffort?: string | null; rates?: Record<string, number | null> | null; judge: boolean; tools?: boolean }[];
+  models: { id: string; name: string; provider?: string; reasoning: string[]; defaultEffort?: string | null; judge: boolean; tools?: boolean }[];
 }
 export interface EvaluationTranscript {
   id: string;

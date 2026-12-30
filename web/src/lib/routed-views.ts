@@ -1279,7 +1279,7 @@ export const routedViews = {
               name: 'Candidate leaderboard',
               kind: 'table',
               parent: 'evaluation-leaderboard-collection',
-              files: ['src/components/lab/evaluations/EvaluationComparison.vue', 'src/components/lab/evaluations/EvaluationLeaderboard.vue'],
+              files: ['src/components/lab/evaluations/EvaluationComparison.vue', 'src/components/lab/evaluations/EvaluationLeaderboard.vue', 'src/components/lab/evaluations/EvaluationSettingsDrawer.vue'],
               facts: {
                 presentation: 'card',
                 headerWrap: 'none',
@@ -1623,9 +1623,8 @@ export const routedViews = {
             'evaluation-candidate-configuration-actions': {
               name: 'Candidate configuration actions',
               kind: 'menu',
-              parent: 'evaluation-candidate-quick-view',
-              files: ['src/components/lab/evaluations/EvaluationCandidatePanel.vue', 'src/components/lab/evaluations/EvaluationRunActions.vue'],
-              facts: { placement: 'candidate-header', scope: 'selected-candidate' },
+              files: ['src/components/lab/evaluations/EvaluationCandidatePanel.vue', 'src/components/lab/evaluations/EvaluationResults.vue', 'src/components/lab/evaluations/EvaluationRunActions.vue'],
+              facts: { placement: 'quick-view-or-candidate-details-header', scope: 'selected-candidate' },
               modes: {
                 repeat: { name: 'Set up a repeat run for the candidate', facts: { opens: 'evaluation-setup' } },
                 source: { name: 'Open the configuration from a scored linked experiment', facts: { opens: 'experiment' } },
@@ -1635,17 +1634,17 @@ export const routedViews = {
             },
             'evaluation-candidate-validation-form': {
               name: 'Candidate validation setup',
-              kind: 'form',
+              kind: 'dialog',
               parent: 'evaluation-candidate-configuration-actions',
-              files: ['src/components/lab/evaluations/EvaluationRunActions.vue'],
-              facts: { task: 'validate-candidate', placement: 'candidate-card', saves: 'itself', fields: 'question-sets-and-cost-cap' },
+              files: ['src/components/lab/evaluations/EvaluationRunActions.vue', 'src/components/lab/evaluations/EvaluationQuestionSetPicker.vue', 'src/components/CreateDialog.vue'],
+              facts: { task: 'validate-candidate', placement: 'dialog', saves: 'itself', fields: 'question-sets-and-cost-cap' },
             },
             'evaluation-adopt-agent': {
               name: 'Create agent from evaluation',
               kind: 'dialog',
               parent: 'evaluation-candidate-configuration-actions',
               files: ['src/components/lab/evaluations/EvaluationRunActions.vue', 'src/components/CreateDialog.vue'],
-              facts: { task: 'create', saves: 'itself', qualityWarning: 'explicit-acknowledgment' },
+              facts: { task: 'create', saves: 'itself', fields: 'name' },
             },
             'evaluation-candidate-chart-measures': {
               name: 'Accuracy against',
@@ -2173,7 +2172,7 @@ export const routedViews = {
         'agent-config-editor': {
           name: 'Agent configuration',
           kind: 'form',
-          files: ['src/components/agents/AgentConfigSection.vue', 'src/components/agents/ReadOnlyModelField.vue',
+          files: ['src/components/agents/EvaluateDraft.vue', 'src/components/agents/AgentConfigSection.vue', 'src/components/agents/ReadOnlyModelField.vue',
     'src/components/agents/create/P02ModelFields.vue', 'src/components/agents/create/P05StartingPrompts.vue',
     'src/components/agents/create/P05PromptFields.vue', 'src/components/agents/AgentsWorkspace.vue',
     'src/components/agents/edit/P08SavedDetail.vue', 'src/components/agents/edit/P16AccessVariants.vue',

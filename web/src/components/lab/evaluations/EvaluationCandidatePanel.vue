@@ -7,7 +7,7 @@ import type { CandidateStats, ParetoAxis } from "../../../lib/evaluations/analys
 import { axisValue } from "../../../lib/evaluations/analysis";
 import EvaluationCandidateMetrics from "./EvaluationCandidateMetrics.vue";
 import { paretoAxes } from "./evaluation-scatter";
-import { formatModelName } from "../../../lib/model-display";
+import { candidateIdentity } from "./evaluation-format";
 
 const props = defineProps<{
   stats: CandidateStats; axis: ParetoAxis; onFrontier: boolean; bestAtTarget: boolean; dominatedBy: CandidateStats | undefined;
@@ -40,7 +40,7 @@ function dismissOnEscape(event: KeyboardEvent) {
         <div class="candidate-quick-identity">
           <AcornHeading size="md">
             <h4 :id="headingId" ref="heading" tabindex="-1">
-              <AcornModelChip v-if="stats.modelId" :key="stats.position" :model="stats.modelId" :label="formatModelName(stats.modelId)"
+              <AcornModelChip v-if="stats.modelId" :key="stats.position" :model="stats.modelId" :label="candidateIdentity(label(stats.position), reasoning).modelLabel"
                 :reasoning-effort="reasoning" presentation="inline" overflow="wrap" />
               <template v-else>{{ label(stats.position) }}</template>
             </h4>
@@ -71,7 +71,6 @@ function dismissOnEscape(event: KeyboardEvent) {
         <AcornButton v-if="failures" variant="secondary" size="sm"><button type="button" @click="$emit('failures', stats.position)">Review {{ failures }} {{ failures === 1 ? "failure" : "failures" }}</button></AcornButton>
         <AcornButton variant="primary" size="sm"><button ref="detailsButton" type="button" @click="$emit('details', stats.position, $event.currentTarget as HTMLElement)">View full details</button></AcornButton>
       </div>
-      <slot name="configuration-form" />
     </AcornStack>
   </AcornBox>
 </template>

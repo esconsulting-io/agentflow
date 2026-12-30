@@ -1,21 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  bestAtTarget, canReviewAnswers, candidateStats, dominatedBy, estimateRunCost, familyColor, judgeAgreement, modelFamily, nearestRank, paretoFrontier, questionDifficulty,
+  bestAtTarget, canReviewAnswers, candidateStats, dominatedBy, familyColor, judgeAgreement, modelFamily, nearestRank, paretoFrontier, questionDifficulty,
   runProgress, wilsonInterval,
 } from "../src/lib/evaluations/analysis.ts";
 import type { CandidateStats } from "../src/lib/evaluations/analysis.ts";
 import { answerDiff, maxDiffLength } from "../src/lib/evaluations/answer-diff.ts";
 import type { Attempt, CandidateReport, Metric, Report, Run } from "../src/lib/evaluations/contracts.ts";
-
-test("launch estimate prices each turn, one judge per answer and no second judge for calibration", () => {
-  const model = { id: "a", name: "A", reasoning: [], judge: true, rates: { input: 1, output: 2 } };
-  const models = [model, { ...model, id: "b", rates: { input: 2, output: 4 } }];
-  assert.equal(estimateRunCost(models, ["a", "b"], "a", [1, 2], 2), (3 * 63 + 2 * 12) * 2);
-  assert.equal(estimateRunCost(models, ["a", "b"], null, [1, 1], 2), 72);
-  assert.equal(estimateRunCost(models, ["a", "unknown"], "a", [1], 1), null);
-  assert.equal(estimateRunCost(models, ["a"], "unknown", [1], 1), null);
-});
 
 const judge = { model_id: "judge", reasoning: { mode: "default" } };
 const metric = (value: number | null, unit: string, status = value === null ? "incomplete" : "available"): Metric => ({ value, unit, status });

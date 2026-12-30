@@ -642,7 +642,7 @@ export function createSdkEvaluationsRepository(options: {
         return {
           agents, models: models.filter(model => model.available && model.provider_accessible !== false).map(model => ({
             id: model.id, name: model.name || model.id, provider: model.provider || undefined, reasoning: model.supported_reasoning_efforts ?? [], defaultEffort: model.default_reasoning_effort,
-            rates: model.cost_per_1k_tokens, tools: model.capabilities.supports_tools === true, judge: model.capabilities?.supports_json_schema_response_format === true,
+            tools: model.capabilities.supports_tools === true, judge: model.capabilities?.supports_json_schema_response_format === true,
           })),
         };
       }),

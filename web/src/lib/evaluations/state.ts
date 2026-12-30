@@ -104,7 +104,7 @@ export function validCap(cap: string) {
 }
 export function hasDistinctCandidates(candidates: RunInput["candidates"]) {
   const keys = candidates.map(item => JSON.stringify([
-    item.model_id, item.source_candidate_position ?? null, item.reasoning.mode,
+    item.model_id, item.overrides ?? null, item.source_candidate_position ?? null, item.reasoning.mode,
     item.reasoning.effort ?? null, item.reasoning.reasoning_budget_tokens ?? null,
   ]));
   return new Set(keys).size === candidates.length;

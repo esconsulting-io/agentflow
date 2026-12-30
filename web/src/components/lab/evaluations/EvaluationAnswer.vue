@@ -255,7 +255,7 @@ function rerun(event: CustomEvent<MenuSelectDetail>) {
               <dd>
                 <AcornText size="md"><span>{{ attempt.metrics?.tokens?.total?.toLocaleString() ?? 'Unavailable' }}</span></AcornText>
                 <AcornText v-if="attempt.metrics?.llm_calls != null && attempt.metrics?.tool_calls != null" size="sm" tone="secondary">
-                  <p>{{ attempt.metrics.llm_calls }} model calls and {{ attempt.metrics.tool_calls }} tool calls</p>
+                  <p>{{ attempt.metrics.llm_calls }} model {{ attempt.metrics.llm_calls === 1 ? 'call' : 'calls' }} and {{ attempt.metrics.tool_calls }} tool {{ attempt.metrics.tool_calls === 1 ? 'call' : 'calls' }}</p>
                 </AcornText>
               </dd>
             </div>

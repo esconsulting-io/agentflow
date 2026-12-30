@@ -21,6 +21,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ close: [] }>();
 const heading = ref<HTMLHeadingElement | null>(null);
+const headerGroup = ref<HTMLElement | null>(null);
 const titleActions = ref<HTMLElement | null>(null);
 const actions = ref<HTMLElement | null>(null);
 const titleHovered = ref(false);
@@ -29,7 +30,10 @@ const mounted = ref(props.open);
 let focusRequest = 0;
 
 function focusHeading() {
-  heading.value?.focus({ preventScroll: true });
+  const title = heading.value;
+  if (!title) return;
+  const target = headerGroup.value && title.scrollWidth > title.clientWidth ? headerGroup.value : title;
+  target.focus({ preventScroll: true });
 }
 
 watch(() => props.open, (open, previous, cleanup) => {
@@ -69,7 +73,8 @@ defineExpose({ focusHeading, headerTargets });
     :dismiss-label="compact ? (returnLabel ?? 'Back to details') : (closeLabel ?? 'Close ' + title.toLowerCase())"
     :dismiss-icon-only="compact && headerControls"
     @panel-dismiss-request.stop="emit('close')">
-    <div v-if="headerControls" slot="header" class="drawer-companion-heading" :data-title-hovered="titleHovered ? '' : undefined"
+    <div v-if="headerControls" ref="headerGroup" slot="header" role="group" :aria-label="title" tabindex="-1"
+      class="drawer-companion-heading" :data-title-hovered="titleHovered ? '' : undefined"
       @pointerenter="titleHovered = true" @pointerleave="titleHovered = false">
       <AcornHeading size="sm"><h2 ref="heading" tabindex="-1">{{ title }}</h2></AcornHeading>
       <div ref="titleActions" class="drawer-companion-title-actions"></div>

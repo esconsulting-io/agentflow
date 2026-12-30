@@ -1,25 +1,6 @@
-import type { Attempt, CandidateReport, Metric, Reasoning, Report, Run, SetupOptions } from "./contracts.ts";
+import type { Attempt, CandidateReport, Metric, Reasoning, Report, Run } from "./contracts.ts";
 import { attemptOutcome, latestJudge, runAttemptOutcome, runActive } from "./state.ts";
 import type { AttemptOutcome } from "./state.ts";
-
-export function estimateRunCost(models: SetupOptions["models"], candidates: string[], judge: string | null, turnCounts: number[], trials: number) {
-  if (!turnCounts.length || !candidates.length) return null;
-  const price = (id: string, inputThousands: number) => {
-    const rates = models.find(model => model.id === id)?.rates;
-    if (rates?.input == null || rates.output == null) return null;
-    return inputThousands * rates.input + 0.5 * rates.output;
-  };
-  const grading = judge === null ? 0 : price(judge, 5);
-  if (grading === null) return null;
-  const turns = turnCounts.reduce((sum, count) => sum + count, 0);
-  let total = 0;
-  for (const id of candidates) {
-    const answer = price(id, judge === null ? 5 : 20);
-    if (answer === null) return null;
-    total += turns * answer + turnCounts.length * grading;
-  }
-  return total * trials;
-}
 
 export type OutcomeCounts = Record<AttemptOutcome, number>;
 export type ParetoAxis = "cost" | "latency" | "tokens";

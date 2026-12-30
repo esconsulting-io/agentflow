@@ -94,11 +94,16 @@ function openRow({ detail }: CustomEvent<CollectionRowActivateRequestDetail>) {
   const candidate = props.stats.find(item => item.id === detail.id);
   if (candidate) emit("candidate", candidate.position, detail.row);
 }
-function delta(item: CandidateStats) {
+function delta(item: CandidateStats, metric: "accuracy" | "taskSuccess" = "accuracy") {
   const base = baselineStats.value;
-  if (!base || base.id === item.id || item.accuracy === null || base.accuracy === null) return null;
-  const points = (item.accuracy - base.accuracy) * 100;
-  return `${points >= 0 ? "+" : "−"}${Math.abs(points).toLocaleString(undefined, { maximumFractionDigits: 1 })} pts`;
+  if (!base || base.id === item.id || item[metric] === null || base[metric] === null) return null;
+  if (metric === "taskSuccess") {
+    if (item.report.planned_task_success.status !== "available" || base.report.planned_task_success.status !== "available") return null;
+    if (item.taskSuccess === item.accuracy && base.taskSuccess === base.accuracy) return null;
+  }
+  const points = (item[metric] - base[metric]) * 100;
+  if (points === 0) return "0 pts";
+  return `${points > 0 ? "+" : "−"}${Math.abs(points).toLocaleString(undefined, { maximumFractionDigits: 1 })} pts`;
 }
 function costRatio(item: CandidateStats) {
   const base = baselineStats.value;
@@ -106,7 +111,7 @@ function costRatio(item: CandidateStats) {
   return `${(item.costPerAttempt / base.costPerAttempt).toLocaleString(undefined, { maximumFractionDigits: 1 })}× baseline`;
 }
 function comparisonValue(value: Metric, base: Metric | undefined) {
-  if (!base || value.value === null || base.value === null || value.status !== "available" || base.status !== "available") return null;
+  if (!base || value.value === base.value || value.value === null || base.value === null || value.status !== "available" || base.status !== "available") return null;
   const change: Metric = { ...value, value: value.value - base.value };
   return `${change.value! >= 0 ? "+" : ""}${metricLabel(change)}`;
 }
@@ -237,8 +242,8 @@ function comparisonValue(value: Metric, base: Metric | undefined) {
                 </template>
                 <td v-if="baseline !== null && !narrow" data-acorn-table-numeric>
                   <div>{{ delta(item) ?? "—" }}</div>
-                  <AcornText v-if="baselineStats && item !== baselineStats && comparisonValue(item.report.planned_task_success, baselineStats.report.planned_task_success)" size="sm" tone="secondary">
-                    <span>task success {{ comparisonValue(item.report.planned_task_success, baselineStats.report.planned_task_success) }}</span>
+                  <AcornText v-if="delta(item, 'taskSuccess')" size="sm" tone="secondary">
+                    <span>task success {{ delta(item, 'taskSuccess') }}</span>
                   </AcornText>
                 </td>
               </tr>
@@ -251,7 +256,8 @@ function comparisonValue(value: Metric, base: Metric | undefined) {
 </template>
 <style scoped>
 .record-name { white-space: normal; overflow-wrap: anywhere; }
-.evaluation-leaderboard-header { display: flex; align-items: center; justify-content: space-between; gap: var(--acorn-space-sm); }
+.evaluation-leaderboard-header { display: flex; align-items: center; flex-wrap: wrap; gap: var(--acorn-space-sm); }
+.evaluation-leaderboard-header > :first-child { margin-inline-end: auto; }
 .evaluation-leaderboard-scroll { overflow-x: auto; max-inline-size: 100%; }
 .evaluation-leaderboard:not(.evaluation-leaderboard-compact) { min-inline-size: 56rem; }
 .evaluation-leaderboard-compact .evaluation-leaderboard-candidate { min-inline-size: 8rem; }

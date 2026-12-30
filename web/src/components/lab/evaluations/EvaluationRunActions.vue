@@ -9,13 +9,14 @@ import AppIcon from "../../AppIcon.vue";
 import EvaluationConfirmation from "./EvaluationConfirmation.vue";
 import ModelReasoningPicker from "../../ModelReasoningPicker.vue";
 import CreateDialog from "../../CreateDialog.vue";
-import type { BulkInput, BulkKind, BulkPreflight, EvaluationsRepository, QuestionSet, Run } from "../../../lib/evaluations/contracts";
+import type { BulkInput, BulkKind, BulkPreflight, EvaluationsRepository, Run } from "../../../lib/evaluations/contracts";
 import { canReviewAnswers, latestAttempts } from "../../../lib/evaluations/analysis";
-import { formatUsd, setTitle } from "./evaluation-format";
+import EvaluationQuestionSetPicker from "./EvaluationQuestionSetPicker.vue";
+import { formatUsd } from "./evaluation-format";
 import { latestJudge, makeReasoning, runActive, validCap } from "../../../lib/evaluations/state";
 
-const props = defineProps<{ link: (path: string) => string; repository: EvaluationsRepository; run: Run; sets: QuestionSet[]; admin: boolean; position: number | null; configurationLabel: string; busy: boolean; configurationReady: boolean; qualityWarning: string;
-  actionsTarget?: HTMLElement | null; configurationMenuTarget?: HTMLElement | null; configurationFormTarget?: HTMLElement | null }>();
+const props = defineProps<{ link: (path: string) => string; repository: EvaluationsRepository; run: Run; admin: boolean; position: number | null; configurationLabel: string; busy: boolean; configurationReady: boolean;
+  actionsTarget?: HTMLElement | null; configurationMenuTarget?: HTMLElement | null }>();
 const emit = defineEmits<{ blind: []; changed: [run: Run]; repeat: [position: number | undefined, launcher: HTMLElement | null, holdout?: boolean]; adopted: [agentId: string]; working: [value: boolean]; "open-source": [position: number] }>();
 const confirmCancel = ref(false), cancelSource = ref<HTMLElement | null>(null);
 const bulk = ref<BulkKind | null>(null), failedOnly = ref(false), includeUnknown = ref(false);
@@ -29,10 +30,10 @@ const judgeEfforts = computed(() => {
   const efforts = judgeModels.value.find(item => item.id === judge.value)?.reasoning ?? [];
   return efforts.length ? [{ value: "default", label: "Model Default" }, ...efforts.map(value => ({ value, label: effortLabel(value) }))] : [];
 });
-const acceptQuality = ref(false);
-const adoptFormId = useId(), configurationMenu = ref<HTMLButtonElement | null>(null), adoptName = ref<HTMLInputElement | null>(null);
+const configurationFormId = useId(), configurationMenu = ref<HTMLButtonElement | null>(null), adoptName = ref<HTMLInputElement | null>(null);
 const configMode = ref<"adopt" | "validate" | null>(null), name = ref(""), maxCost = ref(""), selectedSets = ref<string[]>([]);
-const validationHeading = ref<HTMLElement | null>(null), configurationError = ref("");
+const validationReady = computed(() => validCap(maxCost.value) && selectedSets.value.length > 0);
+const configurationError = ref("");
 const lifetime = new AbortController();
 const keys = new Map<string, string>();
 const active = computed(() => runActive(props.run));
@@ -135,7 +136,7 @@ watch([bulkFingerprint, check, bulk], ([fingerprint, currentCheck, currentKind],
   if (immediate) execute();
   else timer = setTimeout(execute, 200);
 });
-watch(() => props.position, () => { configMode.value = null; acceptQuality.value = false; configurationError.value = ""; });
+watch(() => props.position, () => { configMode.value = null; configurationError.value = ""; });
 function requestCancel(event: MouseEvent) { cancelSource.value = event.currentTarget as HTMLElement; confirmCancel.value = true; }
 function selectConfigurationAction({ detail }: CustomEvent<MenuSelectDetail>) {
   const { position } = props;
@@ -145,16 +146,11 @@ function selectConfigurationAction({ detail }: CustomEvent<MenuSelectDetail>) {
   else if (action.value === "source") emit("open-source", position);
   else {
     name.value = "";
-    acceptQuality.value = false;
     configurationError.value = "";
+    selectedSets.value = [];
+    maxCost.value = "";
     configMode.value = action.value;
-    if (action.value === "validate") void nextTick(() => validationHeading.value?.focus());
   }
-}
-function closeValidation() {
-  configMode.value = null;
-  configurationError.value = "";
-  configurationMenu.value?.focus();
 }
 function keyFor(fingerprint: string) {
   const key = keys.get(fingerprint) ?? crypto.randomUUID();
@@ -210,17 +206,17 @@ function saveConfiguration() {
   const position = props.position, mode = configMode.value;
   if (!canAdopt.value || position === null || !mode) return;
   if (mode === "adopt") {
-    if (!name.value.trim() || props.qualityWarning && !acceptQuality.value) return;
+    if (!name.value.trim()) return;
     void change(async () => {
       const id = await props.repository.adopt(props.run, position, name.value, lifetime.signal);
       if (!lifetime.signal.aborted) { configMode.value = null; emit("adopted", id); }
     }, "The backend could not confirm adoption of this configuration.", configurationError);
-  } else if (validCap(maxCost.value) && selectedSets.value.length) {
+  } else if (validationReady.value) {
     const body = { question_set_ids: [...selectedSets.value], max_cost_usd: maxCost.value };
     const fingerprint = JSON.stringify([position, body]);
     void change(async () => {
       const result = await props.repository.validate(props.run, position, body, keyFor(fingerprint), lifetime.signal);
-      if (!lifetime.signal.aborted) { keys.delete(fingerprint); closeValidation(); emit("changed", result); }
+      if (!lifetime.signal.aborted) { keys.delete(fingerprint); configMode.value = null; emit("changed", result); }
     }, "The backend could not queue validation for this configuration.", configurationError);
   }
 }
@@ -294,36 +290,28 @@ function saveConfiguration() {
       </div>
     </AcornMenu>
   </Teleport>
-  <CreateDialog :open="configMode === 'adopt'" title="Create agent from configuration" :form-id="adoptFormId"
-    submit-label="Create agent" :busy="busy" :submit-disabled="!name.trim() || Boolean(qualityWarning && !acceptQuality)"
-    :initial-focus="adoptName" :return-focus="configurationMenu" @close="configMode = null">
-    <AcornForm v-if="configMode === 'adopt'" layout="vertical"><form :id="adoptFormId" @submit.prevent="saveConfiguration">
-      <AcornStack gap="--acorn-space-md">
-        <AcornText size="sm"><p>{{ configurationLabel }}</p></AcornText>
-        <AcornInput><AcornFormField label="New agent name"><input ref="adoptName" v-model="name" required :disabled="busy"></AcornFormField></AcornInput>
-        <AcornStack v-if="qualityWarning">
-          <AcornText size="sm" role="status"><p>{{ qualityWarning }}</p></AcornText>
-          <AcornCheckbox><label><input v-model="acceptQuality" type="checkbox" :disabled="busy">I reviewed the failed answers and accept this result.</label></AcornCheckbox>
-        </AcornStack>
-        <AcornText v-if="configurationError" size="sm" role="alert"><p>{{ configurationError }}</p></AcornText>
-      </AcornStack>
-    </form></AcornForm>
-  </CreateDialog>
-  <Teleport v-if="configurationFormTarget && configMode === 'validate'" :to="configurationFormTarget">
-    <AcornForm>
-      <form aria-label="Validate configuration" @submit.prevent="saveConfiguration">
-        <AcornStack>
-          <AcornHeading size="sm"><h3 ref="validationHeading" tabindex="-1">Validation question sets</h3></AcornHeading>
-          <AcornCheckbox v-for="set in sets" :key="set.id"><label><input v-model="selectedSets" type="checkbox" :value="set.id" :disabled="busy">{{ setTitle(set) }}</label></AcornCheckbox>
-          <AcornInput><AcornFormField label="Validation cost cap (USD)"><input v-model="maxCost" inputmode="decimal" required :disabled="busy"></AcornFormField></AcornInput>
+  <Teleport to="body">
+    <CreateDialog :open="configMode !== null" :title="configMode === 'validate' ? 'Validate configuration' : 'New agent'"
+      :form-id="configurationFormId" :submit-label="configMode === 'validate' ? 'Start validation' : 'Create agent'" :busy="busy"
+      :submit-disabled="configMode === 'validate' ? !validationReady : !name.trim()"
+      :initial-focus="adoptName" :return-focus="configurationMenu" @close="configMode = null">
+      <AcornForm v-if="configMode" layout="vertical"><form :id="configurationFormId" @submit.prevent="saveConfiguration">
+        <AcornStack gap="--acorn-space-md">
+          <template v-if="configMode === 'validate'">
+            <AcornText size="sm"><p>{{ configurationLabel }}</p></AcornText>
+            <EvaluationQuestionSetPicker v-model="selectedSets" :repository="repository" :disabled="busy" :reviews="false" />
+            <AcornInput><AcornFormField label="Validation cost cap (USD)"
+              :error-message="maxCost && !validCap(maxCost) ? 'Enter an amount above $0 and below $10 million, with up to eight decimal places.' : undefined">
+              <input v-model="maxCost" inputmode="decimal" required :disabled="busy">
+            </AcornFormField></AcornInput>
+          </template>
+          <AcornInput v-else><AcornFormField label="Name">
+            <input ref="adoptName" v-model="name" required :disabled="busy">
+          </AcornFormField></AcornInput>
           <AcornText v-if="configurationError" size="sm" role="alert"><p>{{ configurationError }}</p></AcornText>
-          <div class="run-actions">
-            <AcornButton variant="secondary" size="sm"><button type="button" :disabled="busy" @click="closeValidation">Close configuration action</button></AcornButton>
-            <AcornButton variant="primary" size="sm"><button type="submit" :disabled="busy">Start validation</button></AcornButton>
-          </div>
         </AcornStack>
-      </form>
-    </AcornForm>
+      </form></AcornForm>
+    </CreateDialog>
   </Teleport>
 </template>
 <style scoped>
