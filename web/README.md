@@ -8,6 +8,10 @@ The Cloudflare Worker serves the app and exposes browser-safe runtime configurat
 
 The [Admin package](admin-package/README.md) provides the compiled app, Node server and bundled SDK as one npm installation. To build a local candidate from a full checkout, run `pnpm pack:admin` in `web/` after a frozen install. Pass the printed tarball path to `pnpm test:admin-package` to verify it in an isolated consumer.
 
+### Release the Admin package
+
+The **Admin npm package** workflow builds and tests an archive on pull requests. For a release, configure npm trusted publishing for `@es-agentflow/admin` with this repository, `web-admin-package.yml` and the `client-packages` environment. The repository must have `NPM_PACKAGES_PUBLISH=true`. A release owner can then run the workflow from `main` with **publish** selected. The publish job uses the tested archive and the `core` tag. Consumers should pin the exact version in the workflow artifact.
+
 The public Core SDK supplies the HTTP client, streaming operations, and generated wire types.
 Standalone owns the response checks in `src/lib/responses/`. These preserve the UI's existing handling of dates,
 saved revisions, missing fields, and structured errors. The checks were ported from the previously installed

@@ -1,0 +1,77 @@
+name: Admin npm package
+
+on:
+  pull_request:
+    paths:
+      - "web/**"
+      - ".github/actions/install-web-dependencies/**"
+      - ".github/workflows/web-admin-package.yml"
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the tested Admin release candidate from main to npm under the core tag
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: web/.node-version
+      - uses: ./.github/actions/install-web-dependencies
+      - name: Build and test the installed package
+        working-directory: web
+        run: |
+          set -euo pipefail
+          pnpm pack:admin
+          pnpm acorn:check-installed
+          pnpm test:admin-package dist/es-agentflow-admin-*.tgz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: agentflow-admin-package
+          path: web/dist/es-agentflow-admin-*.tgz
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      inputs.publish && vars.NPM_PACKAGES_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    environment: client-packages
+    concurrency:
+      group: client-package-publish
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: agentflow-admin-package
+          path: archives
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.22.3'
+      - name: Publish the exact archive tested above
+        run: |
+          set -euo pipefail
+          archives=(archives/es-agentflow-admin-*.tgz)
+          test "${#archives[@]}" = 1
+          tar -xOf "${archives[0]}" package/package.json | jq -e --arg sha "$GITHUB_SHA" '
+            .name == "@es-agentflow/admin" and .agentflow.revision == $sha and
+            (.version | test("^[0-9]+[.][0-9]+[.][0-9]+-rc[.][0-9]+$"))'
+          npm publish "${archives[0]}" --ignore-scripts --tag core --access public --registry=https://registry.npmjs.org
