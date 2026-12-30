@@ -24610,6 +24610,17 @@
             "title": "Excluded Scenario Count",
             "type": "integer"
           },
+          "holdout_set_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Holdout Set Id"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -25740,6 +25751,13 @@
             "format": "date-time",
             "title": "Created At",
             "type": "string"
+          },
+          "holdout_set_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Holdout Set Ids",
+            "type": "array"
           },
           "id": {
             "title": "Id",

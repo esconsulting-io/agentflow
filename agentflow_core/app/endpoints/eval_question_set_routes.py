@@ -104,6 +104,8 @@ async def create_evaluation_question_set(
         raise ApiError(409, ErrorCode.QUESTION_SET_IDEMPOTENCY_CONFLICT, str(exc), conflict) from exc
     except EvaluationQuestionSetCreateGoneError as exc:
         raise ApiError(410, ErrorCode.QUESTION_SET_CREATE_DELETED, _QUESTION_SET_CREATE_DELETED) from exc
+    except ValueError as exc:
+        raise ApiError(422, ErrorCode.EVALUATION_CONFIG_INVALID, str(exc)) from exc
     question_set = await EvaluationRunService.get_question_set(question_set_id=question_set_id)
     if question_set is None:
         if idempotency_key is not None:

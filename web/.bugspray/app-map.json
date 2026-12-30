@@ -1255,6 +1255,14 @@
           }
         },
         {
+          "id": "holdout-run",
+          "name": "Run held-out questions",
+          "facts": {
+            "source": "linked-test-split",
+            "launch": "optional"
+          }
+        },
+        {
           "id": "repeat-candidate",
           "name": "Repeat an evaluation configuration",
           "facts": {
@@ -1537,6 +1545,14 @@
         "returnsTo": "saved-question-set"
       },
       "modes": [
+        {
+          "id": "split",
+          "name": "Set aside test questions",
+          "facts": {
+            "selection": "random-once",
+            "default": "off"
+          }
+        },
         {
           "id": "upload",
           "name": "Upload questions for review",

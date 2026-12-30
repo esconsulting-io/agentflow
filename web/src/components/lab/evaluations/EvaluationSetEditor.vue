@@ -69,10 +69,16 @@ const importFormId = useId();
 const importHeadingId = useId();
 const mutationReasonId = useId();
 const reserveForTesting = ref(false);
+const holdoutCount = computed(() => Math.max(1, Math.round(value.value.questions.length / 5)));
 const draft = computed(() => {
   const input = questionSetInput(value.value);
-  if (input && reserveForTesting.value && !props.set) {
-    for (const question of input.questions) question.turns[0]!.review_split = "holdout";
+  if (input && reserveForTesting.value && !props.set && input.questions.length > 1 &&
+      !input.questions.some(item => item.turns[0]?.review_split)) {
+    const pool = [...input.questions];
+    for (let i = 0; i < holdoutCount.value; i++) {
+      const [question] = pool.splice(Math.floor(Math.random() * pool.length), 1);
+      question!.turns[0]!.review_split = "holdout";
+    }
   }
   return input;
 });
@@ -176,11 +182,15 @@ function openQuestion(questionIndex: number, turnIndex: number, opener: HTMLElem
   questionNotice.value = "";
   if (!questionRecovery.value) questionError.value = "";
 }
+function markDraft(question: CaseInput) {
+  if (props.set?.questions[0]?.turns[0]?.review_split === "holdout") question.turns[0]!.review_split = "holdout";
+  draftQuestions.add(question);
+}
 function addQuestion(opener: HTMLElement | null) {
   if (!props.editable || fieldsLocked.value) return;
   const index = value.value.questions.length;
   const question = canSaveIndividually.value ? { ...emptyCase(), id: newQuestionId() } : emptyCase();
-  draftQuestions.add(question);
+  markDraft(question);
   value.value.questions.push(question);
   openQuestion(index, 0, opener);
 }
@@ -250,7 +260,7 @@ function appendImportedQuestions(source: string) {
     throw new Error("The imported questions conflict with existing question identifiers or tool settings.");
   }
   const added = canSaveIndividually.value ? incoming.map(question => ({ ...question, id: newQuestionId() })) : incoming;
-  added.forEach(question => draftQuestions.add(question));
+  added.forEach(markDraft);
   value.value.questions = [...existing, ...added];
 }
 function addImported() {
@@ -763,8 +773,8 @@ async function accept() {
             </AcornFormField></AcornInput>
           </Teleport>
           <AcornStack v-if="editable && catalogCreation" gap="--acorn-space-sm" role="group" aria-label="Evaluation environment settings">
-            <AcornCheckbox v-if="!value.questions.some(item => item.turns[0]?.review_split)">
-              <label><input v-model="reserveForTesting" type="checkbox" :disabled="fieldsLocked">Reserve for independent testing</label>
+            <AcornCheckbox v-if="value.questions.length > 1 && !value.questions.some(item => item.turns[0]?.review_split)">
+              <label><input v-model="reserveForTesting" type="checkbox" :disabled="fieldsLocked">Set aside {{ holdoutCount }} random {{ holdoutCount === 1 ? 'question' : 'questions' }} for independent testing</label>
             </AcornCheckbox>
             <EvaluationEnvironmentPicker v-model="environment" label="Question set environment"
               :choices="environmentChoices(value.eval_environment)" :disabled="fieldsLocked"

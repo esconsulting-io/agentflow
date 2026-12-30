@@ -114,6 +114,13 @@ class EvaluationQuestionSetConflictError(ValueError):
     """The set no longer matches the version used to prepare an edit."""
 
 
+def _check_question_split(existing: EvaluationQuestionSet, questions: Sequence[EvaluationQuestionInput]) -> None:
+    if existing.questions:
+        reserved = existing.questions[0].turns[0].get("review_split") == "holdout"
+        if any((q.turns[0].review_split == "holdout") != reserved for q in questions):
+            raise EvaluationQuestionSetConflictError("Keep reserved questions separate from development questions.")
+
+
 def _next_question_set_revision(previous: datetime) -> datetime:
     return max(utc_now_aware(), previous + timedelta(microseconds=1))
 
@@ -729,6 +736,7 @@ class EvaluationRunService:
             if existing is None:
                 return None
             revision = existing.updated_at
+            _check_question_split(existing, question_set.questions)
             if expected_updated_at is not None and revision != expected_updated_at:
                 raise EvaluationQuestionSetConflictError("The question set changed. Reload it before saving.")
 
@@ -843,6 +851,7 @@ class EvaluationRunService:
             if revision != expected_updated_at:
                 raise EvaluationQuestionSetConflictError("The question set changed. Reload it before saving.")
 
+            _check_question_split(existing, [question])
             item = next((row for row in existing.questions if row.id == item_id), None)
             if (item is None) != create:
                 raise EvaluationQuestionSetConflictError("The question is no longer at the expected saved version.")
@@ -1795,7 +1804,7 @@ class EvaluationRunService:
     @staticmethod
     async def get_run_details(
         run: EvaluationRun, *, session: AsyncSession | None = None
-    ) -> tuple[dict[str, EvaluationAttemptMetrics], EvaluationBulkActivity | None, bool]:
+    ) -> tuple[dict[str, EvaluationAttemptMetrics], EvaluationBulkActivity | None, bool, list[str]]:
         async with session_scope(await get_database(), session) as scoped:
             metrics = await get_attempt_metrics(run.id, session=scoped)
             activity = await EvaluationRunService.get_bulk_activity(run, session=scoped)
@@ -1803,7 +1812,15 @@ class EvaluationRunService:
                 any(q.turns[0].get("review_split") == "holdout" for q in run.questions)
                 or not set(run.question_set_ids).isdisjoint(await reserved_sets(session=scoped))
             )
-        return metrics, activity, is_holdout
+            holdout_ids: list[str] = []
+            if run.status == "completed" and not is_holdout and run.question_set_ids:
+                links = await scoped.scalars(
+                    select(EvaluationQuestionSet.holdout_set_id)
+                    .where(EvaluationQuestionSet.id.in_(run.question_set_ids))
+                    .order_by(EvaluationQuestionSet.id)
+                )
+                holdout_ids = [link for link in links if link is not None]
+        return metrics, activity, is_holdout, holdout_ids
 
     @staticmethod
     async def get_bulk_activity(

@@ -199,7 +199,7 @@ def _unstarted_attempt_metrics(monkeypatch) -> None:
     monkeypatch.setattr(
         evals.EvaluationRunService,
         "get_run_details",
-        AsyncMock(return_value=(defaultdict(lambda: unstarted), None, False)),
+        AsyncMock(return_value=(defaultdict(lambda: unstarted), None, False, [])),
     )
 
 
@@ -405,6 +405,7 @@ def test_eval_question_set_create_preserves_ordered_questions_and_large_text(mon
         *[{"turns": [{"question": f"Question {index}", "expected_answer": f"Answer {index}"}]} for index in range(10)],
     ]
     question_set = SimpleNamespace(
+        holdout_set_id=None,
         id="question-set-1",
         owner_user_id=principal.user_id,
         name="Launch review",
@@ -545,6 +546,7 @@ def test_eval_question_set_list_paginates_shared_defaults_before_private_sets(mo
         for index in range(1, 3)
     ]
     user_set = SimpleNamespace(
+        holdout_set_id=None,
         id="question-set-private",
         owner_user_id=principal.user_id,
         name="Private",
@@ -641,6 +643,7 @@ def test_saved_question_set_remains_readable_when_its_environment_is_inactive(
         ],
     }
     saved = SimpleNamespace(
+        holdout_set_id=None,
         id="question-set-inactive",
         owner_user_id=principal.user_id,
         name="Preserved",

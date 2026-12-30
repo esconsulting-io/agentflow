@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -17,7 +17,7 @@ from agentflow_core.database.migration_models import (
 )
 from agentflow_core.evals.datasets import EvaluationQuestionInput
 from agentflow_core.evals.persistence_ids import evaluation_fingerprint, new_evaluation_id
-from agentflow_core.evals.run_builder import turn_rows
+from agentflow_core.evals.run_builder import question_texts, turn_rows
 from agentflow_core.utils.datetime_utils import utc_now_aware
 from agentflow_core.utils.db_session import session_scope, write_scope
 
@@ -69,6 +69,30 @@ def _new_question_set_row(
             for position, item in enumerate(question_set.questions)
         ],
     )
+
+
+def _new_question_set_rows(
+    question_set_id: str, owner_user_id: str, question_set: EvaluationQuestionSetInput, now: datetime
+) -> list[EvaluationQuestionSet]:
+    reserved = []
+    development = []
+    for question in question_set.questions:
+        if question.turns[0].review_split == "holdout":
+            reserved.append(question)
+        else:
+            development.append(question)
+    if not reserved or not development:
+        return [_new_question_set_row(question_set_id, owner_user_id, question_set, now)]
+
+    seen = {question_texts(turn_rows(q.turns)) for q in development}
+    if any(question_texts(turn_rows(q.turns)) in seen for q in reserved):
+        raise ValueError("The same question cannot be used for both improvement and independent testing.")
+    holdout = _new_question_set_row(
+        new_evaluation_id("question_set"), owner_user_id, replace(question_set, questions=reserved), now
+    )
+    parent = _new_question_set_row(question_set_id, owner_user_id, replace(question_set, questions=development), now)
+    parent.holdout_set_id = holdout.id
+    return [holdout, parent]
 
 
 def _question_set_create_fingerprint(question_set: EvaluationQuestionSetInput) -> str:
@@ -141,7 +165,7 @@ async def create_question_set(
                 raise RuntimeError("The question set create receipt disappeared.")
             return _check_question_set_create_receipt(receipt, fingerprint)
 
-        scoped.add(_new_question_set_row(question_set_id, owner_user_id, question_set, utc_now_aware()))
+        scoped.add_all(_new_question_set_rows(question_set_id, owner_user_id, question_set, utc_now_aware()))
     return question_set_id
 
 
@@ -159,7 +183,8 @@ async def create_question_sets(
     question_set_ids = [new_evaluation_id("question_set") for _ in question_sets]
     async with write_scope(await get_database(), session) as scoped:
         scoped.add_all(
-            _new_question_set_row(question_set_id, owner_user_id, question_set, now)
+            row
             for question_set_id, question_set in zip(question_set_ids, question_sets, strict=True)
+            for row in _new_question_set_rows(question_set_id, owner_user_id, question_set, now)
         )
     return question_set_ids

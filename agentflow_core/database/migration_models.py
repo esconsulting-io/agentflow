@@ -453,6 +453,10 @@ class EvaluationQuestionSet(Base):
 
     __tablename__ = "evaluation_question_sets"
 
+    holdout_set_id: Mapped[str | None] = mapped_column(
+        String(255), ForeignKey("evaluation_question_sets.id", ondelete="SET NULL"), unique=True
+    )
+
     id: Mapped[str] = mapped_column(String(255), primary_key=True)
     owner_user_id: Mapped[str] = mapped_column(String(255), nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False)

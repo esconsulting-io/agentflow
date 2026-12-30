@@ -76,6 +76,7 @@ class EvaluationQuestionCreateRequest(EvaluationQuestionSetQuestionResponse):
 
 
 class EvaluationQuestionSetResponse(BaseModel):
+    holdout_set_id: str | None = None
     id: str
     name: str
     source: Literal["packaged", "user"]
@@ -225,6 +226,7 @@ def evaluation_question_set_response(
         id=cast(str, question_set.id),
         name=cast(str, question_set.name),
         source="user",
+        holdout_set_id=question_set.holdout_set_id,
         owner_user_id=cast(str | None, question_set.owner_user_id),
         eval_environment=environment,
         mocked_tools=mocked_tools,
