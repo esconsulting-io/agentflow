@@ -91,12 +91,11 @@ export const outcomeLabels = { pass: "Passed", fail: "Failed", error: "Error", u
 export const outcomeOrder = ["pass", "fail", "error", "unjudged", "running"] as const;
 
 export function displayLabel(value: string) {
-  if (!value.includes("_")) return value;
   const text = value.replaceAll("_", " ");
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 export function evaluationTitle(name: string) {
-  name = displayLabel(name);
+  if (name.includes("_")) name = displayLabel(name);
   const [title, ...context] = name.split(" · ");
   return context.length ? `${title} (${context.join(", ")})` : name;
 }
