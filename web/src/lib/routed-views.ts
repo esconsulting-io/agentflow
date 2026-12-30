@@ -1623,9 +1623,8 @@ export const routedViews = {
             'evaluation-candidate-configuration-actions': {
               name: 'Candidate configuration actions',
               kind: 'menu',
-              parent: 'evaluation-candidate-quick-view',
-              files: ['src/components/lab/evaluations/EvaluationCandidatePanel.vue', 'src/components/lab/evaluations/EvaluationRunActions.vue'],
-              facts: { placement: 'candidate-header', scope: 'selected-candidate' },
+              files: ['src/components/lab/evaluations/EvaluationCandidatePanel.vue', 'src/components/lab/evaluations/EvaluationResults.vue', 'src/components/lab/evaluations/EvaluationRunActions.vue'],
+              facts: { placement: 'quick-view-or-candidate-details-header', scope: 'selected-candidate' },
               modes: {
                 repeat: { name: 'Set up a repeat run for the candidate', facts: { opens: 'evaluation-setup' } },
                 source: { name: 'Open the configuration from a scored linked experiment', facts: { opens: 'experiment' } },
@@ -1635,17 +1634,17 @@ export const routedViews = {
             },
             'evaluation-candidate-validation-form': {
               name: 'Candidate validation setup',
-              kind: 'form',
+              kind: 'dialog',
               parent: 'evaluation-candidate-configuration-actions',
-              files: ['src/components/lab/evaluations/EvaluationRunActions.vue'],
-              facts: { task: 'validate-candidate', placement: 'candidate-card', saves: 'itself', fields: 'question-sets-and-cost-cap' },
+              files: ['src/components/lab/evaluations/EvaluationRunActions.vue', 'src/components/lab/evaluations/EvaluationQuestionSetPicker.vue', 'src/components/CreateDialog.vue'],
+              facts: { task: 'validate-candidate', placement: 'dialog', saves: 'itself', fields: 'question-sets-and-cost-cap' },
             },
             'evaluation-adopt-agent': {
               name: 'Create agent from evaluation',
               kind: 'dialog',
               parent: 'evaluation-candidate-configuration-actions',
               files: ['src/components/lab/evaluations/EvaluationRunActions.vue', 'src/components/CreateDialog.vue'],
-              facts: { task: 'create', saves: 'itself', qualityWarning: 'explicit-acknowledgment' },
+              facts: { task: 'create', saves: 'itself', fields: 'name' },
             },
             'evaluation-candidate-chart-measures': {
               name: 'Accuracy against',

@@ -21,14 +21,14 @@ import { canReviewAnswers, candidateStats, questionDifficulty, runProgress } fro
 import EvaluationRunActions from "./EvaluationRunActions.vue";
 import { attempts, canRetry, evaluationCandidateLabel, evaluationHref, evaluationRunTab, latestJudge, reasoningChoice, reasoningDisplay, runActive, runAttemptOutcome } from "../../../lib/evaluations/state";
 import type { RunAttemptOutcome, EvaluationParamChanges } from "../../../lib/evaluations/state";
-import type { EvaluationsRepository, QuestionSet, Report, RetryKind, Run, Viewer } from "../../../lib/evaluations/contracts";
+import type { EvaluationsRepository, Report, RetryKind, Run, Viewer } from "../../../lib/evaluations/contracts";
 import { answerStoreKey, createAnswerStore, inlineAnswers } from "../../../lib/evaluations/answer-store";
 import { choiceFilter } from "../../../lib/collection-filters";
 import { candidateIdentity, displayLabel, questionLabel, partialCost, formatBudgetUsd, formatDuration, formatUsd, readable } from "./evaluation-format";
 import { routedViews } from "../../../lib/routed-views";
 
 const props = defineProps<{ repository: EvaluationsRepository; run: Run; report: Report | null; reportError: string;
-  params: URLSearchParams; sets: QuestionSet[]; setNames: ReadonlyMap<string, string>; viewer: Viewer | null; link: (path: string) => string;
+  params: URLSearchParams; setNames: ReadonlyMap<string, string>; viewer: Viewer | null; link: (path: string) => string;
   pageContent: PageContentValue; resultFeedback: ViewResultValue; covered?: boolean }>();
 const emit = defineEmits<{ params: [changes: EvaluationParamChanges, replace?: boolean]; navigate: [path: string];
   adopted: [id: string]; reload: []; refresh: []; repeat: [position: number | undefined, launcher: HTMLElement | null, holdout?: boolean]; changed: [run: Run] }>();
@@ -143,7 +143,7 @@ watch(activeTab, () => {
   matrixAttemptId.value = null;
   closeCandidate();
 });
-const position = ref<number | null>(null), qualityWarning = ref("");
+const position = ref<number | null>(null);
 const selectedConfig = computed(() => props.report?.candidates.find(item => item.candidate_position === position.value));
 const configurationReady = computed(() => Boolean(selectedConfig.value?.planned_attempts &&
   selectedConfig.value.scored_attempts === selectedConfig.value.planned_attempts && !runActive(props.run)));
@@ -317,8 +317,12 @@ watch([() => matrixAttempt.value?.attempt.id, companionOpener], ([attemptId, ope
     observer.observe(resultsPane);
   });
 }, { flush: "post" });
-const configurationMenuTarget = ref<HTMLElement | null>(null);
-const configurationFormTarget = ref<HTMLElement | null>(null);
+const quickMenuTarget = ref<HTMLElement | null>(null);
+const configurationMenuTarget = computed(() => {
+  if (!detailsCandidate.value) return quickMenuTarget.value;
+  if (matchesReviews.value || candidateTab.value !== "overview" || props.covered) return null;
+  return workspace?.answerHeader.value?.actions ?? null;
+});
 function updateQuestions(changes: EvaluationParamChanges, replace = false) {
   emit("params", { ...changes, runTab: "questions" }, replace);
 }
@@ -345,10 +349,6 @@ function openMatrixFailure() {
   if (matrixAttempt.value && matrixFailure.value) {
     void openFilteredQuestions(matrixFailure.value, undefined, matrixAttempt.value.attempt.id);
   }
-}
-function selectConfiguration(value: number | null, warning: string) {
-  position.value = value;
-  qualityWarning.value = warning;
 }
 const experimentPath = computed(() => props.run.source_evaluation
   ? `/lab/experiments/${encodeURIComponent(props.run.source_evaluation.session_id)}` : null);
@@ -396,9 +396,9 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
     <template #title-actions><div ref="actionsTarget" class="run-title-actions"></div></template>
     <template #controls>
       <AcornViewResult v-if="resultFeedback.state !== 'ready'" :value="resultFeedback" @view-result-action-request="$emit('reload')" />
-      <EvaluationRunActions ref="runActions" :link="link" @blind="reviewBlind" :repository="repository" :run="run" :sets="sets" :admin="!!viewer?.admin" :position="position"
-        :configuration-label="position === null ? '' : configurationLabel(position)" :busy="busy" :configuration-ready="configurationReady" :quality-warning="qualityWarning" :actions-target="actionsTarget"
-        :configuration-menu-target="configurationMenuTarget" :configuration-form-target="configurationFormTarget"
+      <EvaluationRunActions ref="runActions" :link="link" @blind="reviewBlind" :repository="repository" :run="run" :admin="!!viewer?.admin" :position="position"
+        :configuration-label="position === null ? '' : configurationLabel(position)" :busy="busy" :configuration-ready="configurationReady" :actions-target="actionsTarget"
+        :configuration-menu-target="configurationMenuTarget"
         @changed="$emit('changed', $event)" @repeat="(position, launcher, holdout) => $emit('repeat', position, launcher, holdout)" @working="busy = $event"
         @adopted="$emit('adopted', $event)" @open-source="openConfiguration" />
       <AcornText v-if="error && activeTab === 'overview' && !answerReview" size="sm" role="alert"><p>{{ error }}</p></AcornText>
@@ -412,10 +412,9 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
           </AcornContentSection>
 
           <EvaluationComparison v-if="report" :run="run" :report="report" :stats="stats" :difficulty="difficulty" :selected-attempt-id="matrixAttempt?.attempt.id" :label="label"
-            :reasoning="candidateReasoning" :details-position="candidatePosition" @candidate="openCandidate" @configuration="selectConfiguration"
+            :reasoning="candidateReasoning" :details-position="candidatePosition" @candidate="openCandidate" @configuration="position = $event"
             @changes="showChanges" @failures="openFailures" @open-attempt="openMatrixAttempt">
-            <template #configuration-menu><div ref="configurationMenuTarget"></div></template>
-            <template #configuration-form><div ref="configurationFormTarget" class="configuration-form-target"></div></template>
+            <template #configuration-menu><div ref="quickMenuTarget"></div></template>
           </EvaluationComparison>
           <LoadingStatus v-else-if="!reportError" message="Loading comparison report…" />
           <div v-else class="result-line">
@@ -573,7 +572,6 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
   </template>
 </template>
 <style scoped>
-.configuration-form-target:empty { display: none; }
 .candidate-details-body { min-block-size: 0; min-inline-size: 0; block-size: 100%; inline-size: 100%; overflow: auto; }
 .answer-review-body { display: flex; flex-direction: column; flex: 1; min-block-size: 0; min-inline-size: 0; }
 .evaluation-results-page { min-block-size: 0; block-size: 100%; overflow: auto; }

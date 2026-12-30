@@ -241,10 +241,10 @@ test("held-out questions stay separate when saving a dataset", async ({ page, co
 
 test("a scored candidate opens validation and creates a new agent ready to chat", async ({ page, context }) => {
   const wire = fixture();
-  const score = { status: "available", value: 100, unit: "percent" };
+  const score = { status: "available", value: 100 * 11 / 12, unit: "percent" };
   wire.agentConfiguration = { name: "Support configuration", source_run_id: "eval_0123456789abcdef01234567" };
-  wire.reportCandidates = [{ candidate_position: 0, model_id: "openai/gpt-5.4", planned_attempts: 1, scored_attempts: 1,
-    conditional_accuracy: score, planned_task_success: score, scoring_coverage: score,
+  wire.reportCandidates = [{ candidate_position: 0, model_id: "openai/gpt-5.4", planned_attempts: 12, scored_attempts: 12,
+    conditional_accuracy: score, planned_task_success: score, scoring_coverage: { ...score, value: 100 },
     cost: { unit: "usd", status: "available", value: 0.02 }, latency: metric, tokens: metric }];
   wire.runAttempts = [{ candidate_position: 0, id: "answer-one", question_id: "question-one", model_id: "openai/gpt-5.4",
     agent_id: "support-agent", reasoning: { mode: "default" }, attempt_number: 1, conversation_id: null,
@@ -262,22 +262,35 @@ test("a scored candidate opens validation and creates a new agent ready to chat"
     "Run this configuration again", "Validate configuration", "Create agent from configuration",
   ]);
   await menu.getByRole("menuitem", { name: "Validate configuration", exact: true }).click();
-  const validation = quickView.getByRole("form", { name: "Validate configuration", exact: true });
-  await expect(validation.getByRole("heading", { name: "Validation question sets", exact: true })).toBeFocused();
-  await validation.getByRole("button", { name: "Close configuration action", exact: true }).click();
+  const validation = page.getByRole("dialog", { name: "Validate configuration", exact: true });
+  const start = validation.getByRole("button", { name: "Start validation" });
+  const cap = validation.getByRole("textbox", { name: "Validation cost cap (USD)" });
+  await cap.fill("1");
+  await expect(start).toBeDisabled();
+  const sets = validation.getByRole("combobox", { name: "Question sets" });
+  await sets.click();
+  await page.getByRole("option").first().click();
+  await sets.press("Escape");
+  await expect(start).toBeEnabled();
+  await cap.fill("0");
+  await expect(start).toBeDisabled();
+  await validation.getByRole("button", { name: "Close dialog" }).click();
   await expect(trigger).toBeFocused();
   await trigger.click();
   await menu.getByRole("menuitem", { name: "Create agent from configuration", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Create agent from configuration", exact: true });
-  await expect(dialog.getByText("GPT-5.4", { exact: true })).toBeVisible();
-  await expect(dialog.getByRole("textbox", { name: "New agent name", exact: true })).toBeFocused();
+  const dialog = page.getByRole("dialog", { name: "New agent", exact: true });
+  await expect(dialog.getByRole("button", { name: "Create agent", exact: true })).toBeDisabled();
+  await expect(dialog.getByRole("textbox", { name: "Name", exact: true })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   await expect(trigger).toBeFocused();
   expect(wire.requests.every(request => request.method === "GET")).toBe(true);
-  await trigger.click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await quickView.getByRole("button", { name: /GPT-5.4/ }).first().click();
+  await page.locator("acorn-panel").getByRole("button", { name: "Configuration actions" }).click();
   await menu.getByRole("menuitem", { name: "Create agent from configuration" }).click();
-  await dialog.getByRole("textbox", { name: "New agent name" }).fill("Returns desk");
+  await dialog.getByRole("textbox", { name: "Name" }).fill("Returns desk");
+  await expect(dialog.getByRole("checkbox")).toHaveCount(0);
   await dialog.getByRole("button", { name: "Create agent", exact: true }).click();
   await expect(page.getByRole("button", { name: "Agent: Returns desk", exact: true })).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Message" })).toBeEditable();

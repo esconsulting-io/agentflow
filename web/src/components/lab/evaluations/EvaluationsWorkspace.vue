@@ -632,7 +632,7 @@ holdStartupWhile(() => runsLoading.value || setsLoading.value
           </template>
     </AcornPageContent>
     <EvaluationResults v-else-if="result" :key="result.id" :covered="!!setup" :repository="repository" :run="result"
-      :report="report" :report-error="reportError" :params="route.params" :sets="sets" :set-names="setNames" :viewer="viewer" :link="link"
+      :report="report" :report-error="reportError" :params="route.params" :set-names="setNames" :viewer="viewer" :link="link"
       :page-content="{ title: resultName, headingId: runHeadingId }" :result-feedback="resultFeedback"
       @adopted="$emit('adopted', $event)" @reload="reloadResult" @params="change" @navigate="$emit('navigate', $event)"
       @refresh="loadReport(result)" @repeat="repeatRun" @changed="changed" />

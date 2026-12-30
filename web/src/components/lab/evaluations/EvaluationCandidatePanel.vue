@@ -71,7 +71,6 @@ function dismissOnEscape(event: KeyboardEvent) {
         <AcornButton v-if="failures" variant="secondary" size="sm"><button type="button" @click="$emit('failures', stats.position)">Review {{ failures }} {{ failures === 1 ? "failure" : "failures" }}</button></AcornButton>
         <AcornButton variant="primary" size="sm"><button ref="detailsButton" type="button" @click="$emit('details', stats.position, $event.currentTarget as HTMLElement)">View full details</button></AcornButton>
       </div>
-      <slot name="configuration-form" />
     </AcornStack>
   </AcornBox>
 </template>

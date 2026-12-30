@@ -21,7 +21,7 @@ const props = defineProps<{
   label: (position: number) => string; reasoning: (position: number) => string | undefined;
 }>();
 const emit = defineEmits<{
-  candidate: [position: number, opener: HTMLElement]; configuration: [position: number | null, warning: string];
+  candidate: [position: number, opener: HTMLElement]; configuration: [position: number | null];
   changes: [change: string, position: number]; failures: [position: number]; "open-attempt": [attemptId: string, opener: HTMLElement];
 }>();
 const axis = ref<ParetoAxis>("cost"), log = ref(true), target = ref<number | null>(null);
@@ -51,13 +51,6 @@ function closeQuickView() {
 }
 const rowSelection = computed(() => props.detailsPosition === undefined
   ? (props.run.status === "queued" ? null : selected.value?.id ?? null) : props.stats.find(item => item.position === props.detailsPosition)?.id ?? null);
-function warning(position: number) {
-  const item = props.stats.find(row => row.position === position);
-  const quality = item?.taskSuccess ?? item?.accuracy ?? null;
-  const goal = effectiveTarget.value;
-  return goal !== null && quality !== null && quality * 100 < goal
-    ? `${Math.round(quality * 100)}% ${item?.taskSuccess !== null ? "task success" : "accuracy"} is below the ${goal}% target.` : "";
-}
 const agreement = computed(() => props.run.questions.every(q => q.turns[0]?.reviewed_turn_count));
 const showChart = computed(() => !agreement.value && props.stats.length > 1 && props.stats.some(item => item.accuracy !== null));
 const quickVisible = computed(() => quickOpen.value && selected.value !== undefined && props.detailsPosition === undefined);
@@ -72,11 +65,8 @@ watch(() => props.detailsPosition, (position, previous) => {
   void settleToolsFocus(opener, true, () => quickVisible.value && selected.value?.position === previous,
     [opener?.closest("acorn-card")?.querySelector<HTMLElement>("acorn-chart")]);
 }, { flush: "post" });
-const configurationPosition = computed(() => quickVisible.value ? selected.value?.position ?? null : null);
-const configurationWarning = computed(() => configurationPosition.value === null ? "" : warning(configurationPosition.value));
-watch([configurationPosition, configurationWarning], ([position, qualityWarning]) => {
-  emit("configuration", position, qualityWarning);
-}, { immediate: true });
+const configurationPosition = computed(() => props.detailsPosition ?? (quickVisible.value ? selected.value?.position ?? null : null));
+watch(configurationPosition, position => emit("configuration", position), { immediate: true });
 </script>
 <template>
   <AcornStack v-if="stats.length" class="candidate-comparison">
@@ -128,7 +118,6 @@ watch([configurationPosition, configurationWarning], ([position, qualityWarning]
                   @failures="emit('failures', $event)"
                   @close="closeQuickView" @details="(position, opener) => emit('candidate', position, opener)">
               <template #configuration-menu><slot name="configuration-menu" /></template>
-              <template #configuration-form><slot name="configuration-form" /></template>
             </EvaluationCandidatePanel>
           </div>
         </template>
@@ -145,7 +134,6 @@ watch([configurationPosition, configurationWarning], ([position, qualityWarning]
       </template>
     </EvaluationLeaderboard>
     <EvaluationSettingsDrawer v-if="settingsOpen" :run="run" :baseline="baseline" :label="label" @close="settingsOpen = false" />
-    <slot v-if="stats.length === 1 && !agreement && run.agent_configuration" name="configuration-form" />
     <EvaluationAttemptMatrix v-if="!agreement && stats.length > 1" :run="run" :stats="stats" :difficulty="difficulty" :selected-attempt-id="selectedAttemptId"
       :label="label" :reasoning="reasoning" @open-attempt="(id, opener) => emit('open-attempt', id, opener)" />
   </AcornStack>
