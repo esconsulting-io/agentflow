@@ -36,15 +36,15 @@ Typed `Settings` fields, read once at startup through `agentflow_core.config.set
 | `AGENTFLOW_CHAT_ONLY_MAX_UPLOAD_BYTES` | int | `10485760` |  | Largest attachment, in bytes, a chat-only member may upload. |
 | `AGENTFLOW_CHAT_ONLY_MEMBER_TENANTS` | frozenset[str] | `frozenset()` |  | Comma-separated exact tenant names whose users may only chat unless they are tenant admins (docs/chat-only-members.md); set it on API and worker processes. Empty restricts no tenant. |
 | `AGENTFLOW_CHAT_SERVICE_TIER` | Optional[Literal['auto', 'default', 'flex', 'priority']] | `None` |  | Provider service tier for interactive chat LLM calls when the tenant sets none; None leaves the provider default. |
-| `AGENTFLOW_DURABLE_BACKGROUND_APPROVALS_ENABLED` | bool | `False` | rollout, remove by 0.33.0 | Use durable approval waits for background runs. |
-| `AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED` | bool | `False` | rollout, remove by 0.33.0 | Use durable approval waits for foreground runs. |
+| `AGENTFLOW_DURABLE_BACKGROUND_APPROVALS_ENABLED` | bool | `False` | rollout, remove by 0.34.0 | Use durable approval waits for background runs. |
+| `AGENTFLOW_DURABLE_FOREGROUND_APPROVALS_ENABLED` | bool | `False` | rollout, remove by 0.34.0 | Use durable approval waits for foreground runs. |
 | `AGENTFLOW_ENABLE_PUBLIC_DOCS` | bool \| None | `None` |  | Serve public Swagger, ReDoc and OpenAPI docs; None enables them only when ENVIRONMENT is dev, development, test, testing or local. |
 | `AGENTFLOW_EXTENSION_MODULES` | list[str] | `[]` |  | Comma-separated extension module paths loaded by this installation. |
 | `AGENTFLOW_FILE_TOOL_MAX_KB_DOCUMENT_BYTES` | int | `67108864` |  | Maximum size in bytes of a knowledge-base source document read by file tools or legacy extraction backfill (at most 256 MiB). |
 | `AGENTFLOW_FIRST_PARTY_MODULES` | tuple[str, ...] | `('agentflow_core.first_party.brand', 'agentflow_core.first_party.model_council')` |  | Distinct exact module paths selecting bundled first-party contributions. |
-| `AGENTFLOW_FOREGROUND_APPROVAL_SUCCESSORS_ENABLED` | bool | `False` | rollout, remove by 0.33.0 | Enable successor turns for durable foreground approvals. |
-| `AGENTFLOW_FOREGROUND_STEP_RECOVERY_ENABLED` | bool | `False` | rollout, remove by 0.33.0 | Enable foreground step recovery after interrupted execution. |
-| `AGENTFLOW_LEGACY_M2M_AUTH_ENABLED` | bool | `True` | rollout, remove by 0.33.0 | Enable the configured legacy machine-to-machine authentication provider. |
+| `AGENTFLOW_FOREGROUND_APPROVAL_SUCCESSORS_ENABLED` | bool | `False` | rollout, remove by 0.34.0 | Enable successor turns for durable foreground approvals. |
+| `AGENTFLOW_FOREGROUND_STEP_RECOVERY_ENABLED` | bool | `False` | rollout, remove by 0.34.0 | Enable foreground step recovery after interrupted execution. |
+| `AGENTFLOW_LEGACY_M2M_AUTH_ENABLED` | bool | `True` | rollout, remove by 0.34.0 | Enable the configured legacy machine-to-machine authentication provider. |
 | `AGENTFLOW_MACHINE_AUTH_PROVIDER` | str | `'default'` |  | Extension provider for direct machine tokens (docs/admin-auth-providers.md); default selects the built-in trusted M2M issuers, and any other provider cannot be combined with them. |
 | `AGENTFLOW_MAX_REQUEST_BODY_BYTES` | int | `109051904` |  | Maximum accepted HTTP request body size in bytes (default 104 MiB); larger requests get 413, and 0 disables the limit. |
 | `AGENTFLOW_MIGRATION_LOCK_TIMEOUT_SECONDS` | int | `5` |  | PostgreSQL lock_timeout in seconds for Alembic migrations; a blocked migration fails and can resume once the conflict drains. |
@@ -134,7 +134,7 @@ Typed `Settings` fields, read once at startup through `agentflow_core.config.set
 | `GUNICORN_WORKERS` | int \| None | `None` |  | HTTP worker count hint used when UVICORN_WORKERS and WEB_CONCURRENCY are unset; with none set the count is 1. |
 | `HTML_CANVAS_IMAGE_HOSTS` | tuple[str, ...] | `()` |  | Lowercase hostnames HTML canvases may load https images from (comma-separated); never list hosts serving user-controlled content. |
 | `INTERIM_WAKE_CONCURRENCY` | int | `8` |  | Per-process limit on concurrently executing agent-message wakes, taken after the durable wake is admitted. |
-| `LLM_REQUEST_SNAPSHOT_MANIFEST_WRITES_ENABLED` | bool | `False` | rollout, remove by 0.33.0 | Write LLM request snapshots as per-piece manifests instead of whole-request blobs. |
+| `LLM_REQUEST_SNAPSHOT_MANIFEST_WRITES_ENABLED` | bool | `False` | rollout, remove by 0.34.0 | Write LLM request snapshots as per-piece manifests instead of whole-request blobs. |
 | `LOCAL_DEVELOPMENT` | bool | `False` | development | Enable local-only conveniences such as the default localhost CORS regex and local runtime session key; refused in production-like environments. |
 | `LOG_LEVEL` | Literal['CRITICAL', 'FATAL', 'ERROR', 'WARN', 'WARNING', 'INFO', 'DEBUG', 'NOTSET'] | `'INFO'` |  | Application log verbosity (level name, case-insensitive), applied at API startup. |
 | `MAX_SSE_CONNECTIONS_FLEET` | int | `200` |  | Maximum concurrent SSE connections across replicas; zero refuses all streams. |
@@ -163,11 +163,11 @@ Typed `Settings` fields, read once at startup through `agentflow_core.config.set
 | `REDIS_SOCKET_CONNECT_TIMEOUT_MS` | int | `2000` |  | Maximum milliseconds establishing a Redis connection. |
 | `REDIS_SOCKET_TIMEOUT_MS` | int | `5000` |  | Maximum milliseconds waiting for a Redis command response. |
 | `REDIS_URL` | str \| None | `None` |  | Redis connection URL for shared coordination and event delivery. |
-| `RUNTIME_SCOPE_PARTITIONING_DRAIN_CONFIRMED` | bool | `False` | rollout, remove by 0.33.0 | Confirm the claim-aware rollout is drained before enabling scope partitioning. |
-| `RUNTIME_SCOPE_PARTITIONING_ENABLED` | bool | `False` | rollout, remove by 0.33.0 | Enable runtime scope partitioning after the claim-aware rollout is drained. |
+| `RUNTIME_SCOPE_PARTITIONING_DRAIN_CONFIRMED` | bool | `False` | rollout, remove by 0.34.0 | Confirm the claim-aware rollout is drained before enabling scope partitioning. |
+| `RUNTIME_SCOPE_PARTITIONING_ENABLED` | bool | `False` | rollout, remove by 0.34.0 | Enable runtime scope partitioning after the claim-aware rollout is drained. |
 | `S3_ALLOW_UNHARDENED_LOCAL_ENDPOINT` | bool | `False` | development | Local-only opt-in for S3-compatible endpoints lacking bucket public-access and encryption APIs; remote or unknown endpoints still fail closed. |
 | `S3_UNHARDENED_LOCAL_ENDPOINT_HOSTS` | str | `''` |  | Comma-separated non-loopback endpoint hosts accepted by S3_ALLOW_UNHARDENED_LOCAL_ENDPOINT; loopback hosts are always accepted. |
-| `SANDBOX_RAW_INTEGRATION_CREDENTIALS_ENABLED` | bool | `True` | rollout, remove by 0.33.0 | Compatibility switch letting sandboxed code read raw integration credentials; false makes such reads fail in favour of integration.client. |
+| `SANDBOX_RAW_INTEGRATION_CREDENTIALS_ENABLED` | bool | `True` | rollout, remove by 0.34.0 | Compatibility switch letting sandboxed code read raw integration credentials; false makes such reads fail in favour of integration.client. |
 | `SECRETS_CACHE_TTL_SEC` | int | `3600` |  | Seconds a fetched platform LLM API key stays cached; 0 disables reuse of completed lookups. |
 | `SEMAPHORE_LIMIT` | int | `10` |  | Default concurrency bound for bounded_gather fan-out (agentflow_core.utils.async_tasks) when the caller passes no explicit limit. |
 | `SLACK_BOT_SCOPES` | str | `'app_mentions:read,assistant:write,channels:history,channels:read,chat:write,files:read,groups:history,groups:read,im:history,im:read,im:write,mpim:history,mpim:read,usergroups:read,users:read,users:read.email'` |  | Comma-separated bot scopes requested for Slack app installs when the tenant's Slack app settings name none. |
@@ -212,13 +212,13 @@ Read once when `agentflow_core.config.settings` (or `agentflow_core.config.tenan
 | `AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED` | bool | `True` | capability | load bundled content packs under content_packs/ |
 | `AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED` | bool | `False` | development | Development-only deterministic sales dataset tools for data-bound view verification. |
 | `AGENTFLOW_DATA_VIEW_FIXTURE_TTL_SECONDS` | positive int | `"1800"` |  |  |
-| `AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED` | bool | `True` | rollout, remove by 0.33.0 | gate tools on declared integrations instead of the legacy availability path |
+| `AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED` | bool | `True` | rollout, remove by 0.34.0 | gate tools on declared integrations instead of the legacy availability path |
 | `AGENTFLOW_DEFAULT_CONTENT_ENABLED` | bool | `True` | capability | load the bundled default agents, tools and prompts |
 | `AGENTFLOW_EVALUATION_CHAT_TIMEOUT_SECONDS` | positive int | `"600"` |  | Wall-clock limit on one evaluation candidate or judge chat, including delegated sub-agents. On expiry the harness cancels the chat and records the attempt as ``evaluation_timeout``. |
 | `AGENTFLOW_HEAVY_ROUTE_PRINCIPAL_RPM` | int (>= 1) | `15` |  |  |
 | `AGENTFLOW_HEAVY_ROUTE_RPM` | int (>= 0) | `30` |  | 0 turns the per-tenant heavy-route limit off. |
-| `AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED` | bool | `True` | rollout, remove by 0.33.0 | startup catalog sync until release and provisioning own catalog convergence |
-| `AGENTFLOW_SHARED_INTEGRATION_ACTIONS_ENABLED` | bool | `False` | rollout, remove by 0.33.0 | shared integration actions cutover |
+| `AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED` | bool | `True` | rollout, remove by 0.34.0 | startup catalog sync until release and provisioning own catalog convergence |
+| `AGENTFLOW_SHARED_INTEGRATION_ACTIONS_ENABLED` | bool | `False` | rollout, remove by 0.34.0 | shared integration actions cutover |
 | `AGENTFLOW_TOOL_PACKAGES` | string | `"agentflow_core.bundled.tools"` |  |  |
 | `AGENTFLOW_UNATTENDED_APPROVAL_TIMEOUT_SECONDS` | int (>= 30, <= 86400) | `86400` |  | An approval requested by an automated (workflow) run waits this long for the owner (24 hours by default, A7) before it expires with a recorded timeout outcome. Bounded by the shared approval timeout contract (30..86400 seconds). |
 | `AGENTFLOW_WEB_BASE_URL` | string | `unset` |  | Web app origin for conversation deep links (``<origin>/agent/c/<id>``); None when links are not configured. |
