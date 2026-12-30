@@ -33,6 +33,17 @@ The first public release. It contains:
   includes Slack's own reasons (field and message). A bot with `im:history` gets the App Home Messages tab, so people
   can DM it and reply to its DMs.
 
+## [0.32.0rc2] - 2026-12-30
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.32.0rc2 -->
+
+### What's Changed
+#### Other changes
+* Rehearse stable cuts only from versions older than the candidate by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/122
+
+
+**Full Changelog**: https://github.com/esconsulting-io/agentflow/compare/v0.32.0rc1...v0.32.0rc2
+
 ## [0.31.0rc1] - 2026-12-30
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.31.0rc1 -->
