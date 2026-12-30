@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
-from datetime import datetime, timedelta
+from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -53,9 +53,13 @@ from agentflow_core.evals.judge_reviews import reserved_sets
 from agentflow_core.evals.outcomes import EvaluationCandidateAttemptUpdate, EvaluationJudgeAttemptUpdate
 from agentflow_core.evals.persistence_ids import evaluation_fingerprint, new_evaluation_id
 from agentflow_core.evals.question_set_persistence import (
+    EvaluationQuestionSetConflictError,
     EvaluationQuestionSetInput,
+    check_question_split,
     create_question_set,
     create_question_sets,
+    linked_holdout_ids,
+    next_question_set_revision,
     replay_question_set_create,
 )
 from agentflow_core.evals.question_sets import find_packaged_question_set
@@ -108,21 +112,6 @@ _BULK_TARGETS: dict[EvaluationBulkKind, str] = {
 
 class EvaluationQuestionSetNotFoundError(LookupError):
     """The requested question set is not owned by the caller."""
-
-
-class EvaluationQuestionSetConflictError(ValueError):
-    """The set no longer matches the version used to prepare an edit."""
-
-
-def _check_question_split(existing: EvaluationQuestionSet, questions: Sequence[EvaluationQuestionInput]) -> None:
-    if existing.questions:
-        reserved = existing.questions[0].turns[0].get("review_split") == "holdout"
-        if any((q.turns[0].review_split == "holdout") != reserved for q in questions):
-            raise EvaluationQuestionSetConflictError("Keep reserved questions separate from development questions.")
-
-
-def _next_question_set_revision(previous: datetime) -> datetime:
-    return max(utc_now_aware(), previous + timedelta(microseconds=1))
 
 
 class EvaluationRunService:
@@ -736,7 +725,7 @@ class EvaluationRunService:
             if existing is None:
                 return None
             revision = existing.updated_at
-            _check_question_split(existing, question_set.questions)
+            check_question_split(existing, question_set.questions)
             if expected_updated_at is not None and revision != expected_updated_at:
                 raise EvaluationQuestionSetConflictError("The question set changed. Reload it before saving.")
 
@@ -782,7 +771,7 @@ class EvaluationRunService:
                     replacement_modes.append(None)
             existing.name = question_set.name
             existing.eval_environment = question_set.eval_environment
-            existing.updated_at = _next_question_set_revision(revision)
+            existing.updated_at = next_question_set_revision(revision)
             existing.questions.clear()
             await session.flush()
             existing.questions.extend(
@@ -851,7 +840,7 @@ class EvaluationRunService:
             if revision != expected_updated_at:
                 raise EvaluationQuestionSetConflictError("The question set changed. Reload it before saving.")
 
-            _check_question_split(existing, [question])
+            check_question_split(existing, [question])
             item = next((row for row in existing.questions if row.id == item_id), None)
             if (item is None) != create:
                 raise EvaluationQuestionSetConflictError("The question is no longer at the expected saved version.")
@@ -872,7 +861,7 @@ class EvaluationRunService:
             item.scenario_id = question.scenario_id
             item.eval_environment = question.eval_environment
             item.tool_mocks = [mock.model_dump(mode="json") for mock in question.tool_mocks]
-            existing.updated_at = _next_question_set_revision(revision)
+            existing.updated_at = next_question_set_revision(revision)
             if create:
                 try:
                     await session.flush()
@@ -1814,12 +1803,7 @@ class EvaluationRunService:
             )
             holdout_ids: list[str] = []
             if run.status == "completed" and not is_holdout and run.question_set_ids:
-                links = await scoped.scalars(
-                    select(EvaluationQuestionSet.holdout_set_id)
-                    .where(EvaluationQuestionSet.id.in_(run.question_set_ids))
-                    .order_by(EvaluationQuestionSet.id)
-                )
-                holdout_ids = [link for link in links if link is not None]
+                holdout_ids = await linked_holdout_ids(scoped, run.question_set_ids)
         return metrics, activity, is_holdout, holdout_ids
 
     @staticmethod

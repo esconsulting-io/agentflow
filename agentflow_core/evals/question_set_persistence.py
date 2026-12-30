@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from agentflow_core.database.connection import get_database
@@ -32,6 +33,30 @@ class EvaluationQuestionSetInput:
     name: str
     questions: Sequence[EvaluationQuestionInput]
     eval_environment: str | None = None
+
+
+class EvaluationQuestionSetConflictError(ValueError):
+    """The set no longer matches the version used to prepare an edit."""
+
+
+def check_question_split(existing: EvaluationQuestionSet, questions: Sequence[EvaluationQuestionInput]) -> None:
+    if existing.questions:
+        reserved = existing.questions[0].turns[0].get("review_split") == "holdout"
+        if any((q.turns[0].review_split == "holdout") != reserved for q in questions):
+            raise EvaluationQuestionSetConflictError("Keep reserved questions separate from development questions.")
+
+
+def next_question_set_revision(previous: datetime) -> datetime:
+    return max(utc_now_aware(), previous + timedelta(microseconds=1))
+
+
+async def linked_holdout_ids(session: AsyncSession, question_set_ids: Sequence[str]) -> list[str]:
+    links = await session.scalars(
+        select(EvaluationQuestionSet.holdout_set_id)
+        .where(EvaluationQuestionSet.id.in_(question_set_ids))
+        .order_by(EvaluationQuestionSet.id)
+    )
+    return [link for link in links if link is not None]
 
 
 class EvaluationQuestionSetCreateConflictError(ValueError):
