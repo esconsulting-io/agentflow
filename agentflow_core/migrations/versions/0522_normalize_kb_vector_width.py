@@ -17,7 +17,8 @@ depends_on = None
 backward_compatible = False
 incompatible_reason = (
     "Existing writers target the same columns with 1536 coordinates, which narrow columns reject. "
-    "An expand/contract rollout would require dual writes. Stop writers for the table rewrite and index rebuild."
+    "An expand/contract rollout would require dual writes. Stop writers for the table rewrite and index rebuild. "
+    "Approved by Alec Juknievich."
 )
 
 _VECTOR_FIELDS = ("embedding", "title_embedding", "description_embedding", "context_embedding")
