@@ -23496,6 +23496,7 @@ class EvaluationQuestionSetResponse(BaseModel):
         description='Source scenarios left out because a turn of theirs has no expected answer.',
         title='Excluded Scenario Count',
     )
+    holdout_set_id: str | None = Field(None, title='Holdout Set Id')
     id: str = Field(..., title='Id')
     live_tools: list[str] | None = Field(
         ...,
@@ -24746,6 +24747,7 @@ class EvaluationRunResponse(BaseModel):
         title='Candidates',
     )
     created_at: AwareDatetime = Field(..., title='Created At')
+    holdout_set_ids: list[str] | None = Field(None, title='Holdout Set Ids')
     id: str = Field(..., title='Id')
     is_holdout: bool | None = Field(False, title='Is Holdout')
     is_skill_preview: bool | None = Field(False, title='Is Skill Preview')

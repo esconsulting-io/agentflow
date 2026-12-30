@@ -22,7 +22,7 @@ from agentflow_core.database.tenant_provisioning import TenantProvisioner
 from agentflow_core.evals.datasets import EvaluationQuestionInput, QuestionTurn
 from agentflow_core.evals.environment_registry import eval_environment_registry
 from agentflow_core.evals.environments import EvalEnvironmentError
-from agentflow_core.evals.question_set_persistence import EvaluationQuestionSetInput
+from agentflow_core.evals.question_set_persistence import EvaluationQuestionSetConflictError, EvaluationQuestionSetInput
 from agentflow_core.evals.question_sets import find_packaged_question_set
 from agentflow_core.evals.run_models import EvaluationModelConfig
 from agentflow_core.evaluation_runs.evaluation_run_service import (
@@ -360,6 +360,49 @@ async def test_question_sets_are_tenant_shared_and_run_questions_are_snapshotted
                     text("DELETE FROM evaluation_question_sets WHERE id = :question_set_id"),
                     {"question_set_id": question_set_id},
                 )
+
+
+async def test_reserved_questions_are_saved_once_and_never_enter_the_development_run(processing_tenant):
+    owner = canonical_test_user_id(f"eval-split-{uuid4().hex}")
+    principal = authenticated_principal_fixture(user_id=owner, tenant_name=processing_tenant)
+    dataset = EvaluationQuestionSetInput(
+        name="Support",
+        questions=[
+            EvaluationQuestionInput(turns=[QuestionTurn(question="Hours?", expected_answer="Nine to five")]),
+            EvaluationQuestionInput(
+                turns=[QuestionTurn(question="Weekends?", expected_answer="Closed", review_split="holdout")]
+            ),
+        ],
+    )
+    key = uuid4().hex
+    service = EvaluationRunService
+    parent = await service.create_question_set(owner_user_id=owner, question_set=dataset, idempotency_key=key)
+    assert await service.create_question_set(owner_user_id=owner, question_set=dataset, idempotency_key=key) == parent
+    saved = await service.get_question_set(question_set_id=parent)
+    assert saved.holdout_set_id and saved.holdout_set_id != parent
+    assert await service.count_questions(question_set_ids=[parent]) == 1
+
+    for set_id, question, reserved in [(parent, "Hours?", False), (saved.holdout_set_id, "Weekends?", True)]:
+        run_id = await service.create_run(
+            question_set_ids=[set_id],
+            agent_id="agent-a",
+            candidates=[_JUDGE],
+            judge_agent_id="judge-a",
+            judge=_JUDGE,
+            execution_principal=principal,
+            idempotency_key=uuid4().hex,
+        )
+        run = await service.get_run(run_id=run_id)
+        assert [item.turns[0]["question"] for item in run.questions] == [question]
+        run.status = "completed"
+        _, _, is_holdout, linked = await service.get_run_details(run)
+        assert is_holdout is reserved
+        assert linked == ([] if reserved else [saved.holdout_set_id])
+
+    with pytest.raises(EvaluationQuestionSetConflictError, match="Keep reserved questions separate"):
+        await service.replace_question_set(question_set_id=saved.holdout_set_id, question_set=dataset)
+    await service.delete_question_set(question_set_id=saved.holdout_set_id)
+    assert (await service.get_question_set(question_set_id=parent)).holdout_set_id is None
 
 
 async def test_question_set_create_key_serializes_devices_and_survives_deletion(

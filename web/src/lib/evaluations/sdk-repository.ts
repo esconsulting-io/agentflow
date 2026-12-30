@@ -468,21 +468,17 @@ export function createSdkEvaluationsRepository(options: {
       try { return localStorage.getItem(reviewKey(id)); }
       catch { return null; }
     },
-    startImprovement: (run, signal, holdoutId, judgeSetId) => withClient(signal, async ({ request }, viewer) => {
+    startImprovement: (run, signal, judgeSetId) => withClient(signal, async ({ request }, viewer) => {
       const id = run.id;
       if (!viewer.admin || !/^eval_[a-f0-9]{24}$/.test(id)) throw new EvaluationUnavailable();
       const setup = await repository.setup(signal);
       const model = improvementModel(setup, run);
       if (!model) throw new EvaluationUnavailable();
       const origin = { origin_type: "user_chat" as const, origin_metadata: { surface: "evaluations", run_id: id } };
-      if (holdoutId !== undefined && !/^question_set_[a-f0-9]{24}$/.test(holdoutId)) invalid();
-      const validation = holdoutId
-        ? `Validate the complete development comparison unchanged using replay_eval_run with holdout_set_id=${holdoutId}. Wait for its aggregate report before deciding. Use the workspace budget.`
-        : "No independent test was selected. Report development findings only.";
       const target = judgeSetId
         ? `Improve the judge using the prepared development reviews. Inspect question_set_id=${judgeSetId} with agent_id=${judgeAgentId}. Launch with question_set_ids containing that set.`
         : `Improve the ${run.questions[0]?.turns[0]?.reviewed_turn_count ? "judge" : "agent"} evaluated in ${id}. Inspect and reuse source_run_id for matched comparisons.`;
-      const prompt = `${target} Work autonomously within the workspace budget. Compare distinct approaches supported by the evidence. Choose an economical alternative model with unchanged instructions if the budget covers development, validation and your reply. Stop on an incomplete run and explain the gap. launch_eval_run includes the saved baseline. Name candidates by what changes. Wait for completion and check reproducibility. ${validation} Do not propose adoption on incomplete or development-only evidence. Leave the saved agent unchanged. ${reviewNextStep}`;
+      const prompt = `${target} Work autonomously within the workspace budget. Compare distinct approaches supported by the evidence. Choose an economical alternative model with unchanged instructions if the budget covers development and your reply. Stop on an incomplete run and explain the gap. launch_eval_run includes the saved baseline. Name candidates by what changes. Wait for completion and check reproducibility. Use development examples only. Leave independent testing to the user. Do not propose adoption on incomplete or development-only evidence. Leave the saved agent unchanged. ${reviewNextStep}`;
       for await (const event of authoringEvents(request, evalImproverId, null, prompt, crypto.randomUUID(), origin, model as import("@es-agentflow/sdk").BaseAgentRequest["model"])) {
         if (event.type === "stream_run_started" && event.run_id && event.conversation_id) {
           try { localStorage.setItem(reviewKey(id), event.conversation_id); }
@@ -598,6 +594,15 @@ export function createSdkEvaluationsRepository(options: {
       let saved: QuestionSet;
       try { saved = parseSet(await questionSet(sdk,savedId), savedId); }
       catch { throw new EvaluationQuestionSetError("unconfirmed", savedId); }
+      const reserved = body.questions.filter(q => q.turns[0]?.review_split === "holdout");
+      if (id === null && reserved.length && reserved.length < body.questions.length) {
+        if (!saved.holdout_set_id) throw new EvaluationQuestionSetError("conflict", savedId);
+        let testSet: QuestionSet;
+        try { testSet = parseSet(await questionSet(sdk, saved.holdout_set_id), saved.holdout_set_id); }
+        catch { throw new EvaluationQuestionSetError("unconfirmed", savedId); }
+        if (!sameQuestionSetContent(testSet, { ...body, questions: reserved })) throw new EvaluationQuestionSetError("conflict", savedId);
+        body.questions = body.questions.filter(q => q.turns[0]?.review_split !== "holdout");
+      }
       if (!sameQuestionSetContent(saved, body)) throw new EvaluationQuestionSetError("conflict", savedId);
       return saved;
     }),

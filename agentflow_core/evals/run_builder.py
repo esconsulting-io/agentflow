@@ -286,7 +286,10 @@ async def reject_reused_validation_questions(
             if conflict is not None:
                 raise ValueError("This reviewed answer was already used in a different split.")
     validation_sources: set[str] = set()
-    if agent_configuration is not None and agent_configuration.get("purpose") == "validation":
+    replaying_holdout = (
+        "holdout" in splits and agent_configuration is not None and agent_configuration.get("purpose") == "comparison"
+    )
+    if agent_configuration is not None and (agent_configuration.get("purpose") == "validation" or replaying_holdout):
         validation_sources.update(
             agent_configuration[key]
             for key in ("source_run_id", "baseline_run_id")
@@ -300,7 +303,11 @@ async def reject_reused_validation_questions(
                 select(EvaluationQuestion.turns).where(EvaluationQuestion.run_id.in_(validation_sources))
             )
         ).all()
-        prior_questions = {question_texts(turns) for turns in previous_turns}
+        prior_questions = {
+            question_texts(turns)
+            for turns in previous_turns
+            if not replaying_holdout or turns[0].get("review_split") != "holdout"
+        }
         if any(question_texts(cast(Any, question.turns)) in prior_questions for question in question_rows):
             raise ValueError(
                 "These questions were already used in this comparison; choose different validation questions"

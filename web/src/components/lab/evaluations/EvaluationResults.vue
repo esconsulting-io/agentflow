@@ -31,7 +31,7 @@ const props = defineProps<{ repository: EvaluationsRepository; run: Run; report:
   params: URLSearchParams; sets: QuestionSet[]; setNames: ReadonlyMap<string, string>; viewer: Viewer | null; link: (path: string) => string;
   pageContent: PageContentValue; resultFeedback: ViewResultValue; covered?: boolean }>();
 const emit = defineEmits<{ params: [changes: EvaluationParamChanges, replace?: boolean]; navigate: [path: string];
-  adopted: [id: string]; reload: []; refresh: []; repeat: [position: number | undefined, launcher: HTMLElement | null]; changed: [run: Run] }>();
+  adopted: [id: string]; reload: []; refresh: []; repeat: [position: number | undefined, launcher: HTMLElement | null, holdout?: boolean]; changed: [run: Run] }>();
 const runTabs = Object.entries(routedViews.evaluationRun.tabs).map(([id, tab]) => ({ id, label: tab.label }));
 const activeTab = computed(() => evaluationRunTab(props.params));
 const runActions = ref<InstanceType<typeof EvaluationRunActions>>();
@@ -149,7 +149,7 @@ const configurationReady = computed(() => Boolean(selectedConfig.value?.planned_
   selectedConfig.value.scored_attempts === selectedConfig.value.planned_attempts && !runActive(props.run)));
 const originalId = computed(() => props.run.source_evaluation?.run_id ?? props.run.agent_configuration?.baseline_run_id);
 const originalAnswer = ref<string | null>(null);
-const stage = computed(() => props.run.source_evaluation?.validation_question_set_ids?.length || props.run.agent_configuration?.purpose === "validation"
+const stage = computed(() => props.run.is_holdout || props.run.source_evaluation?.validation_question_set_ids?.length || props.run.agent_configuration?.purpose === "validation"
   ? "Separate question-set validation" : props.run.source_evaluation?.scope === "attempt" ? "Example comparison" :
     props.run.source_evaluation?.scope === "question_set" ? "Question-set check" : props.run.source_evaluation?.stage ? readable(props.run.source_evaluation.stage) : "");
 
@@ -392,7 +392,7 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
       <EvaluationRunActions ref="runActions" :link="link" @blind="reviewBlind" :repository="repository" :run="run" :sets="sets" :admin="!!viewer?.admin" :position="position"
         :configuration-label="position === null ? '' : configurationLabel(position)" :busy="busy" :configuration-ready="configurationReady" :quality-warning="qualityWarning" :actions-target="actionsTarget"
         :configuration-menu-target="configurationMenuTarget" :configuration-form-target="configurationFormTarget"
-        @changed="$emit('changed', $event)" @repeat="(position, launcher) => $emit('repeat', position, launcher)" @working="busy = $event"
+        @changed="$emit('changed', $event)" @repeat="(position, launcher, holdout) => $emit('repeat', position, launcher, holdout)" @working="busy = $event"
         @adopted="$emit('adopted', $event)" @open-source="openConfiguration" />
       <AcornText v-if="error && activeTab === 'overview' && !answerReview" size="sm" role="alert"><p>{{ error }}</p></AcornText>
     </template>

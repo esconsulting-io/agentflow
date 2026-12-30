@@ -2,7 +2,7 @@
 import { effortLabel } from "../../../lib/agents/reasoning";
 import { formatModelName } from "../../../lib/model-display";
 import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from "vue";
-import { AcornModelChip, AcornButton, AcornCheckbox, AcornForm, AcornFormField, AcornInput, AcornMenu, AcornMenuItem, AcornRadio, AcornRadioGroup, AcornStack } from "@es-agentflow/acorn-ui-vue";
+import { AcornModelChip, AcornButton, AcornCheckbox, AcornForm, AcornFormField, AcornInput, AcornMenu, AcornMenuItem, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import type { MenuSelectDetail } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
 import AppIcon from "../../AppIcon.vue";
@@ -16,7 +16,7 @@ import { latestJudge, makeReasoning, runActive, validCap } from "../../../lib/ev
 
 const props = defineProps<{ link: (path: string) => string; repository: EvaluationsRepository; run: Run; sets: QuestionSet[]; admin: boolean; position: number | null; configurationLabel: string; busy: boolean; configurationReady: boolean; qualityWarning: string;
   actionsTarget?: HTMLElement | null; configurationMenuTarget?: HTMLElement | null; configurationFormTarget?: HTMLElement | null }>();
-const emit = defineEmits<{ blind: []; changed: [run: Run]; repeat: [position: number | undefined, launcher: HTMLElement | null]; adopted: [agentId: string]; working: [value: boolean]; "open-source": [position: number] }>();
+const emit = defineEmits<{ blind: []; changed: [run: Run]; repeat: [position: number | undefined, launcher: HTMLElement | null, holdout?: boolean]; adopted: [agentId: string]; working: [value: boolean]; "open-source": [position: number] }>();
 const confirmCancel = ref(false), cancelSource = ref<HTMLElement | null>(null);
 const bulk = ref<BulkKind | null>(null), failedOnly = ref(false), includeUnknown = ref(false);
 const preflight = ref<BulkPreflight | null>(null), error = ref(""), loading = ref(false), check = ref(0);
@@ -49,43 +49,16 @@ const bulkLabels = computed(() => ({
   rejudge: missingScores.value ? "Retry failed judgments" : "Score saved answers again",
 }));
 const reviewChat = ref("");
-const reviewFormId = useId(), chooseValidation = ref(false), holdoutId = ref("");
-const validationStart = ref<HTMLInputElement | null>(null);
-const judgeSource = ref<string>();
-const holdouts = ref<QuestionSet[]>([]);
-function eligible(set: QuestionSet) {
-  const turn = set.questions[0]?.turns[0];
-  return turn?.review_split === "holdout" && !props.run.question_set_ids.includes(set.id) &&
-    Boolean(turn.reviewed_turn_count) === Boolean(judgeSource.value || props.run.questions[0]?.turns[0]?.reviewed_turn_count);
-}
-async function chooseReview(setId?: string) {
-  if (props.busy || loading.value) return;
-  judgeSource.value = setId;
-  holdoutId.value = "";
-  loading.value = true;
-  error.value = "";
-  try {
-    const page = await props.repository.sets(null, lifetime.signal);
-    if (lifetime.signal.aborted) return;
-    holdouts.value = page.rows.filter(eligible);
-    if (holdouts.value.length) chooseValidation.value = true;
-    else startReview();
-  } catch {
-    error.value = "Couldn’t load independent tests. Try again.";
-  } finally { loading.value = false; }
-}
 defineExpose({ chooseReview });
-function startReview() {
+function chooseReview(judgeSetId?: string) {
   const start = props.repository.startImprovement, run = props.run;
   if (!start || props.busy) return;
-  chooseValidation.value = false;
   void change(async () => {
-    const chat = await start(run, lifetime.signal, holdoutId.value || undefined, judgeSource.value);
+    const chat = await start(run, lifetime.signal, judgeSetId);
     if (run.id === props.run.id) reviewChat.value = chat;
   }, "Couldn’t confirm the review started. Check Chat before trying again.");
 }
 watch(() => props.run.id, id => {
-  chooseValidation.value = false;
   reviewChat.value = props.repository.reviewConversation?.(id) ?? "";
 }, { immediate: true });
 const menuItems = computed(() => [
@@ -97,6 +70,9 @@ const menuItems = computed(() => [
       { value: "start-improvement", label: reviewChat.value ? "Start another improvement review" : "Start improvement review", icon: "action.run", reason: busyReason.value },
     ] as const : []),
     { value: "improve", label: props.run.is_holdout ? "Review in chat" : props.run.questions[0]?.turns[0]?.reviewed_turn_count ? "Improve judge in chat" : "Improve agent in chat", icon: "action.chat", reason: busyReason.value },
+  ] as const : []),
+  ...(props.run.holdout_set_ids?.length && !props.run.source_evaluation && !props.run.is_skill_preview ? [
+    { value: "holdout", label: "Run held-out questions", icon: "action.run", reason: repeatReason.value },
   ] as const : []),
   { value: "repeat", label: "Set up a repeat run", icon: "action.run", reason: repeatReason.value },
   ...(bulkAvailable.value ? [
@@ -215,7 +191,7 @@ function selectAction(event: CustomEvent<MenuSelectDetail>) {
     chooseReview();
   }
   else if (value === "improve") window.location.assign(props.link(`/chat/conversations?layout=focused&${props.run.is_holdout ? "reviewRun" : "evalRun"}=${props.run.id}`));
-  else if (value === "repeat" && !repeatReason.value) emit("repeat", undefined, menuButton.value);
+  else if ((value === "repeat" || value === "holdout") && !repeatReason.value) emit("repeat", undefined, menuButton.value, value === "holdout");
   else if (bulkAvailable.value && (value === "rerun-failed" || value === "rejudge")) openBulk(value);
 }
 function closeBulk() {
@@ -318,22 +294,6 @@ function saveConfiguration() {
       </div>
     </AcornMenu>
   </Teleport>
-  <CreateDialog :open="chooseValidation" title="Start improvement review" :form-id="reviewFormId"
-    :initial-focus="validationStart" submit-label="Start review" :busy="busy" :return-focus="menuButton" @close="chooseValidation = false">
-    <AcornForm v-if="chooseValidation" layout="vertical"><form :id="reviewFormId" @submit.prevent="startReview">
-      <AcornRadioGroup>
-        <fieldset data-acorn-fieldset>
-          <legend>Check changes on new questions</legend>
-          <div data-acorn-radio-options>
-            <AcornRadio><label><input ref="validationStart" v-model="holdoutId" type="radio" name="validation" value="">Skip independent testing</label></AcornRadio>
-            <AcornRadio v-for="set in holdouts" :key="set.id">
-              <label><input v-model="holdoutId" type="radio" name="validation" :value="set.id">{{ setTitle(set) }}</label>
-            </AcornRadio>
-          </div>
-        </fieldset>
-      </AcornRadioGroup>
-    </form></AcornForm>
-  </CreateDialog>
   <CreateDialog :open="configMode === 'adopt'" title="Create agent from configuration" :form-id="adoptFormId"
     submit-label="Create agent" :busy="busy" :submit-disabled="!name.trim() || Boolean(qualityWarning && !acceptQuality)"
     :initial-focus="adoptName" :return-focus="configurationMenu" @close="configMode = null">

@@ -716,7 +716,9 @@ async def test_comparison_endpoint_queues_frozen_questions_and_exact_judge_and_p
         questions=[],
     )
     monkeypatch.setattr(improvements.EvaluationRunService, "get_run", AsyncMock(return_value=queued_run))
-    monkeypatch.setattr(improvements.EvaluationRunService, "get_run_details", AsyncMock(return_value=({}, None, False)))
+    monkeypatch.setattr(
+        improvements.EvaluationRunService, "get_run_details", AsyncMock(return_value=({}, None, False, []))
+    )
     monkeypatch.setattr(improvements.eval_run_responses, "get_system_prompt_uses", AsyncMock(return_value={}))
     result = await improvements.evaluate_lab_configurations(
         "lab-session",

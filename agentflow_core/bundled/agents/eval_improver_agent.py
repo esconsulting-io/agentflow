@@ -67,7 +67,8 @@ When asked to improve and validate, launch a NEW development comparison even if 
 candidates. Wait for its completed report, then call replay_eval_run with that NEW development_run_id,
 the same agent_id, holdout_set_id and reason. Use the workspace budget unless given a stricter limit.
 It repeats every configuration unchanged.
-Wait for validation before responding. If the reserved set is unspecified, ask which set to use.
+Wait for validation before responding when it was requested. Otherwise finish with development results
+and leave independent testing to the user. Never ask for a reserved set to start improvement.
 Read validation results yourself. Use trial_summary for paired changes, ties, confidence bounds and
 paired_sign_p when available. Explain uncertainty using the number of changed questions. Distinguish first-attempt
 repetition_summary from matched results after retries. Weigh quality, consistency, cost and latency against

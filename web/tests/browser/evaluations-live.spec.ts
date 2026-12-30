@@ -1,3 +1,4 @@
+import { createUiReviewCapture, createUiReviewProbes } from "../../vendor/bugspray-ui-review/probes/bugspray-probes.mjs";
 import { config } from "../fixtures/sdk/state";
 import { savedChatId, sdkChatApi } from "../fixtures/sdk-chat-api";
 import { connectLiveChat } from "./chat-live-fixture";
@@ -46,7 +47,7 @@ function setResponse(set: QuestionSet) {
 }
 function fixture() {
   return {
-    unavailable: false, failNextRunRead: false, holdRun: null as Promise<void> | null, runReads: 0, settingsTenant: "sdk-tenant",
+    unavailable: false, failNextRunRead: false, holdRun: null as Promise<void> | null, runReads: 0, runId: summary.id, holdoutIds: [] as string[], settingsTenant: "sdk-tenant",
     sets: new Map([creator, other, builtin].map(set => [set.id, structuredClone(set)])),
     environments: [] as Environment[],
     agentConfiguration: null as Run["agent_configuration"],
@@ -76,7 +77,7 @@ async function open(context: BrowserContext, page: Page, options: { admin?: bool
         if (wire.unavailable) return Response.json({ detail: "Not Found" }, { status: 404 });
         if (wire.failNextRunRead) { wire.failNextRunRead = false; return Response.json({}, { status: 503 }); }
         url.searchParams.set("limit", "1");
-        const { json, status } = evaluationPage(url, "runs", [summary, { ...summary, id: "run-two", first_question: "Earlier support evaluation" }]);
+        const { json, status } = evaluationPage(url, "runs", [{ ...summary, id: wire.runId }, { ...summary, id: "run-two", first_question: "Earlier support evaluation" }]);
         return Response.json(json, { status });
       }
       if (method === "POST" && route === endpoint + "/runs/run-one/configurations/0/adopt") {
@@ -86,16 +87,16 @@ async function open(context: BrowserContext, page: Page, options: { admin?: bool
         api.roots.push(created);
         return Response.json({ agent_id: id });
       }
-      if (route === endpoint + "/runs/run-one") {
+      if (route === endpoint + "/runs/" + wire.runId) {
         const isHeldRead = ++wire.runReads === 1 && wire.holdRun;
         if (isHeldRead) await isHeldRead;
-        return Response.json({ ...summary, status: wire.runStatus, owner_user_id: isHeldRead ? "Retired reviewer" : "Current reviewer",
+        return Response.json({ ...summary, id: wire.runId, holdout_set_ids: wire.holdoutIds, status: wire.runStatus, owner_user_id: isHeldRead ? "Retired reviewer" : "Current reviewer",
           agent_configuration: wire.agentConfiguration,
           questions: [{ ...wire.runQuestion, id: "question-one", position: 0, candidate_attempts: wire.runAttempts }] });
       }
-      if (route === endpoint + "/runs/run-one/report") {
+      if (route === endpoint + "/runs/" + wire.runId + "/report") {
         if (wire.reportUnavailable) return Response.json({ detail: "Report unavailable" }, { status: 503 });
-        return Response.json({ run_id: "run-one", status: "completed", questions: [{ question_id: "question-one" }], candidates: wire.reportCandidates, total_cost: wire.runCost, total_execution_time: metric });
+        return Response.json({ run_id: wire.runId, status: "completed", questions: [{ question_id: "question-one" }], candidates: wire.reportCandidates, total_cost: wire.runCost, total_execution_time: metric });
       }
       if (route === endpoint + "/environments") return Response.json({ environments: wire.environments });
       if (route === endpoint + "/question-sets") {
@@ -150,18 +151,92 @@ test("reserved reviews keep their purpose separate from the original evaluation 
   await expect(page.getByRole("link", { name: title, exact: true })).toBeVisible();
 });
 
-test("improvement offers newly reserved agent questions without requiring them", async ({ page, context }) => {
+async function enableEvaluationSetup(page: Page) {
+  await page.route("**/api/agentflow/api/v1/agent-lab/candidates", route => route.fulfill({ json: { candidates: [
+    { id: "support", agent_id: "support", name: "Support", display_name: "Support", kind: "agent", tool_count: 0, is_available: true },
+  ] } }));
+  await page.route("**/api/agentflow/api/v1/models", route => route.fulfill({ json: [modelInfo("model-ready"), modelInfo("fixture-judge")] }));
+}
+
+test("run held-out questions reuses the saved setup with only the linked split", async ({ page, context }) => {
   const wire = fixture();
+  wire.holdoutIds = [creator.id];
+  wire.sets.get(creator.id)!.questions[0]!.turns[0]!.review_split = "holdout";
+  wire.runAttempts = [{ candidate_position: 0, id: "answer-one", question_id: "question-one", model_id: "model-ready",
+    agent_id: "support", reasoning: { mode: "default" }, attempt_number: 1, conversation_id: null,
+    candidate_answer: "In the help center.", status: "completed", judge_attempts: [] }];
+  await open(context, page, { wire, admin: true });
+  await enableEvaluationSetup(page);
+  await page.getByRole("link", { name: "Shared support evaluation", exact: true }).click();
+  await page.getByRole("button", { name: "Run actions" }).click();
+  await page.route("**/evals/runs/preflight", route => route.fulfill({ json: {
+    budget_status: "available", judge, candidate_slots: 1, judge_slots: 1, max_cost_usd: null,
+    shared_budget: { cap_usd: "10", remaining_usd: "10", settled_usd: "0", held_usd: "0" }, user_budget: null,
+  } }));
+  const preflight = page.waitForRequest("**/evals/runs/preflight");
+  await page.getByRole("menuitem", { name: "Run held-out questions" }).click();
+  const expected = (await preflight).postDataJSON();
+  expect(expected).toMatchObject({
+    source_run_id: summary.id, use_current_question_sets: true, question_set_ids: [creator.id],
+    candidates: [{ model_id: "model-ready", source_candidate_position: 0, reasoning: { mode: "omitted" } }],
+  });
+  const launch = page.getByRole("button", { name: "Run evaluation", exact: true });
+  await expect(launch).toBeEnabled();
+  const probes = createUiReviewProbes(createUiReviewCapture(page, path, "Held-out replay"), 250);
+  await probes.run("no-horizontal-overflow", { workspace: page.locator("html"), width: 390 });
+  const request = page.waitForRequest(request => request.method() === "POST" && request.url().endsWith("/evals/runs"));
+  await launch.click();
+  expect((await request).postDataJSON()).toEqual(expected);
+});
+
+test("improvement skips the dataset picker even when reserved questions exist", async ({ page, context }) => {
+  const wire = fixture();
+  wire.runId = "eval_0123456789abcdef01234567";
   const set = wire.sets.get(creator.id)!;
   await open(context, page, { wire, admin: true });
+  await enableEvaluationSetup(page);
+  await page.route("**/agents/" + evalImproverId + "/chat", route => route.fulfill({
+    contentType: "text/event-stream", body: ["stream_accepted", "stream_run_started"].map(type =>
+      "data: " + JSON.stringify({ type, call_id: "root", content: { conversation_id: "conv_review", conversation_run_id: "run_review" } }) + "\n\n").join(""),
+  }));
   await page.getByRole("link", { name: "Shared support evaluation", exact: true }).click();
   await page.getByRole("button", { name: "Run actions" }).click();
   set.questions[0]!.turns[0]!.review_split = "holdout";
   await page.getByRole("menuitem", { name: "Start improvement review" }).click();
-  const dialog = page.getByRole("dialog", { name: "Start improvement review" });
-  await expect(dialog.getByRole("radio", { name: "Skip independent testing" })).toBeChecked();
-  await expect(dialog.getByRole("radio", { name: set.name })).toBeVisible();
-  await expect(dialog.getByRole("radio")).toHaveCount(2);
+  await expect(page.getByRole("link", { name: "Open review in chat" })).toHaveAttribute("href", /conversation=conv_review/);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("held-out questions stay separate when saving a dataset", async ({ page, context }) => {
+  const wire = await open(context, page);
+  await page.getByRole("tab", { name: "Question sets", exact: true }).click();
+  await page.getByRole("button", { name: "New question set" }).click();
+  await page.getByRole("textbox", { name: "Name", exact: true }).fill("Delivery");
+  await addFirstManualQuestion(page, "When?", "Monday");
+  await page.getByRole("button", { name: "Add question", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Add question" });
+  await dialog.getByRole("textbox", { name: "Question", exact: true }).fill("Where?");
+  await dialog.getByRole("textbox", { name: "Expected answer" }).fill("Front desk");
+  await dialog.getByRole("button", { name: "Add question" }).click();
+  const reserve = page.getByRole("checkbox", { name: "Set aside 1 random question for independent testing" });
+  await expect(reserve).not.toBeChecked();
+  await reserve.check();
+  const probes = createUiReviewProbes(createUiReviewCapture(page, path, "Optional test split"), 250);
+  await probes.run("no-horizontal-overflow", { workspace: page.locator("html"), width: 390 });
+  await page.route("**/evals/question-sets", async route => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const body = route.request().postDataJSON();
+    const questions: CaseInput[] = body.questions;
+    const test = questions.filter(q => q.turns[0]?.review_split === "holdout");
+    expect(test).toHaveLength(1);
+    const saved = { ...creator, ...body, id: "delivery", holdout_set_id: "reserved", questions: questions.filter(q => !test.includes(q)) };
+    wire.sets.set("delivery", saved);
+    wire.sets.set("reserved", { ...creator, ...body, id: "reserved", questions: test });
+    await route.fulfill({ status: 201, json: saved });
+  });
+  await page.getByRole("button", { name: "Save question set" }).click();
+  await expect(setHeading(page, "Delivery")).toBeVisible();
+  await expect(page.getByRole("link", { name: "View held-out questions" })).toHaveAttribute("href", /set=reserved/);
 });
 
 test("a scored candidate opens validation and creates a new agent ready to chat", async ({ page, context }) => {
@@ -1339,12 +1414,12 @@ test("a lost create response lets the user check the catalog without resending t
   await page.getByRole("button", { name: "New question set", exact: true }).click();
   await page.getByRole("textbox", { name: "Name", exact: true }).fill("Support handover checks");
   await addFirstManualQuestion(page, "Where is the handover checklist?", "In the support handbook.");
-  await page.getByRole("checkbox", { name: "Reserve for independent testing" }).check();
+  await expect(page.getByRole("checkbox", { name: /Set aside/ })).toHaveCount(0);
   let creates = 0;
   await page.route(/\/api\/v1\/evals\/question-sets$/, async route => {
     if (route.request().method() !== "POST") return route.fallback();
     creates++;
-    expect(route.request().postDataJSON().questions[0].turns[0].review_split).toBe("holdout");
+    expect(route.request().postDataJSON().questions[0].turns[0].review_split).toBeUndefined();
     wire.sets.set("new-support-handover", {
       ...route.request().postDataJSON(),
       id: "new-support-handover", source: "user", owner_user_id: "support-member",

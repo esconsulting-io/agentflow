@@ -29,6 +29,7 @@ export interface MockTemplate extends ToolMock { is_mcp: boolean; output_schema:
 export interface CaseInput { tool_effects_mode?: "isolated" | "live" | null; id?: string | null; scenario_id: string | null; eval_environment: string | null; turns: Turn[]; tool_mocks?: ToolMock[] }
 export interface SetInput { name: string; eval_environment: string | null; questions: CaseInput[] }
 export interface QuestionSet extends SetInput {
+  holdout_set_id?: string | null;
   id: string;
   source: "user" | "packaged";
   owner_user_id: string | null;
@@ -121,6 +122,7 @@ export interface RunProvenance {
 }
 export interface Run extends Pick<EvaluationRun, "name"> {
   is_holdout?: boolean;
+  holdout_set_ids?: string[];
   is_skill_preview?: boolean;
   trials_per_question?: number;
   trial_summary?: EvaluationTrialSummary | null;
@@ -238,7 +240,7 @@ export interface ReviewApi {
 
 export interface EvaluationsRepository {
   reviewConversation?(id: string): string | null;
-  startImprovement?(run: Run, signal: AbortSignal, holdoutId?: string, judgeSetId?: string): Promise<string>;
+  startImprovement?(run: Run, signal: AbortSignal, judgeSetId?: string): Promise<string>;
   readonly reviews?: ReviewApi;
   readonly key: string;
   viewer(signal: AbortSignal): Promise<Viewer>;

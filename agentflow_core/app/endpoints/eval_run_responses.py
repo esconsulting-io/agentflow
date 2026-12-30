@@ -134,6 +134,7 @@ class EvaluationRunCandidateResponse(BaseModel):
 class EvaluationRunResponse(BaseModel):
     name: str | None = None
     is_holdout: bool = False
+    holdout_set_ids: list[str] = Field(default_factory=list)
     is_skill_preview: bool = False
     source_evaluation: EvaluationLabRunLink | None = None
     trial_summary: EvaluationTrialSummary | None = None
@@ -333,7 +334,7 @@ def run_candidate_responses(run: Any) -> list[EvaluationRunCandidateResponse]:
 
 
 async def evaluation_run_response(run: Any) -> EvaluationRunResponse:
-    metrics, activity, is_holdout = await EvaluationRunService.get_run_details(run)
+    metrics, activity, is_holdout, holdout_ids = await EvaluationRunService.get_run_details(run)
     prompt_uses = await get_system_prompt_uses(
         [
             item.conversation_id
@@ -347,6 +348,7 @@ async def evaluation_run_response(run: Any) -> EvaluationRunResponse:
         id=run.id,
         name=run.name,
         is_holdout=is_holdout,
+        holdout_set_ids=holdout_ids,
         is_skill_preview=(
             getattr(run, "agent_configuration", None) is not None
             and run.agent_configuration.get("skill_preview") is not None

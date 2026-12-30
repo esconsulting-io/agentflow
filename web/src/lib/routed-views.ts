@@ -776,6 +776,7 @@ export const routedViews = {
                 returnsTo: 'run-results',
               },
             },
+            'holdout-run': { name: 'Run held-out questions', facts: { source: 'linked-test-split', launch: 'optional' } },
             'repeat-candidate': {
               name: 'Repeat an evaluation configuration',
               facts: {
@@ -869,6 +870,7 @@ export const routedViews = {
           facts: { task: 'create', saves: 'itself', presentation: 'full-page', source: 'catalog',
             launchingView: 'hidden', actions: 'panel-footer', returnsTo: 'saved-question-set' },
           modes: {
+            split: { name: 'Set aside test questions', facts: { selection: 'random-once', default: 'off' } },
             upload: { name: 'Upload questions for review', facts: { source: 'file', review: 'after-import' } },
             manual: { name: 'Enter questions manually', facts: { default: 'yes', source: 'manual-entry', review: 'from-empty' } },
           },

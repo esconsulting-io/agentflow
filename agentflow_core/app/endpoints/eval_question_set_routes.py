@@ -38,13 +38,13 @@ from agentflow_core.error_codes import ErrorCode
 from agentflow_core.evals.dispatcher import eval_environment_live_tools, eval_environment_mocked_tools
 from agentflow_core.evals.environment_registry import eval_environment_registry
 from agentflow_core.evals.question_set_persistence import (
+    EvaluationQuestionSetConflictError,
     EvaluationQuestionSetCreateConflictError,
     EvaluationQuestionSetCreateGoneError,
 )
 from agentflow_core.evals.question_sets import find_packaged_question_set
 from agentflow_core.evals.reference import eval_environment_reference_datetime, eval_environment_timezone
 from agentflow_core.evaluation_runs.evaluation_run_service import (
-    EvaluationQuestionSetConflictError,
     EvaluationRunService,
 )
 from agentflow_core.identity.principal import AuthenticatedPrincipal
@@ -104,6 +104,8 @@ async def create_evaluation_question_set(
         raise ApiError(409, ErrorCode.QUESTION_SET_IDEMPOTENCY_CONFLICT, str(exc), conflict) from exc
     except EvaluationQuestionSetCreateGoneError as exc:
         raise ApiError(410, ErrorCode.QUESTION_SET_CREATE_DELETED, _QUESTION_SET_CREATE_DELETED) from exc
+    except ValueError as exc:
+        raise ApiError(422, ErrorCode.EVALUATION_CONFIG_INVALID, str(exc)) from exc
     question_set = await EvaluationRunService.get_question_set(question_set_id=question_set_id)
     if question_set is None:
         if idempotency_key is not None:

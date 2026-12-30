@@ -20,13 +20,15 @@ import EvaluationSelect from "./EvaluationSelect.vue";
 import { attempts, evaluationRunNameLimit, hasDistinctCandidates, makeReasoning, reasoningChoice, validCap, validInput } from "../../../lib/evaluations/state";
 import type { Attempt, EvaluationsRepository, MonthlyBudget, Preflight, QuestionSet, Reasoning, Report, Run, RunInput, SetupOptions } from "../../../lib/evaluations/contracts";
 
-const props = defineProps<{ headingId: string; repository: EvaluationsRepository; selected: string[]; source: Run | null; sourceReport?: Report | null; position?: number }>();
+const props = defineProps<{ headingId: string; repository: EvaluationsRepository; selected: string[]; source: Run | null; sourceReport?: Report | null; holdout?: boolean; position?: number }>();
 const emit = defineEmits<{ "create-set": []; close: []; launched: [run: Run]; "sets-loaded": [sets: QuestionSet[]] }>();
 const available = ref<SetupOptions | null>(null);
-const name = ref(props.source?.name ?? "");
+const name = ref(props.holdout
+  ? [...(props.source?.name ? `Independent test of ${props.source.name}` : "Independent test")].slice(0, evaluationRunNameLimit).join("")
+  : props.source?.name ?? "");
 const runName = computed(() => name.value.trim());
 const nameOverLimit = computed(() => [...runName.value].length > evaluationRunNameLimit);
-const selected = ref(props.source ? [...props.source.question_set_ids] : [...props.selected]);
+const selected = ref(props.holdout ? [...props.source!.holdout_set_ids!] : [...(props.source?.question_set_ids ?? props.selected)]);
 const sets = ref<QuestionSet[]>([]);
 function loaded(items: QuestionSet[]) {
   sets.value = items;
@@ -43,7 +45,7 @@ const candidate = computed(() => available.value?.models.filter(item => !reviewR
 })) ?? []);
 function savedReasoning(config?: Reasoning) {
   const value = config ? reasoningChoice(config) : "";
-  if (value === "default" || value === "omitted") return "";
+  if (value === "default" || value === "omitted") return props.holdout ? value : "";
   return value === "none" ? "disabled" : value;
 }
 const configs = ref<{ id: string; model: string; reasoning: string; original?: Attempt }[]>(originals.length ? originals.map(item => ({ id: crypto.randomUUID(), model: item.model_id ?? "",
@@ -73,7 +75,7 @@ const reuse = ref("replay");
 const acknowledged = ref(false);
 const capNeedsAmount = computed(() => capEnabled.value && !validCap(maxCost.value));
 const capSwitchId = useId(), capAmountId = useId();
-const currentSets = ref(false);
+const currentSets = ref(!!props.holdout);
 watch(currentSets, active => {
   if (active && reviewRun.value) selected.value = [];
 });
@@ -365,7 +367,7 @@ async function launch() {
 }
 </script>
 <template>
-  <CreateWizardPage ref="wizard" :heading-id="headingId" :title="source ? 'Set up a repeat run' : 'New evaluation'" @submit="launch">
+  <CreateWizardPage ref="wizard" :heading-id="headingId" :title="holdout ? 'Run held-out questions' : source ? 'Set up a repeat run' : 'New evaluation'" @submit="launch">
     <LoadingStatus v-if="loading" message="Loading evaluation setup…" />
     <AcornInlineAlert v-if="error" tone="critical" announcement="assertive">
       <p data-acorn-inline-alert-message>{{ error }}</p>
@@ -380,7 +382,14 @@ async function launch() {
           <input v-model="name" name="name" type="text" placeholder="Optional" :disabled="busy">
         </AcornFormField>
       </AcornInput>
-      <SettingsSection variant="card" :title="reviewRun ? 'Judge configurations' : 'Agent and candidates'">
+      <SettingsSection v-if="holdout" variant="card" title="Saved configurations">
+        <AcornText v-for="item in candidateItems" :key="item.id"><p>{{ item.label }}</p></AcornText>
+        <AcornText v-if="!reviewRun" tone="secondary"><p>Judge: {{ formatModelName(judgeModel) }}</p></AcornText>
+        <AcornInlineAlert v-if="candidateWarning || judgeNotice || agentHelp" tone="warning" announcement="polite">
+          <p :id="candidateWarningId" data-acorn-inline-alert-message>{{ candidateWarning || judgeNotice || agentHelp }}</p>
+        </AcornInlineAlert>
+      </SettingsSection>
+      <SettingsSection v-else variant="card" :title="reviewRun ? 'Judge configurations' : 'Agent and candidates'">
         <EvaluationSelect v-if="source && !reviewRun" v-model="reuse" label="Agent configuration" :disabled="busy"
           :choices="[{value:'replay',label:'Saved configuration'},{value:'questions_and_judge',label:'Current configuration'}]" />
         <div data-acorn-settings-rows>
@@ -413,7 +422,7 @@ async function launch() {
       </SettingsSection>
       <SettingsSection variant="card" title="Questions">
         <AcornStack gap="--acorn-space-md">
-          <AcornCheckbox v-if="source"><label><input v-model="currentSets" type="checkbox" :disabled="busy">{{ reviewRun ? 'Choose another question set' : 'Use current question sets' }}</label></AcornCheckbox>
+          <AcornCheckbox v-if="source && !holdout"><label><input v-model="currentSets" type="checkbox" :disabled="busy">{{ reviewRun ? 'Choose another question set' : 'Use current question sets' }}</label></AcornCheckbox>
           <template v-if="savedQuestions">
             <AcornText size="sm"><p>Saved questions from this run ({{ savedRows.length }})</p></AcornText>
             <AcornCheckbox v-for="(question,index) in savedRows" :key="question.id"><label>
@@ -421,12 +430,12 @@ async function launch() {
             </label></AcornCheckbox>
             <AcornText v-if="!selectedRows.length" role="alert"><p>Select at least one question.</p></AcornText>
           </template>
-          <EvaluationQuestionSetPicker v-else :key="addedSet" v-model="selected" :reviews="source ? reviewRun : undefined" :repository="repository" :disabled="busy"
+          <EvaluationQuestionSetPicker v-else :key="addedSet" v-model="selected" :reviews="source ? reviewRun : undefined" :repository="repository" :disabled="busy || !!holdout"
             @loaded="loaded" />
           <AcornButton v-if="!source && !reviewRun" variant="secondary" size="sm">
             <button type="button" :disabled="busy" @click="emit('create-set')">New question set</button>
           </AcornButton>
-          <EvaluationSelect v-model="trials" label="Trials per question" :disabled="busy"
+          <EvaluationSelect v-model="trials" label="Trials per question" :disabled="busy || !!holdout"
             :choices="['1','2','3','4','5'].map(value => ({value,label:value}))" />
           <AcornTooltip v-if="estimate !== null">
             <span tabindex="0"><AcornText size="sm" tone="secondary"><span>{{ volume }} (estimated {{ formatUsd(estimate) }})</span></AcornText></span>
@@ -435,7 +444,7 @@ async function launch() {
           <AcornText v-else-if="accepted" size="sm" tone="secondary"><p>{{ volume }}</p></AcornText>
         </AcornStack>
       </SettingsSection>
-      <SettingsSection v-if="!reviewRun" variant="card" title="Judge settings">
+      <SettingsSection v-if="!reviewRun && !holdout" variant="card" title="Judge settings">
         <ModelReasoningPicker v-model="judgeSelection" v-model:reasoning="judgeReasoning" label="Model and reasoning"
           :choices="judgeChoices" :reasoning-choices="judgeReasoningChoices" :disabled="busy" />
         <AcornInlineAlert v-if="judgeNotice" tone="warning" announcement="polite">

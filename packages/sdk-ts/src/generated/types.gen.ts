@@ -12994,6 +12994,10 @@ export type EvaluationQuestionSetResponse = {
      */
     excluded_scenario_count: number;
     /**
+     * Holdout Set Id
+     */
+    holdout_set_id?: string | null;
+    /**
      * Id
      */
     id: string;
@@ -13573,6 +13577,10 @@ export type EvaluationRunResponse = {
      * Created At
      */
     created_at: string;
+    /**
+     * Holdout Set Ids
+     */
+    holdout_set_ids?: Array<string>;
     /**
      * Id
      */
@@ -32999,6 +33007,10 @@ export type EvaluationRunResponseWritable = {
      * Created At
      */
     created_at: string;
+    /**
+     * Holdout Set Ids
+     */
+    holdout_set_ids?: Array<string>;
     /**
      * Id
      */

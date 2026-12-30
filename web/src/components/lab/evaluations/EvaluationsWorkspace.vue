@@ -33,7 +33,7 @@ const tabs = Object.entries(routedViews.evaluations.tabs).map(([id, { label }]) 
 
 const viewer = shallowRef<Viewer | null>(null);
 const selection = ref<string[]>([]);
-const creatingSet = ref(false), setup = shallowRef<{ source: Run | null; position?: number } | null>(null);
+const creatingSet = ref(false), setup = shallowRef<{ source: Run | null; position?: number; holdout?: boolean } | null>(null);
 const result = shallowRef<Run | null>(null), report = shallowRef<Report | null>(null), detail = shallowRef<QuestionSet | null>(null);
 const resultError = ref(""), reportError = ref(""), viewerError = ref(false), updateNotice = ref(""), detailNotice = ref("");
 const detailError = shallowRef<{ message: string; retry?: boolean } | null>(null);
@@ -477,9 +477,9 @@ watch(() => route.value.set, (id, previous) => {
   }
 }, { immediate: true });
 onMounted(() => { void loadViewer(); });
-function beginSetup(launcher: HTMLElement | null, source: Run | null = null, position?: number) {
+function beginSetup(launcher: HTMLElement | null, source: Run | null = null, position?: number, holdout = false) {
   setupLauncher.value = launcher;
-  setup.value = { source, position };
+  setup.value = { source, position, holdout };
   void nextTick(focusHeading);
 }
 function closeSetup() {
@@ -487,8 +487,8 @@ function closeSetup() {
   restoreFocus(setupLauncher.value);
   setupLauncher.value = null;
 }
-function repeatRun(position: number | undefined, launcher: HTMLElement | null) {
-  if (result.value) beginSetup(launcher, result.value, position);
+function repeatRun(position: number | undefined, launcher: HTMLElement | null, holdout?: boolean) {
+  if (result.value) beginSetup(launcher, result.value, position, holdout);
 }
 function createSet() {
   creatingSet.value = true;
@@ -642,7 +642,7 @@ holdStartupWhile(() => runsLoading.value || setsLoading.value
     </AcornPageContent>
     <div v-if="setup" class="evaluation-setup-page">
       <EvaluationSetup ref="setupEditor" :heading-id="setupHeadingId" :repository="repository"
-        :selected="detail && route.set ? [detail.id] : selection" :source="setup.source" :source-report="report" :position="setup.position"
+        :selected="detail && route.set ? [detail.id] : selection" :source="setup.source" :holdout="setup.holdout" :source-report="report" :position="setup.position"
         @create-set="createSet" @close="closeSetup" @launched="launched" @sets-loaded="setsCatalog.remember" />
     </div>
     <div v-if="route.set && recordHeader" class="question-set-page" :data-composition-type="routedViews.evaluationQuestionSet.type">
@@ -651,6 +651,9 @@ holdStartupWhile(() => runsLoading.value || setsLoading.value
           <AcornContentSection layout="stacked" body-surface="plain">
             <AcornHeading slot="heading" size="xl"><h1 :id="setHeadingId" ref="setHeading" tabindex="-1">{{ recordHeader.title }}</h1></AcornHeading>
             <AcornText v-if="detail?.questions[0]?.turns[0]?.review_split" size="sm" tone="secondary"><p>{{ setPurpose(detail) }}</p></AcornText>
+            <AcornButton v-if="detail?.holdout_set_id" variant="secondary" size="sm">
+              <a :href="link(href({ set: detail.holdout_set_id, tab: 'sets' }))" @click="followSet($event, detail.holdout_set_id)">View held-out questions</a>
+            </AcornButton>
             <AcornText v-if="detailNotice" size="sm" role="status"><p>{{ detailNotice }}</p></AcornText>
           </AcornContentSection>
           <EvaluationSetEditor v-if="detail" ref="setEditor" :key="`${detail.id}:${editorRevision}`" :repository="repository" :set="detail"
