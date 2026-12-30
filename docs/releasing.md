@@ -107,8 +107,8 @@ Published as [`docs/compatibility.md`](compatibility.md). In short:
   last check fails, an applied migration declares `backward_compatible = False`, or a table has fewer rows after the
   upgrade. Baselines are derived by Core itself: the last stable, the previous rc and the latest five published
   alphas/dev builds, plus the reference deployment's actual pin when the optional `REFERENCE_PIN_READ_TOKEN` secret
-  is configured (see the header of `release-cut.yml`). The rehearsal downloads every baseline's assets before any database work and
-  verifies each against its manifest hashes.
+  is configured (see the header of `release-cut.yml`) and that pin is older than the candidate. The rehearsal
+  downloads every baseline's assets before any database work and verifies each against its manifest hashes.
 - **Full e2e suite:** Release cut calls `stack-e2e-full.yml` on the installed candidate wheel for rc and stable, and
   tags only if it passed (evidence `e2e: passed` with its summary link). Its `web smoke` job is advisory.
 - **Evidence** (`scripts/release/evidence.py`): Release cut writes `release-evidence.json` into the annotated tag's
