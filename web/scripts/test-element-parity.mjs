@@ -65,7 +65,11 @@ async function advancedChat(page) {
         return result;
       },
       async models() {
-        return ["basic", "reasoning"].map(id => ({ id, name: id === "basic" ? "Basic" : "Reasoning", reasoningEfforts: [] }));
+        return [
+          { id: "basic", name: "Basic", reasoningEfforts: [] },
+          { id: "reasoning", name: "Reasoning", reasoningEfforts: [] },
+          { id: "locked", name: "Locked", reasoningEfforts: [], disabledReason: "No provider key" },
+        ];
       },
       files: {
         async policy() { return { maxCount: 3, maxBytes: 2048 }; },
@@ -87,8 +91,11 @@ async function advancedChat(page) {
   });
   const button = name => page.getByRole("button", { name, exact: true });
   await button("Model: Basic").click();
-  await page.getByRole("menuitem", { name: /^Model:/ }).click();
-  await page.getByRole("menuitemradio", { name: "Reasoning", exact: true }).click();
+  await button("Model Basic").click();
+  await expect(page.getByRole("option", { name: "Reasoning", exact: true })).toBeVisible();
+  await expect(page.getByRole("option", { name: "Locked", exact: true })).toHaveCount(0);
+  await page.getByRole("option", { name: "Reasoning", exact: true }).click();
+  await page.keyboard.press("Escape");
   await button("Add to message").click();
   await page.getByRole("menuitem", { name: "Attach files", exact: true }).click();
   const [picker] = await Promise.all([page.waitForEvent("filechooser"), button("Choose files").click()]);

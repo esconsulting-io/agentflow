@@ -147,9 +147,7 @@ test('one submitted model checkpoint stays attached to the affected turn', async
   setCreationModels(wire.base.core.state, [standard, fast]);
   Object.assign(wire.base.core.roots[0]!, { llm_config: { model: 'standard-model' } });
   await open();
-  await page.getByRole('button', { name: /^Model:/ }).click();
-  await page.getByRole('menuitem', { name: /^Model:/ }).click();
-  await page.getByRole('menuitemradio', { name: 'Fast model', exact: true }).click();
+  await chooseModel(page, 'Fast model');
   await expect(eventRow(page, 'Next message will use Fast model.')).toBeVisible();
   await input(page).fill('Summarize the release decision');
   await input(page).press('Enter');
@@ -166,14 +164,16 @@ test('one submitted model checkpoint stays attached to the affected turn', async
 
 async function chooseModel(page: Page, name: string) {
   await page.getByRole('button', { name: /^Model:/ }).click();
-  await page.getByRole('menuitem', { name: /^Model:/ }).click();
-  await page.getByRole('menuitemradio', { name, exact: true }).click();
+  await page.getByRole('button', { name: /^Model / }).click();
+  await page.getByRole('option', { name, exact: true }).click();
+  await page.keyboard.press('Escape');
 }
 
 async function chooseReasoning(page: Page, name: string) {
   await page.getByRole('button', { name: /^Model:/ }).click();
-  await page.getByRole('menuitem', { name: /^Effort:/ }).click();
-  await page.getByRole('menuitemradio', { name, exact: true }).click();
+  await page.getByRole('slider', { name: 'Reasoning effort' }).press('End');
+  await expect(page.getByRole('slider', { name: 'Reasoning effort' })).toHaveAttribute('aria-valuetext', name);
+  await page.keyboard.press('Escape');
 }
 
 const agentCheckpoint = 'Agent changed from SDK Coordinator to Release reviewer.';

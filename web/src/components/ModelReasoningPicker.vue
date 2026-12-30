@@ -17,7 +17,7 @@ const reasoning = defineModel<string>("reasoning", { required: true });
 const picker = ref<AcornModelPickerRef | null>(null);
 const noticeId = useId();
 const key = (value: string) => `choice:${value}`;
-const choices = computed(() => props.choices.map(choice => {
+const choices = computed(() => props.choices.filter(choice => !choice.disabled).map(choice => {
   const needsReasoning = choice.value === model.value && props.reasoningChoices.length > 0 && !reasoning.value;
   return {
     ...choice,
@@ -27,7 +27,11 @@ const choices = computed(() => props.choices.map(choice => {
   };
 }));
 const pickerValue = computed<string | null>({
-  get: () => choices.value.some(choice => choice.value === key(model.value)) ? key(model.value) : null,
+  get: () => {
+    const selected = props.choices.find(choice => choice.value === model.value);
+    if (!selected) return null;
+    return selected.disabled ? selected.label : key(selected.value);
+  },
   set: value => { model.value = value?.slice("choice:".length) ?? ""; },
 });
 
@@ -66,7 +70,7 @@ function chooseReasoning(event: CustomEvent<ModelPickerSettingChangeRequestDetai
   <fieldset data-acorn-fieldset :disabled="disabled" :aria-describedby="notice ? noticeId : undefined">
     <legend class="sr-only">{{ label ?? "Candidate model and reasoning" }}</legend>
     <AcornFormField :label="label ?? 'Model and reasoning'">
-      <AcornModelPicker ref="picker" :options="choices" :value="pickerValue" show-unavailable-models
+      <AcornModelPicker presentation="menu" ref="picker" :options="choices" :value="pickerValue"
         :reasoning-effort-options="reasoningChoices" :reasoning-effort="reasoning || null"
         @model-picker-change-request="chooseModel" @model-picker-reasoning-effort-change-request="chooseReasoning" />
     </AcornFormField>

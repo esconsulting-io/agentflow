@@ -10,7 +10,7 @@ import { parseTenantSettingsResponse } from "./responses/settings.ts";
 import { principalId, isTenantAdminScope, tokenGrants } from "./agents/grant.ts";
 import { isLocalSession } from "./local-session.ts";
 import { coreSession, type WorkspaceSession } from "./core-session.ts";
-import { reservedTopicId, TaggingModelConflict, TopicsAccessError, TopicsRequestError, type TaggingModel, type TopicsRepository } from "./conversation-topics.ts";
+import { reservedTopicId, TaggingModelConflict, TopicsAccessError, TopicsRequestError, type TopicsRepository } from "./conversation-topics.ts";
 import { tenantHeader } from "./standalone-access.ts";
 import type { AuthorizedTenant } from "./sdk-tenant-access.ts";
 
@@ -72,14 +72,12 @@ export function createSdkTopicsRepository(client: WorkspaceSession, verifiedTena
       if (!Object.hasOwn(config.helper_models, helper)) throw new Error("The tagging model is unavailable.");
       const saved = config.helper_models[helper] ?? null;
       const available = new Set(config.available_chat_models);
-      const options = new Map<string, TaggingModel["options"][number]>();
-      for (const model of [...catalog.byo_credential_models, ...catalog.agentflow_catalog_models]) {
-        if (model.id === saved || (available.has(model.id) && model.supports_json_schema_response_format)) {
-          options.set(model.id, { id: model.id, name: model.name, provider: model.provider ?? undefined });
-        }
-      }
-      if (saved && !options.has(saved)) options.set(saved, { id: saved, name: saved });
-      return { saved, options: [...options.values()].sort((left, right) => left.name.localeCompare(right.name)) };
+      const models = config.mode === "platform" ? catalog.agentflow_catalog_models : catalog.byo_credential_models;
+      const options = models
+        .filter(model => available.has(model.id) && model.available && model.provider_accessible !== false && model.supports_json_schema_response_format)
+        .map(({ id, name, provider }) => ({ id, name, provider: provider ?? undefined }))
+        .sort((left, right) => left.name.localeCompare(right.name));
+      return { saved, options };
     }),
     saveModel: (model, expected, signal) => withTenant(signal, async request => {
       const config = parseLlmAdminConfigurationList((await getLlmConfigurationsApiV1LlmConfigGet(request())).data);

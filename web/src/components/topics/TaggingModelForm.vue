@@ -5,15 +5,16 @@ import { TaggingModelConflict, TopicsAccessError, type TaggingModel, type Topics
 import { readFailure, retryRead } from "../../lib/read-recovery";
 import { AcornText } from "../AcornTypography";
 import LoadingStatus from "../LoadingStatus.vue";
+import { withSavedModel } from "../../lib/model-display";
 import ModelPickerField from "../ModelPickerField.vue";
 
 const props = withDefaults(defineProps<{ repository?: TopicsRepository; active?: boolean; layout?: "vertical" | "horizontal" }>(), { active: true, layout: "vertical" });
 const model = shallowRef<TaggingModel | null>(null);
 const noModel = "none";
-const modelOptions = computed(() => [
+const modelOptions = computed(() => withSavedModel(model.value?.saved, [
   { value: noModel, label: "No model configured" },
   ...(model.value?.options ?? []).map(({ id, name, provider }) => ({ value: id, model: id, label: name, provider })),
-]);
+]));
 const choice = ref(noModel), error = ref(""), notice = ref("");
 const selectedModel = computed(() => choice.value === noModel ? null : choice.value);
 const denied = ref(false), busy = ref(false), uncertain = ref(false);
