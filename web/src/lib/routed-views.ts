@@ -6499,6 +6499,7 @@ export const routedViews = {
             placement: 'chat-composer-button-group',
             selection: 'next-message',
             groups: 'provider',
+            availability: 'selectable-only',
             search: 'model-name',
           },
         },

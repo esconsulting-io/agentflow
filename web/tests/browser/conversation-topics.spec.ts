@@ -464,14 +464,15 @@ test("topic rejection retains fields and failed catalog readback offers a read-o
 
 test("inline tagging model saves only the conversation topics helper and can clear it", async ({ page, context }) => {
   const api = await openTopics(page, context);
+  api.model.config.helper_models.conversation_topics = "openai/chat-vision";
   await openConfiguration(page);
   const tagging = page.getByRole("region", { name: "Conversation tagging", exact: true });
   const picker = tagging.getByRole("button", { name: "Tagging model", exact: true });
-  await expect(picker).toContainText("No model configured");
+  await expect(picker).toHaveAccessibleDescription(/chat-vision.*Unavailable/);
   await picker.click();
   const choices = page.getByRole("listbox");
   await expect(choices.getByRole("option", { name: "Beta chat" })).toHaveCount(0);
-  await expect(choices.getByRole("option", { name: "Vision chat" })).toHaveCount(0);
+  await expect(choices.getByRole("option", { name: /Vision chat|chat-vision/ })).toHaveCount(0);
   await choices.getByRole("group", { name: "OpenAI", exact: true }).getByRole("option", { name: "Alpha chat" }).click();
   await limit(page).fill("31");
   await openCatalog(page);

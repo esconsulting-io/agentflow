@@ -247,6 +247,7 @@ test('the Acorn Composer submits the accepted upload and chosen model through th
  setCreationModels(wire.base.core.state, [
   { ...modelInfo('model-ready', { name: 'Ready model' }), provider: 'openai' },
   modelInfo('model-default', { name: 'Agent default model' }),
+  modelInfo('openai/gpt-5.5-pro', { name: 'GPT-5.5 Pro', providerAccessible: false }),
  ]);
  const { close } = await connectLiveChat(context, page, wire);
  cleanup.push(close);
@@ -254,10 +255,12 @@ test('the Acorn Composer submits the accepted upload and chosen model through th
  await expect(page.getByText('My saved answer', { exact: true })).toBeVisible();
  const modelPicker = page.locator('acorn-model-picker');
  await modelPicker.getByRole('button', { name: 'Model: Agent default model', exact: true }).click();
- await page.getByRole('menuitem', { name: /^Model:/ }).click();
- const readyOption = page.getByRole('menuitemradio', { name: 'Ready model', exact: true });
- await expect(readyOption.locator('svg use')).toHaveAttribute('href', /#openai$/);
+ await page.getByRole('button', { name: /^Model / }).click();
+ const readyOption = page.getByRole('option', { name: 'Ready model', exact: true });
+ await expect(page.getByRole('option', { name: /GPT-5.5 Pro/ })).toHaveCount(0);
+ await expect(readyOption.locator('svg use[href$="#openai"]')).toBeVisible();
  await readyOption.click();
+ await page.keyboard.press('Escape');
  await expect(page.getByRole('button', { name: 'Model: Ready model', exact: true }).locator('acorn-model-chip svg')).toBeVisible();
  await page.getByRole('button', { name: 'Add to message', exact: true }).click();
  const chooser = await openChatAttachmentFileChooser(page);
@@ -581,9 +584,11 @@ test('Chat identifies an unavailable agent default and requires an available mod
  expect(wire.calls.filter(call => call.method === 'POST' && call.path.endsWith('/chat'))).toHaveLength(0);
 
  await model.click();
- await page.getByRole('menuitem', { name: /^Model:/ }).click();
- await expect(page.getByRole('menuitemradio', { name: 'configured-model', exact: true })).toBeDisabled();
- await page.getByRole('menuitemradio', { name: 'Ready model', exact: true }).click();
+ await page.getByRole('button', { name: /^Model / }).click();
+ await expect(page.getByRole("option", { name: "Ready model", exact: true })).toBeVisible();
+ await expect(page.getByRole('option', { name: 'configured-model', exact: true })).toHaveCount(0);
+ await page.getByRole('option', { name: 'Ready model', exact: true }).click();
+ await page.keyboard.press('Escape');
  await expect(editor).toHaveText('Keep this draft while choosing a model');
  await expect(send).toBeEnabled();
  await expect(reason).toHaveCount(0);
@@ -656,27 +661,24 @@ test('Chat model choices use provider headings and the selected control shows th
 
  const picker = page.getByRole('button', { name: /^Model:/ });
  await expect(picker).toHaveAccessibleName('Model: OpenAI - GPT-5.4 Mini');
- const rawChoices = await page.locator('acorn-model-picker').filter({ has: picker }).evaluate((element: ModelPickerElement) =>
-  element.options.map(({ value, label, group }) => [value, label, group]));
- expect(rawChoices).toEqual([
-  [direct, 'GPT-5.4 mini', undefined],
-  [routed, 'GPT-5.4 mini', undefined],
-  ['openai/gpt-5.4-nano', 'GPT-5.4 nano', undefined],
- ]);
  await picker.click();
- await page.getByRole('menuitem', { name: 'Model: OpenAI - GPT-5.4 Mini', exact: true }).click();
- const mini = page.getByRole('menuitemradio', { name: 'GPT-5.4 Mini', exact: true });
+ await page.getByRole('button', { name: /^Model / }).click();
+ const mini = page.getByRole('option', { name: /GPT-5.4 Mini$/ });
  await expect(mini).toHaveCount(2);
- await expect(mini.first()).toHaveAccessibleDescription('OpenAI');
- await expect(mini.last()).toHaveAccessibleDescription('OpenRouter');
- const search = page.getByRole('searchbox', { name: 'Search models', exact: true });
+ await expect(page.getByRole('group', { name: 'OpenAI', exact: true }).getByRole('option', { name: /GPT-5.4 Mini$/ })).toHaveAttribute('aria-selected', 'true');
+ await expect(page.getByRole('group', { name: 'OpenRouter', exact: true }).getByRole('option', { name: /GPT-5.4 Mini$/ })).toBeVisible();
+ const search = page.getByRole('combobox', { name: 'Search models', exact: true });
  await search.fill('OpenRouter');
  await expect(mini).toHaveCount(1);
  await mini.click();
+ await page.keyboard.press('Escape');
  await expect(picker).toHaveAccessibleName('Model: OpenRouter - GPT-5.4 Mini');
  await page.setViewportSize({ width: 390, height: 844 });
- const selected = picker.locator('[data-acorn-badge-label]');
- await expect.poll(() => selected.evaluate(label => label.scrollWidth <= label.clientWidth)).toBe(true);
+ await picker.click();
+ await page.getByRole('button', { name: /^Model / }).click();
+ await expect(page.getByRole('group', { name: 'OpenRouter', exact: true }).getByRole('option', { selected: true })).toBeInViewport();
+ await page.keyboard.press('Escape');
+ await page.keyboard.press('Escape');
  await expect(page.getByText('Next message will use OpenRouter - GPT-5.4 Mini.', { exact: true })).toBeVisible();
 
  await message(page).fill('Summarize the remaining project tasks.');
@@ -692,6 +694,7 @@ test('Acorn uses one provider heading for authored and inferred model groups', a
  await expect(page.getByRole('button', { name: 'Model: Ready model', exact: true })).toBeVisible();
  await page.evaluate(() => {
   const modelPicker = document.createElement('acorn-model-picker') as ModelPickerElement;
+  modelPicker.presentation = 'menu';
   modelPicker.id = 'provider-group-picker-test';
   modelPicker.options = [
    { value: 'automatic', label: 'Automatic', model: null },
@@ -731,10 +734,14 @@ test('Chat keeps a duplicate model route readable on a phone', async ({ context,
  cleanup.push(close);
  await page.setViewportSize({ width: 390, height: 844 });
  const picker = page.getByRole('button', { name: /^Model:/ });
- await expect(picker).toHaveAccessibleName(`Model: ${name} · ${first}`);
- const label = picker.locator('[data-acorn-badge-label]');
- await expect.poll(() => label.evaluate(node => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight)).toBe(true);
+ await expect(picker).toHaveAccessibleName(`Model: ${first} · ${name}`);
  await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeInViewport();
+ await picker.click();
+ await page.getByRole('button', { name: /^Model / }).click();
+ const selected = page.getByRole('option', { name: `${first} · ${name}`, selected: true });
+ await expect(selected).toBeInViewport();
+ await expect(page.getByRole('option', { name: `${second} · ${name}`, selected: false })).toBeVisible();
+ await expect(selected.locator('[data-acorn-combobox-label]')).toHaveText(`${first} · ${name}`);
 });
 
 test('Chat places a model change divider before its next message and restores it on reload', async ({ context, page }) => {
@@ -754,8 +761,9 @@ test('Chat places a model change divider before its next message and restores it
   .filter({ hasText: 'Model changed from Standard model to Fast model.' });
  async function chooseModel(name: string) {
   await picker.click();
-  await page.getByRole('menuitem', { name: /^Model:/ }).click();
-  await page.getByRole('menuitemradio', { name, exact: true }).click();
+  await page.getByRole('button', { name: /^Model / }).click();
+  await page.getByRole('option', { name, exact: true }).click();
+  await page.keyboard.press('Escape');
  }
  const preview = page.getByText('Next message will use Fast model.', { exact: true });
  await chooseModel('Fast model');
@@ -937,7 +945,7 @@ test('Chat keeps a long model name from wrapping the compact composer toolbar', 
   return new Set(boxes.map(box => box && Math.round(box.y + box.height / 2))).size;
  }).toBe(1);
  await model.press('Enter');
- await expect(composer.getByRole('menuitem', { name: /^Model:/ })).toBeVisible();
+ await expect(composer.getByRole('button', { name: /^Model / })).toBeVisible();
  await page.keyboard.press('Escape');
  await expect(model).toBeFocused();
 });
@@ -964,8 +972,7 @@ test('switching agents clears reasoning for the old default model', async ({ con
  await page.getByRole('option', { name: 'Alternate agent', exact: true }).click();
  await expect(model).toHaveText(/Reasoning model/);
  await model.click();
- await page.getByRole('menuitem', { name: /^Effort:/ }).click();
- await page.getByRole('menuitemradio', { name: 'High', exact: true }).click();
+ await page.getByRole('slider', { name: 'Reasoning effort' }).press('End');
  await expect(model).toHaveText(/High/);
  await page.keyboard.press('Escape');
  await agent.click();

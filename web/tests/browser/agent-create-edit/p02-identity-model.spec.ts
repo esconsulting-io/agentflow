@@ -284,9 +284,9 @@ test("sdk/config.agents.configure.default-model", async ({ browser }) => {
 
 test("sdk/config.agents.configure.unavailable-model", async ({ browser }) => {
   const cases = [
-    { title: "no longer in the catalogue", saved: "model-retired", shown: "model-retired", why: "No longer in the model catalogue" },
-    { title: "listed but unavailable", saved: "model-disabled", shown: "Disabled model", why: "Not enabled for this workspace" },
-    { title: "listed but not accessible through the provider", saved: "model-locked", shown: "Locked model", why: "No provider key" },
+    { title: "no longer in the catalogue", saved: "model-retired", shown: "model-retired" },
+    { title: "listed but unavailable", saved: "model-disabled", shown: "Disabled model" },
+    { title: "listed but not accessible through the provider", saved: "model-locked", shown: "Locked model" },
   ];
   for (const item of cases) {
     const { context, page } = await another(browser);
@@ -294,10 +294,10 @@ test("sdk/config.agents.configure.unavailable-model", async ({ browser }) => {
       const api = await openEdit(page, context, withModels([ready, disabledModel, locked], item.saved));
       // The saved model stays selected; it is not swapped for an available one.
       await expect(modelSelectionLabel(modelField(page)), item.title).toHaveText(item.shown);
-      // It is listed as it is, disabled, with why it cannot be used.
       await openAgentModelMenu(page, "Model");
+      await expect(menuChoice(page, /^Ready model/)).toBeVisible();
       const current = menuChoice(page, new RegExp(`^${item.shown}`));
-      await expect(current, item.title).toBeDisabled();await expect(current, item.title).toContainText(item.why);
+      await expect(current, item.title).toHaveCount(0);
       await dismissModelMenu(page);
       const since = mark(api);
       await choose(page, "Reasoning effort", "Low");await saveRefused(page);
@@ -314,14 +314,14 @@ test("sdk/config.agents.configure.unavailable-model", async ({ browser }) => {
   }
 });
 
-test("a disabled duplicate model includes its availability explanation", async ({ page, context }) => {
+test("only the available provider is offered for duplicate model names", async ({ page, context }) => {
   const direct = { ...modelInfo("openai/gpt-5.4-mini", { name: "GPT-5.4 Mini" }), provider: "openai" };
   const routed = { ...modelInfo("openrouter/openai/gpt-5.4-mini", { name: "GPT-5.4 Mini", available: false }), provider: "openrouter" };
   await openEdit(page, context, withModels([direct, routed], direct.id));
   await openAgentModelMenu(page, "Model");
-  const choice = page.getByRole("menuitemradio", { name: "GPT-5.4 Mini", exact: true }).last();
-  await expect(choice).toBeDisabled();
-  await expect(choice).toHaveAccessibleDescription(/Not enabled for this workspace/);
+  const choice = page.getByRole("menuitemradio", { name: "GPT-5.4 Mini", exact: true });
+  await expect(choice).toHaveCount(1);
+  await expect(choice).toBeEnabled();
 });
 
 test("sdk/config.agents.configure.catalogue-unavailable", async ({ page, context, browser }) => {
@@ -349,7 +349,9 @@ test("sdk/config.agents.configure.catalogue-unavailable", async ({ page, context
     const none = await openEdit(second.page, second.context, withModels([disabledModel, locked], "model-disabled"));
     const from = mark(none);
     // Default has nothing to resolve to, so it is not offered.
-    await openAgentModelMenu(second.page, "Model");await expect(menuChoice(second.page, /^Disabled model/)).toBeVisible();await expect(menuChoice(second.page, /^Default/)).toHaveCount(0);await dismissModelMenu(second.page);
+    await modelField(second.page).click();
+    await expect(second.page.getByRole("menuitem", { name: /^Model:/ })).toBeDisabled();
+    await second.page.keyboard.press("Escape");
     await choose(second.page, "Reasoning effort", "Low");await saveRefused(second.page);
     await expect(main(second.page).getByRole("alert").filter({ hasText: "No model is available in this workspace. Enable a model before saving." }).first()).toBeVisible();
     expectNoWrites(none, from);expect(savedLlm(none).model).toBe("model-disabled");
@@ -363,22 +365,17 @@ test("sdk/config.agents.configure.model-picker.open", async ({ page, context }) 
   await expect(modelSelectionLabel(model)).toHaveText("Ready model");
   await expect(model).toHaveAccessibleName(/Ready model/);
   await openAgentModelMenu(page, "Model");
-  // The current model and the catalogue are listed; models that cannot run stay disabled, with the reason.
   await expect(menuChoice(page, /^Ready model/)).toHaveAttribute("aria-checked", "true");
   await expect(menuChoice(page, /^Ready model/).locator("[data-acorn-model-menu-icon] use")).toHaveAttribute("href", /#openai$/);
   for (const label of ["Default", "Other model"]) await expect(menuChoice(page, new RegExp(`^${label}`))).toBeVisible();
   await expect(menuChoice(page, /^Default/).locator("[data-acorn-model-menu-icon]")).toBeHidden();
-  await expect(menuChoice(page, /^Locked model/)).toBeDisabled();await expect(menuChoice(page, /^Locked model/)).toContainText("No provider key");
-  await expect(menuChoice(page, /^Disabled model/)).toBeDisabled();await expect(menuChoice(page, /^Disabled model/)).toContainText("Not enabled for this workspace");
+  await expect(menuChoice(page, /^Locked model/)).toHaveCount(0);
+  await expect(menuChoice(page, /^Disabled model/)).toHaveCount(0);
   // Filtering changes nothing until a model is chosen.
   await modelSearch(page).fill("oth");
   await expect(menuChoice(page, /^Other model/)).toBeVisible();await expect(menuChoice(page, /^Ready model/)).toHaveCount(0);
   await dismissModelMenu(page);
   await expect(modelSelectionLabel(model)).toHaveText("Ready model");await expect(status(page, "No unsaved changes")).toBeVisible();
-  // A disabled model cannot be chosen.
-  await openAgentModelMenu(page, "Model");
-  await menuChoice(page, /^Locked model/).click({ force: true });
-  await dismissModelMenu(page);await expect(modelSelectionLabel(model)).toHaveText("Ready model");await expect(status(page, "No unsaved changes")).toBeVisible();
   await chooseModel(page, "Other model");await expect(status(page, "Unsaved changes")).toBeVisible();
   expectNoWrites(api, since);
   expect(warnings).toEqual([]);

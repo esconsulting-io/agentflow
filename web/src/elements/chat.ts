@@ -42,7 +42,7 @@ export class AgentFlowChatElement extends HTMLElement {
     else proceed();
   }
   connectedCallback() {
-    this.dataset.acornModelPickerPresentation ??= "menu";
+    this.dataset.acornModelPickerPresentation = "panel";
     if (Object.hasOwn(this, "options")) {
       const options = this.options;
       Reflect.deleteProperty(this, "options");

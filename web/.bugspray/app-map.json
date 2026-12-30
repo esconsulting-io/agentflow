@@ -13210,6 +13210,7 @@
         "placement": "chat-composer-button-group",
         "selection": "next-message",
         "groups": "provider",
+        "availability": "selectable-only",
         "search": "model-name"
       },
       "declaredIn": "src/lib/routed-views.ts"

@@ -268,8 +268,8 @@ test('chat helpers explain an unavailable saved model on the closed picker', asy
   await expect(picker).toHaveAccessibleDescription(/workspace-retired.*Unavailable/);
   await picker.press('Enter');
   const unavailable = page.getByRole('option', { name: /^workspace-retired\b/ });
-  await expect(unavailable).toBeDisabled();
-  await expect(unavailable).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByRole('option', { name: 'Structured', exact: true })).toBeVisible();
+  await expect(unavailable).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(picker).toBeFocused();
   expect(wire.calls.filter(call => call.path.endsWith('/helper-models'))).toHaveLength(0);
@@ -279,7 +279,7 @@ test('chat helpers explain an unavailable saved model on the closed picker', asy
     document.addEventListener('model-picker-change-request', event => event.preventDefault(), { capture: true, once: true });
   });
   await replacement.click();
-  await expect(unavailable).toHaveAttribute('aria-selected', 'true');
+  await expect(picker).toHaveAccessibleDescription(/workspace-retired.*Unavailable/);
   await expect(replacement).toHaveAttribute('aria-selected', 'false');
   expect(wire.calls.filter(call => call.path.endsWith('/helper-models'))).toHaveLength(0);
   await replacement.click();

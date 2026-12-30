@@ -50,7 +50,7 @@ function choose(event: CustomEvent<ModelPickerChangeRequestDetail>) {
 
 <template>
   <AcornFormField :layout="layout" :label="label" :help-text="helpText" :error-message="errorMessage">
-    <AcornModelPicker :options="options" :value="key(value)" show-unavailable-models @model-picker-change-request="choose">
+    <AcornModelPicker :options="options" :value="key(value)" @model-picker-change-request="choose">
       <AcornCombobox search="local" :size="size" :status="status" :status-message="statusMessage" :empty-message="emptyMessage">
         <button :id="controlId" ref="trigger" type="button" data-acorn-combobox-control :aria-label="triggerLabel ?? label"
           :aria-describedby="[!omitSelectionDescription && selectedId, $slots.description && descriptionId].filter(Boolean).join(' ') || undefined"

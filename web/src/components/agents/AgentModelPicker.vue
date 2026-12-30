@@ -20,7 +20,8 @@ const errorId = useId();
 const picker = ref<AcornModelPickerRef | null>(null);
 const modelKey = (value: string) => `model:${value}`;
 const effortKey = (value: string) => `effort:${value}`;
-const options = computed(() => props.models.map(choice => ({ ...choice, value: modelKey(choice.value), model: choice.model ?? null })));
+const selected = computed(() => props.models.find(choice => choice.value === props.model));
+const options = computed(() => props.models.filter(choice => !choice.disabled).map(choice => ({ ...choice, value: modelKey(choice.value), model: choice.model ?? null })));
 const efforts = computed(() => props.efforts.map(choice => ({ ...choice, value: effortKey(choice.value) })));
 
 watchPostEffect(() => {
@@ -67,10 +68,10 @@ function request(setting: "model" | "reasoningEffort", event: CustomEvent<ModelP
     </div>
     <AcornModelPicker
       ref="picker"
+      presentation="menu"
       data-agent-model-picker
-      show-unavailable-models
       :options="options"
-      :value="modelKey(model)"
+      :value="selected?.disabled ? selected.label : modelKey(model)"
       :loading-message="loadingMessage ?? ''"
       :reasoning-effort-options="efforts"
       :reasoning-effort="effortKey(reasoning)"

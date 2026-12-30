@@ -15,7 +15,7 @@ import EvaluationConfirmation from "./EvaluationConfirmation.vue";
 import ModelReasoningPicker from "../../ModelReasoningPicker.vue";
 import EvaluationQuestionSetPicker from "./EvaluationQuestionSetPicker.vue";
 import { effortLabel } from "../../../lib/agents/reasoning";
-import { formatModelName, type ModelChoice } from "../../../lib/model-display";
+import { formatModelName, withSavedModel } from "../../../lib/model-display";
 import EvaluationSelect from "./EvaluationSelect.vue";
 import { attempts, evaluationRunNameLimit, hasDistinctCandidates, makeReasoning, reasoningChoice, validCap, validInput } from "../../../lib/evaluations/state";
 import type { Attempt, EvaluationsRepository, MonthlyBudget, Preflight, QuestionSet, Reasoning, Report, Run, RunInput, SetupOptions } from "../../../lib/evaluations/contracts";
@@ -154,10 +154,6 @@ const lifetime = new AbortController();
 const unconfirmedLaunches = ref(new Map<string, string>());
 const choose = (value: string, choices: { value: string; label: string }[], savedLabel = value) =>
   value && !choices.some(choice => choice.value === value) ? [{ value, label: `${savedLabel} (saved)` }, ...choices] : choices;
-function withSavedModel(value: string, choices: ModelChoice[]): ModelChoice[] {
-  return value && !choices.some(choice => choice.value === value)
-    ? [{ value, label: value, labelSuffix: " (saved)", model: value }, ...choices] : choices;
-}
 const agentChoices = computed(() => choose(agent.value, [
   { value: "", label: "Choose an agent" },
   ...(available.value?.agents ?? []).map(item => ({ value: item.id, label: item.name })),

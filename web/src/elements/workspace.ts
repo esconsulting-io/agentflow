@@ -16,7 +16,7 @@ export class AgentFlowWorkspaceElement extends HTMLElement {
     this.#mount();
   }
   connectedCallback() {
-    this.dataset.acornModelPickerPresentation ??= "menu";
+    this.dataset.acornModelPickerPresentation = "panel";
     this.dataset.acornFilterChipPresentation ??= "dropdown";
     if (Object.hasOwn(this, "runtime")) {
       const runtime = this.runtime;

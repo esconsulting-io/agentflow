@@ -11,7 +11,7 @@ import { experimentResourceKinds } from "../../lib/experiments";
 
 import { reasoningChoice, reasoningChoiceLabel, reasoningFromChoice } from "../../lib/agents/reasoning";
 import ModelReasoningPicker from "../ModelReasoningPicker.vue";
-import { formatModelName, type ModelChoice } from "../../lib/model-display";
+import { formatModelName, withSavedModel } from "../../lib/model-display";
 const props = defineProps<{ experimentId?: string; compact?: boolean; candidate: ExperimentCandidate; repository: ExperimentsRepository; editable: boolean; busy: boolean }>();
 const emit = defineEmits<{ change: [overrides: AgentRuntimeOverrides | null, valid: boolean] }>();
 const details = shallowRef<ExperimentCandidateDetails | null>(null);
@@ -45,13 +45,10 @@ const reasoningOptions = computed(() => reasoningChoices.value.length ? [
 const displayReasoning = computed(() => reasoningChoice(props.candidate.overrides?.reasoning ?? props.candidate.runtimeDefaults?.reasoning ?? details.value?.runtime?.reasoning));
 const displayModelId = computed(() => model.value || initialModel.value);
 const displayModel = computed(() => displayModelId.value ? formatModelName(displayModelId.value, effective.value?.name) : "Agent default");
-const modelChoices = computed<ModelChoice[]>(() => [
+const modelChoices = computed(() => withSavedModel(model.value, [
   { value: "__default", label: "Agent default" },
-  ...(model.value && !options.value.some(item => item.id === model.value)
-    ? [{ value: model.value, model: model.value, label: model.value, disabled: true, disabledReason: "Unavailable" }]
-    : []),
   ...options.value.map(item => ({ value: item.id, model: item.id, label: item.name || item.id, provider: item.provider ?? undefined })),
-]);
+]));
 const controller = new AbortController();
 
 async function loadDetails() {

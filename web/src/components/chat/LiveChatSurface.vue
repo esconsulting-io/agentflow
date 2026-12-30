@@ -6,7 +6,7 @@ import { evalImproverId as defaultAgentId, reviewNextStep } from "../../lib/eval
 import { followReview } from "../../lib/evaluations/follow-review";
 import ChatEvaluationResults from "./ChatEvaluationResults.vue";
 import type { ChatArtifactRenderers, ChatRepository, ChatQuestionSetContext } from '@es-agentflow/acorn-ui-agentflow';
-import type { SplitLayoutElement } from '@es-agentflow/acorn-ui-elements';
+import { formatModelName, withModelLabels, type SplitLayoutElement } from '@es-agentflow/acorn-ui-elements';
 import '@es-agentflow/acorn-ui-agentflow/styles.css';
 import { holdStartupWhile } from '../../composables/startup-readiness';
 import { rendererKey } from '../../elements/host';
@@ -142,7 +142,28 @@ function focusedRepository(repository: ChatRepository): ChatRepository {
     },
   };
 }
-const chatRepository = welcome || createdAgentId ? evaluationRepository : props.repository;
+const source = welcome || createdAgentId ? evaluationRepository : props.repository;
+const listModels = source.models?.bind(source);
+const chatRepository: ChatRepository = !listModels ? source : {
+  ...source,
+  async models(signal) {
+    const models = await listModels(signal);
+    const choices = models.map(choice => ({
+      choice, model: choice.id, provider: choice.provider, label: formatModelName(choice.id, choice.name),
+    }));
+    const routes = new Map<string, typeof choices>();
+    for (const row of choices) {
+      const key = JSON.stringify([row.provider, row.label.toLowerCase()]);
+      const matches = routes.get(key);
+      if (matches) matches.push(row);
+      else routes.set(key, [row]);
+    }
+    for (const matches of routes.values()) {
+      if (matches.length > 1) for (const row of matches) row.label = `${row.model} · ${row.label}`;
+    }
+    return withModelLabels(choices).map(({ choice, label }) => ({ ...choice, name: label }));
+  },
+};
 const focusedChat = focusedRepository(chatRepository);
 const surface = ref<InstanceType<typeof AgentFlowConversation>>();
 holdStartupWhile(() => startupPending.value);

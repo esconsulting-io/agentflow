@@ -186,7 +186,6 @@ export interface ConfigRepository {
    * whatever the form starts from.
    */
   adoptFormBaseline(id: string, config: AgentConfig): void;
-  /** SDK: `models.list` — the runtime models the Model picker offers. A model that cannot run here is listed, not hidden. */
   configModels(signal: AbortSignal): Promise<ModelInfo[]>;
 }
 /** What `saveConfig` read back when the save was answered but the read does not show it: on WriteUnconfirmedError.observed. */
