@@ -215,7 +215,10 @@ class SandboxWorkerPool:
                         self._active_condition.notify_all()
             except Exception as exc:  # noqa: BLE001 - retry on the next request or health check
                 logger.warning(
-                    "Python reserve unavailable", event="sandbox.python.unavailable", data=exception_log_data(exc)
+                    "Python reserve unavailable",
+                    event="sandbox.python.unavailable",
+                    data=exception_log_data(exc),
+                    exc_info=True,
                 )
 
     def _drop_failed_spare(self) -> None:

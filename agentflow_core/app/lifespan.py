@@ -341,8 +341,8 @@ async def lifespan(app: FastAPI):
         else:
             logger.info(f"Background workers disabled (WORKER_MODE={worker_mode})")
 
-        if worker_mode in ("web", "both") and os.path.isdir(resolve_pyodide_dir()) and sugarbun_runtime_ready():
-            get_sandbox_worker_pool().prewarm()
+        if worker_mode in ("web", "both"):
+            await asyncio.to_thread(_prewarm_python)
 
         logger.info(f"Application startup complete (WORKER_MODE={worker_mode})")
 
@@ -448,6 +448,11 @@ async def _shutdown_application(app: FastAPI, application) -> None:
     await run_extension_shutdown_hooks(timeout_seconds=SHUTDOWN_TASK_TIMEOUT)
 
     logger.info("Application shutdown cleanup complete.")
+
+
+def _prewarm_python() -> None:
+    if os.path.isdir(resolve_pyodide_dir()) and sugarbun_runtime_ready():
+        get_sandbox_worker_pool().prewarm()
 
 
 def _check_customer_toolkit_sandbox(app: FastAPI) -> None:
