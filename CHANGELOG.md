@@ -33,6 +33,31 @@ The first public release. It contains:
   includes Slack's own reasons (field and message). A bot with `im:history` gets the App Home Messages tab, so people
   can DM it and reply to its DMs.
 
+## [0.31.0] - 2026-12-31
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.31.0 -->
+
+### What's Changed
+#### Other changes
+* Adopt Acorn 0.87.154 and verify the composer stays white on focus by @AndySwansburg in https://github.com/esconsulting-io/agentflow/pull/99
+* Make evaluation startup, retries and agent creation consistent by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/101
+* Release 0.30.0rc1 by @agentflow-release[bot] in https://github.com/esconsulting-io/agentflow/pull/100
+* Stream temporary history compaction progress during chat by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/102
+* Adopt Acorn 0.87.175 for inline compaction and summary controls by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/103
+* Keep evaluation reviews connected and confirm the selected setup by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/104
+* Keep workspace controls accessible after the Acorn 0.87.175 upgrade by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/105
+* Support embedded report exports, grouped record reviews and inline trends by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/107
+* Adopt Acorn 0.87.183 and Bugspray 0.5.11 for artifact readers and inline sources by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/110
+* Adopt Acorn 0.87.184 and Bugspray 0.5.12 and restore web reader checks by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/111
+* Embed AgentFlow workspace and chat in vanilla JS, React and Vue by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/112
+* Run workspace browser parity on manual release dispatches by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/113
+* Release 0.30.0 by @agentflow-release[bot] in https://github.com/esconsulting-io/agentflow/pull/114
+* Complete blind review and independent judge validation in Evaluations by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/115
+* Restore configuration labels in evaluation result tables and chat by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/116
+
+
+**Full Changelog**: https://github.com/esconsulting-io/agentflow/compare/v0.30.0...v0.31.0
+
 ## [0.32.0rc2] - 2026-12-30
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.32.0rc2 -->
