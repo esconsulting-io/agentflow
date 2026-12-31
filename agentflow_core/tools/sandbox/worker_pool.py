@@ -189,6 +189,7 @@ class SandboxWorkerPool:
             raise ValueError(f"SANDBOX_PYTHON_MEMORY_LIMIT_MB must be below {_WASM32_ADDRESS_SPACE_MB}")
         self._python_memory_limit_mb = python_memory_limit_mb
         self._python_startup_timeout = float(parse_env_int("SANDBOX_PYTHON_STARTUP_TIMEOUT_SECONDS", 60, minimum=1))
+        self._startup_lock = threading.Lock()
         self._refill = threading.Event()
         self._maintainer: threading.Thread | None = None
 
@@ -210,7 +211,7 @@ class SandboxWorkerPool:
                     if self._shutting_down:
                         return
                     self._drop_failed_spare()
-                    if self._spare is None and self._python_running < self._max_python_workers:
+                    if self._spare is None and self._python_running == 0:
                         self._spare = self._spawn_python_worker()
                         self._active_condition.notify_all()
             except Exception as exc:  # noqa: BLE001 - retry on the next request or health check
@@ -295,19 +296,30 @@ class SandboxWorkerPool:
                 raise RuntimeError("Sandbox worker pool is shutting down")
             if self._python_running >= self._max_python_workers:
                 raise RuntimeError("Python sandbox worker pool is at capacity")
-            self._drop_failed_spare()
-            worker = self._spare
-            self._spare = None
-            ready = worker is not None and worker.ready()
-            if worker is None:
-                worker = self._spawn_python_worker()
+            # Count callers waiting for startup against the cap. The producer only refills when idle.
             self._python_running += 1
             active = self._python_running
-            self._refill.set()
+        worker = None
+        ready = False
         running = None
         status = "startup_error"
         try:
-            worker.ensure_ready(timeout=startup_timeout)
+            deadline = start + startup_timeout
+            if not self._startup_lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
+                raise SandboxWorkerTimeoutError("Timed out waiting for Python sandbox initialization")
+            try:
+                # Adopt any in-flight prewarm. Only the lock owner can start another interpreter.
+                with self._active_condition:
+                    self._drop_failed_spare()
+                    worker = self._spare
+                    self._spare = None
+                if worker is None:
+                    worker = self._spawn_python_worker()
+                else:
+                    ready = worker.ready()
+                worker.ensure_ready(timeout=max(0.0, deadline - time.monotonic()))
+            finally:
+                self._startup_lock.release()
             running = time.monotonic()
             status = "execution_error"
             result = worker.run_python(params=params, timeout=timeout)
@@ -317,11 +329,13 @@ class SandboxWorkerPool:
             end = time.monotonic()
             memory = _container_memory_mib()
             try:
-                worker.discard()
+                if worker is not None:
+                    worker.discard()
             finally:
                 with self._active_condition:
                     self._python_running -= 1
-                    self._refill.set()
+                    if self._python_running == 0:
+                        self._refill.set()
                     self._active_condition.notify_all()
             logger.info(
                 "Python sandbox execution",
