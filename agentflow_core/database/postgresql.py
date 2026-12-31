@@ -80,7 +80,7 @@ class PostgreSQLSessionPool:
 
             # Tables come from Alembic migrations only, never SQLAlchemy auto-creation, so the two cannot conflict.
 
-            logger.info(
+            logger.debug(
                 "PostgreSQL database initialized successfully "
                 f"(pool_size={self.config.pool_size}, max_overflow={self.config.max_overflow}, "
                 f"pool_timeout={self.config.pool_timeout}, pool_recycle={self.config.pool_recycle}, "
@@ -104,4 +104,4 @@ class PostgreSQLSessionPool:
             await self.engine.dispose()
             self.engine = None
             self._async_session_factory = None
-            logger.info("PostgreSQL database connection closed")
+            logger.debug("PostgreSQL database connection closed", event="database.pool.closed")

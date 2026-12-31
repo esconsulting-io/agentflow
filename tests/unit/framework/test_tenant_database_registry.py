@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 
 import pytest
 
+from agentflow_core.database.base import DatabaseConfig
 from agentflow_core.database.connection import close_database, use_tenant_database_registry_for_testing
 from agentflow_core.database.errors import DatabaseBusyError
+from agentflow_core.database.postgresql import PostgreSQLSessionPool
 import agentflow_core.database.tenant_registry as tenant_registry_module
 from agentflow_core.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
 from agentflow_core.utils.async_tasks import fire_and_forget
@@ -239,7 +242,7 @@ async def test_failure_after_publication_removes_and_closes_tenant_database(monk
 
     # Database fixture teardown shares this logger and must run after fault injection ends.
     with monkeypatch.context() as logging_failure:
-        logging_failure.setattr(tenant_registry_module.logger, "info", fail_after_publication)
+        logging_failure.setattr(tenant_registry_module.logger, "debug", fail_after_publication)
         with pytest.raises(RuntimeError, match="logging failed"):
             await registry.get_or_create("acme")
 
@@ -387,6 +390,39 @@ async def test_stale_session_factory_retries_when_replacement_is_evicted(monkeyp
     assert len(created) == 3
     assert registry.instances["acme"] is created[2]
     await registry.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_pool_replacement_is_debug_only_but_shutdown_is_visible(caplog, monkeypatch) -> None:
+    # Exercise the real lazy engines without a fleet schema probe or a network connection.
+    monkeypatch.setenv("TENANT", "acme")
+    config = DatabaseConfig(database_type="postgresql", connection_string="postgresql+asyncpg://localhost/test")
+    registry = TenantDatabaseRegistry(
+        create_database=lambda _: PostgreSQLSessionPool(config), max_instances=1, settings=_settings()
+    )
+    logger = tenant_registry_module.logger.logger
+    monkeypatch.setattr(logger, "handlers", [caplog.handler])
+    with caplog.at_level(logging.DEBUG, logger=logger.name):
+        try:
+            first = await registry.get_or_create("acme")
+            async with first.async_session_factory():
+                pass
+            await registry.get_or_create("globex")
+        finally:
+            await registry.shutdown()
+
+    levels = {
+        (getattr(record, "event", None), getattr(record, "data", {}).get("reason"), record.levelno)
+        for record in caplog.records
+        if record.module in {"postgresql", "tenant_registry"}
+    }
+    assert levels == {
+        ("database.pool.initialized", None, logging.DEBUG),
+        ("database.pool.closed", None, logging.DEBUG),
+        ("database.registry.tenant_initialized", None, logging.DEBUG),
+        ("database.registry.tenant_disposed", "capacity", logging.DEBUG),
+        ("database.registry.tenant_disposed", "shutdown", logging.INFO),
+    }
 
 
 @pytest.mark.asyncio
