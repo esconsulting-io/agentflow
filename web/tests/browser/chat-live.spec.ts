@@ -955,11 +955,11 @@ test('switching agents clears reasoning for the old default model', async ({ con
  const root = wire.base.core.roots[0]!;
  Object.assign(root, { llm_config: { model: 'standard-model' } });
  const alternate = { ...root, id: '90000000-0000-4000-8000-000000000009', name: 'AlternateAgent', display_name: 'Alternate agent' };
- Object.assign(alternate, { can_be_chat_root: true, llm_config: { model: 'reasoning-model' } });
+ Object.assign(alternate, { can_be_chat_root: true, llm_config: { model: 'reasoning-model', reasoning: { mode: 'effort', effort: 'low' } } });
  wire.base.core.roots.push(alternate);
  setCreationModels(wire.base.core.state, [
   modelInfo('standard-model', { name: 'Standard model' }),
-  Object.assign(modelInfo('reasoning-model', { name: 'Reasoning model' }), { supported_reasoning_efforts: ['high'] }),
+  Object.assign(modelInfo('reasoning-model', { name: 'Reasoning model' }), { supported_reasoning_efforts: ['low', 'high'] }),
  ]);
  const { close } = await connectLiveChat(context, page, wire);
  cleanup.push(close);
@@ -970,15 +970,16 @@ test('switching agents clears reasoning for the old default model', async ({ con
  const model = page.getByRole('button', { name: /^Model:/ });
  await agent.click();
  await page.getByRole('option', { name: 'Alternate agent', exact: true }).click();
- await expect(model).toHaveText(/Reasoning model/);
+ await expect(model).toHaveAccessibleName(/Reasoning model.*Low/);
  await model.click();
  await page.getByRole('slider', { name: 'Reasoning effort' }).press('End');
  await expect(model).toHaveText(/High/);
+ await expect(page.getByRole('dialog', { name: 'Model and reasoning' }).getByText(/Change declined/)).toBeHidden();
  await page.keyboard.press('Escape');
  await agent.click();
  await page.getByRole('option', { name: 'SDK Coordinator', exact: true }).click();
  await expect(model).toHaveText(/Standard model/);
- await expect(model).not.toHaveText(/High/);
+ await expect(model).not.toHaveText(/High|Low/);
 
  const editor = message(page);
  await editor.fill('Review the project note');
@@ -986,7 +987,7 @@ test('switching agents clears reasoning for the old default model', async ({ con
  await expect(page.getByText('Hello from Core', { exact: true })).toBeVisible();
  const request = wire.calls.find(call => call.method === 'POST' && call.path.endsWith('/chat'));
  expect(request?.body).toMatchObject({ message: 'Review the project note' });
- expect(request?.body).not.toHaveProperty('reasoning_effort');
+ expect(request?.body).not.toHaveProperty('reasoning');
  expect(request?.body).not.toHaveProperty('model');
 });
 test('signed-in Chat loads real SDK history, sends a new conversation and reopens persisted responses',async({page,context})=>{

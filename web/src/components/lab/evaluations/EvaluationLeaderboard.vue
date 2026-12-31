@@ -227,9 +227,6 @@ function comparisonValue(value: Metric, base: Metric | undefined) {
                 <td data-acorn-table-numeric>
                   <div>{{ formatUsd(item.costPerAttempt) }}</div>
                   <AcornText v-if="costRatio(item)" size="sm" tone="secondary"><span>{{ costRatio(item) }}</span></AcornText>
-                  <AcornText v-if="baselineStats && item !== baselineStats && comparisonValue(item.report.cost, baselineStats.report.cost)" size="sm" tone="secondary">
-                    <span>{{ comparisonValue(item.report.cost, baselineStats.report.cost) }}</span>
-                  </AcornText>
                 </td>
                 <td data-acorn-table-numeric>
                   <div>{{ formatSeconds(item.latencyP50) }} / {{ formatSeconds(item.latencyP90) }}</div>

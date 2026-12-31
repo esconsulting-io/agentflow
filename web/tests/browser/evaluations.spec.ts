@@ -1492,9 +1492,13 @@ test("chart points open a quick view and full candidate details at desktop and p
   const question = panel.getByRole("button", { name: "What should I do on my first day?", exact: true });
   await question.click();
   const evidence = page.locator('acorn-panel[label="What should I do on my first day?"]');
-  await expect(evidence.getByRole("group", { name: "What should I do on my first day?", exact: true })).toBeFocused();
-  await page.keyboard.press("Tab");
-  await expect(evidence.getByRole("heading", { name: "What should I do on my first day?", exact: true })).toBeFocused();
+  const title = evidence.getByRole("heading", { name: "What should I do on my first day?", exact: true });
+  await expect(title).toBeVisible();
+  if (await title.evaluate(element => element.scrollWidth > element.clientWidth)) {
+    await expect(evidence.getByRole("group", { name: "What should I do on my first day?", exact: true })).toBeFocused();
+    await page.keyboard.press("Tab");
+  }
+  await expect(title).toBeFocused();
   await expect(question).toBeHidden();
   await evidence.getByRole("button", { name: "Back to question results" }).click();
   await expect(question).toBeFocused();
