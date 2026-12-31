@@ -33,6 +33,20 @@ The first public release. It contains:
   includes Slack's own reasons (field and message). A bot with `im:history` gets the App Home Messages tab, so people
   can DM it and reply to its DMs.
 
+## [0.32.0] - 2026-12-31
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.32.0 -->
+
+### What's Changed
+#### Other changes
+* Release 0.31.0rc1 by @agentflow-release[bot] in https://github.com/esconsulting-io/agentflow/pull/117
+* Hide unavailable models in web pickers and keep saved choices identifiable by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/118
+* Preserve model picker validation when reopening agent settings by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/119
+* Attach optional holdouts to evaluation question sets by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/120
+
+
+**Full Changelog**: https://github.com/esconsulting-io/agentflow/compare/v0.31.0...v0.32.0
+
 ## [0.31.0] - 2026-12-31
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.31.0 -->
