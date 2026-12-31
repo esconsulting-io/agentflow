@@ -117,6 +117,7 @@ async def render(
     start: int | None = None,
     *,
     topic: str | None = None,
+    view: str = "slides",
     pictures: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     payload = json.dumps({"document": document, "start": start}, ensure_ascii=False, allow_nan=False).encode()
@@ -132,6 +133,7 @@ async def render(
             "document": document,
             "start": start,
             "topic": topic,
+            "view": view,
             "pictures": pictures or {},
             "faces": [face.model_dump() for face in faces],
         },

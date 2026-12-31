@@ -4,7 +4,7 @@ import base64
 from functools import cache
 import json
 from statistics import fmean
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from xml.etree import ElementTree
 
 from pydantic import Field, ValidationError
@@ -18,8 +18,10 @@ from agentflow_core.attachments.markdown_render import fetch_image_bytes_concurr
 from agentflow_core.bundled.artifacts.deck.content import _ENGINE, read_preview, render, save_preview
 from agentflow_core.context.tool_context import get_tenant_id
 from agentflow_core.core_paths import BUNDLED_ROOT
+from agentflow_core.document_parsing.native_parser import run_native_parser_bytes
 from agentflow_core.exceptions import ToolError
 from agentflow_core.first_party.brand.media import MAX_BYTES, reference_pages
+from agentflow_core.knowledge.sources.slide_deck import render_reference
 
 
 def native_block(figure: dict[str, Any]) -> dict[str, Any]:
@@ -106,8 +108,8 @@ async def resolve_visuals(draft: dict[str, Any], conversation: str) -> dict[str,
 async def _pictures(images: dict[str, str], conversation: str) -> dict[str, tuple[str, str]]:
     if not images:
         return {}
-    if len(images) > 8:
-        raise AuthoredArtifactValidationError("At most eight distinct images per preview")
+    if len(images) > 24:
+        raise AuthoredArtifactValidationError("At most 24 distinct images per preview")
     files = await fetch_image_bytes_concurrent(
         set(images.values()),
         tenant=get_tenant_id(),
@@ -115,6 +117,8 @@ async def _pictures(images: dict[str, str], conversation: str) -> dict[str, tupl
         max_images=len(images),
         max_image_bytes=MAX_BYTES,
     )
+    if sum(map(len, files.values())) > 32_000_000:
+        raise AuthoredArtifactValidationError("Use at most 32 MB of images per presentation")
     pictures = {}
     for src, file in images.items():
         blob = files.get(file)
@@ -128,7 +132,11 @@ async def _pictures(images: dict[str, str], conversation: str) -> dict[str, tupl
 
 
 async def preview(
-    document: dict[str, Any], conversation: str, start: int, previous: dict[str, Any] | None = None
+    document: dict[str, Any],
+    conversation: str,
+    start: int,
+    previous: dict[str, Any] | None = None,
+    view: str = "slides",
 ) -> dict[str, Any]:
     draft = await AuthoredArtifactContent(conversation).prepare(
         "deck", {"title": "Preview", "document": document}, previous=previous
@@ -137,10 +145,15 @@ async def preview(
     slides = draft["document"]["slides"]
     if start > len(slides):
         raise AuthoredArtifactValidationError("Start exceeds the number of slides")
-    result = await render(draft["document"], start, pictures=pictures)
+    result = await render(draft["document"], start, pictures=pictures, view=view)
+    if view == "powerpoint":
+        pdf, _ = await render_reference(base64.b64decode(result.pop("powerpoint")))
+        numbers = list(range(start, min(start + 4, len(slides) + 1)))
+        pages = await run_native_parser_bytes("pdf_render", pdf, numbers=numbers, crop=None)
+        result["images"] = [base64.b64encode(page).decode() for page in pages]
     token = await save_preview(conversation, draft)
     return {
-        "pages": [s["id"] for s in slides[start - 1 : start + 3]],
+        "pages": [s["id"] for s in (slides if view == "overview" else slides[start - 1 : start + 3])],
         "total": len(slides),
         "preview_id": token,
         **result,
@@ -171,7 +184,8 @@ async def inspect_picture(src: str, conversation: str) -> dict[str, Any]:
         "Omit start to sample a reference across the deck, or specify start for consecutive slides. "
         "Inspect OPF with topic=index for schemas and manual sections, or topic=images for available files. "
         "Inspect a file with image_src=file:UUID. Use topic=icons or icon:NAME for Acorn vector shapes. "
-        "Render up to four slides from document or preview_id. Optionally patch that revision before "
+        "Render four slides from document or preview_id, view=overview for a contact sheet or "
+        "view=powerpoint for exported slides via LibreOffice. Optionally patch that revision before "
         "rendering. Publish the returned immutable preview_id in document instead of retyping slides."
     ),
     tags=["artifact"],
@@ -190,6 +204,7 @@ async def preview_presentation(
     preview_id: str | None = None,
     image_src: str | None = None,
     reference: str | None = None,
+    view: Literal["slides", "overview", "powerpoint"] = "slides",
     patch: ArtifactContentPatch | None = None,
     *,
     runtime: ToolRuntimeContext,
@@ -200,6 +215,7 @@ async def preview_presentation(
             not conversation
             or sum(v is not None for v in (document, preview_id, topic, image_src, reference)) != 1
             or (patch is not None and preview_id is None)
+            or (view == "overview" and (start is not None or (document is None and preview_id is None)))
         ):
             raise ValueError("Choose document, preview_id with optional patch, image_src, reference, or topic.")
         if reference is not None:
@@ -245,7 +261,7 @@ async def preview_presentation(
                 document = apply_artifact_content_patch(previous["document"], patch)
         if document is None:
             raise ValueError("Missing presentation document")
-        return await preview(document, conversation, 1 if start is None else start, previous)
+        return await preview(document, conversation, 1 if start is None else start, previous, view)
     except ValueError as exc:
         message = (
             str(exc.errors(include_input=False, include_context=False, include_url=False)[:3])

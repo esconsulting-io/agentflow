@@ -284,3 +284,36 @@ async def test_reference_style_excludes_hidden_slides_and_speaker_notes(tmp_path
         "fonts": ["Visible"],
         "colors": ["102030"],
     }
+
+
+async def test_contact_sheet_checks_overlapping_text_beyond_first_four_slides():
+    runtime = SimpleNamespace(conversation=SimpleNamespace(conversation_id="review"))
+    slides = [{"id": f"p{i}", "title": "Opening"} for i in range(4)]
+    box = {"x": 0.1, "y": 0.1, "width": 0.35, "height": 0.2}
+    slides.append({"id": "last", "shapes": [box, {**box, "text": "First"}, {**box, "text": "Second"}]})
+    result = await preview_presentation(document={"slides": slides}, view="overview", runtime=runtime)
+    assert result["pages"][-1] == "last" and len(result["images"]) == 1
+    assert [c for c in result["checks"] if "overlaps" in c["message"]] == [
+        {"slide": 5, "message": "slides.4.shapes.2 overlaps slides.4.shapes.1"}
+    ]
+
+
+async def test_powerpoint_proof_uses_exported_bytes_not_the_svg_preview(monkeypatch):
+    from io import BytesIO
+    from zipfile import ZipFile
+
+    from agentflow_core.bundled.tools.internal import preview_presentation as tool
+
+    async def inspect(raw):
+        with ZipFile(BytesIO(raw)) as pptx:
+            assert b"Proof slide" in pptx.read("ppt/slides/slide1.xml")
+        return b"pdf", {}
+
+    monkeypatch.setattr(tool, "render_reference", inspect)
+    monkeypatch.setattr(tool, "run_native_parser_bytes", AsyncMock(return_value=[b"office pixels"]))
+    runtime = SimpleNamespace(conversation=SimpleNamespace(conversation_id="proof"))
+    proof = await preview_presentation(
+        document={"slides": [{"id": "a", "title": "Proof slide"}]}, view="powerpoint", runtime=runtime
+    )
+    assert list(map(base64.b64decode, proof["images"])) == [b"office pixels"]
+    assert "powerpoint" not in proof

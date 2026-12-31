@@ -15,6 +15,7 @@
     "@expo-google-fonts/tinos": "0.4.2",
     "@openpresentation/gallery": "0.40.0",
     "@openpresentation/opf": "0.40.0",
+    "@openpresentation/opf-pptx": "0.40.0",
     "@openpresentation/opf-render": "0.40.0",
     "resvg-napi": "0.15.2",
     "sharp": "0.35.6"

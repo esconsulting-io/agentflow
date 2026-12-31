@@ -4,7 +4,7 @@ import { resolvePresentation, toPng } from '@openpresentation/opf-render';
 import { loadFonts } from '@openpresentation/opf-render/fonts-node';
 import { readFileSync } from 'node:fs';
 
-const { document, start, topic, pictures, faces = [] } = JSON.parse(readFileSync(0, 'utf8'));
+const { document, start, topic, view, pictures, faces = [] } = JSON.parse(readFileSync(0, 'utf8'));
 const catalogs = [gallery];
 
 async function reference(name) {
@@ -45,7 +45,11 @@ async function reference(name) {
 }
 
 function audit({ geometry, index }) {
-  const { items, width, height } = geometry;
+  const { width, height } = geometry;
+  const items = [
+    ...geometry.items,
+    ...(geometry.overlayShapes ?? []).filter((item) => item.text && !item.payload.hidden),
+  ];
   const warnings = [];
   for (const [i, { path, box: a, text }] of items.entries()) {
     if (!a) continue;
@@ -65,6 +69,33 @@ function audit({ geometry, index }) {
   return warnings.map((message) => ({ slide: index + 1, message }));
 }
 
+async function overview(doc, options) {
+  const { default: sharp } = await import('sharp');
+  const tiles = [];
+  const columns = Math.min(doc.slides.length, Math.ceil(Math.sqrt(doc.slides.length)));
+  const w = Math.min(480, Math.floor(1920 / columns));
+  const h = Math.round((w * options.height) / options.width);
+  for (let i = 0; i < doc.slides.length; i++) {
+    const png = await toPng(doc, i + 1, { ...options.render, scale: w / options.width });
+    tiles.push({
+      input: Buffer.from(png),
+      left: (i % columns) * (w + 6),
+      top: Math.floor(i / columns) * (h + 6),
+    });
+  }
+  return sharp({
+    create: {
+      width: columns * (w + 6),
+      height: Math.ceil(tiles.length / columns) * (h + 6),
+      channels: 3,
+      background: '#D5D8DD',
+    },
+  })
+    .composite(tiles)
+    .png()
+    .toBuffer();
+}
+
 async function run() {
   if (topic) return reference(topic);
   const result = validate(document, { catalogs });
@@ -81,7 +112,11 @@ async function run() {
     key === 'src' && Object.hasOwn(pictures, value) ? pictures[value] : value,
   );
   const fonts = await loadFonts({
-    faces: faces.map((face) => ({ ...face, data: Buffer.from(face.data, 'base64') })),
+    faces: faces.map((face) => ({
+      ...face,
+      license: 'tenant-editable',
+      data: Buffer.from(face.data, 'base64'),
+    })),
     pack: 'office',
     scripts: 'auto',
     presentation: resolved,
@@ -91,17 +126,37 @@ async function run() {
   });
   await fonts.ensure(resolved, { catalogs });
   const images = [];
-  const end = Math.min(start + 3, resolved.slides.length);
+  const end = view === 'overview' ? resolved.slides.length : Math.min(start + 3, resolved.slides.length);
   const pages = resolvePresentation(resolved, { catalogs, fonts }).slides.slice(start - 1, end);
-  for (let page = start; page <= end; page++) {
-    const bytes = await toPng(resolved, page, { catalogs, fonts, scale: 0.75 });
-    images.push(Buffer.from(bytes).toString('base64'));
-  }
+  let powerpoint;
+  if (view === 'powerpoint') {
+    const { toPptx } = await import('@openpresentation/opf-pptx');
+    const bytes = await toPptx(resolved, { fonts, catalogs, embedFonts: 'open' });
+    if (bytes.length > 16000000) return { error: 'PowerPoint review exceeds 16 MB. Use slides view.' };
+    powerpoint = Buffer.from(bytes).toString('base64');
+  } else if (view === 'overview') {
+    const { width, height } = pages[0].geometry;
+    images.push(
+      (await overview(resolved, { width, height, render: { catalogs, fonts } })).toString('base64'),
+    );
+  } else
+    for (let page = start; page <= end; page++) {
+      const bytes = await toPng(resolved, page, { catalogs, fonts, scale: 0.75 });
+      images.push(Buffer.from(bytes).toString('base64'));
+    }
   return {
     images,
+    powerpoint,
     checks: [
       ...pages.flatMap(audit),
-      ...result.findings.map(({ path, message }) => ({ path, message })),
+      ...result.findings
+        .filter(
+          (f) =>
+            !(
+              f.ruleId === 'opf/missing-slide-title' && resolved.slides[f.slide]?.shapes?.some((s) => s.text)
+            ),
+        )
+        .map(({ path, message }) => ({ path, message })),
     ].slice(0, 40),
     font_substitutions: Object.fromEntries(
       fonts.substitutions.map(({ requestedFamily, resolvedFamily }) => [requestedFamily, resolvedFamily]),

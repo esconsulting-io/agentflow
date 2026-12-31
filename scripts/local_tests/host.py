@@ -32,6 +32,11 @@ DOCKERFILES = ("Dockerfile", "ci/preflight.Dockerfile")
 # Everything the image's `checks` stage copies in or is built from.
 IMAGE_INPUTS = (
     *DOCKERFILES,
+    "presentation-engine/package.json",
+    "presentation-engine/package-lock.json",
+    "presentation-engine/run.mjs",
+    "presentation-engine/tabler-icons.svg",
+    "presentation-engine/TABLER-LICENSE.txt",
     ".python-version",
     "agentflow_core/knowledge/constants.py",
     "pyproject.toml",
