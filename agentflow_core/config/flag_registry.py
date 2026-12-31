@@ -25,10 +25,10 @@ FlagKind = Literal["rollout", "operational", "capability", "development", "vendo
 
 # Default deadline for the rollout flags registered when the registry was introduced (package version 0.8.0,
 # 2026-12-07; one minor release per weekday). Move a flag's deadline only with a written reason.
-# Retain rollback controls through the 0.33 maintenance cutover. Both consumers need evidence of approval recovery
+# Retain rollback controls through 0.34 pending cutover verification. Both consumers need evidence of approval recovery
 # with old workers drained, scope partitioning and snapshot writes, managed catalog sync, and migration off
 # legacy M2M and raw credentials with declared integration permissions and shared actions.
-_INITIAL_ROLLOUT_DEADLINE = "0.34.0"
+_INITIAL_ROLLOUT_DEADLINE = "0.35.0"
 
 
 @dataclass(frozen=True)

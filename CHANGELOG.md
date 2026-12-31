@@ -33,6 +33,37 @@ The first public release. It contains:
   includes Slack's own reasons (field and message). A bot with `im:history` gets the App Home Messages tab, so people
   can DM it and reply to its DMs.
 
+## [0.33.0rc1] - 2026-12-31
+
+> **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
+>
+> - From `0.31.0.dev4`: applies migrations declared not backward compatible: `0521_execute_code`.
+>
+> - From `0.31.0.dev5`: applies migrations declared not backward compatible: `0521_execute_code`.
+>
+> - From `0.32.0.dev1`: applies migrations declared not backward compatible: `0521_execute_code`.
+>
+> - From `0.32.0rc2`: applies migrations declared not backward compatible: `0521_execute_code`.
+>
+> - From `0.32.0`: applies migrations declared not backward compatible: `0521_execute_code`.
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.33.0rc1 -->
+
+### What's Changed
+#### Other changes
+* Rehearse stable cuts only from versions older than the candidate by @Ghvstcode in https://github.com/esconsulting-io/agentflow/pull/122
+* Show baseline, candidate and change in the evaluation chat artifact by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/124
+* Run Python and JavaScript through execute_code in disposable SugarBun workers by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/127
+* Release 0.32.0rc2 by @agentflow-release[bot] in https://github.com/esconsulting-io/agentflow/pull/123
+* Evaluate saved and draft agents, compare settings and create from a candidate by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/128
+* Show inherited reasoning in chat and stabilize evaluation drilldown by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/130
+* Prewarm single-use Python sandboxes and report execution timings by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/129
+* Release 0.31.0 by @agentflow-release[bot] in https://github.com/esconsulting-io/agentflow/pull/131
+* Release 0.32.0 by @agentflow-release[bot] in https://github.com/esconsulting-io/agentflow/pull/133
+
+
+**Full Changelog**: https://github.com/esconsulting-io/agentflow/compare/v0.32.0...v0.33.0rc1
+
 ## [0.32.0] - 2026-12-31
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.32.0 -->
