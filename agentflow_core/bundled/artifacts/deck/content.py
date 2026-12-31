@@ -1,7 +1,4 @@
-import asyncio
 import json
-import os
-from pathlib import Path
 import re
 from typing import Any, Literal
 from uuid import uuid4
@@ -12,12 +9,9 @@ from agentflow_core.artifacts.generation_errors import AuthoredArtifactValidatio
 from agentflow_core.artifacts.markers import ARTIFACT_ID_PATTERN
 from agentflow_core.attachment_policy import validate_attachment_file_id
 from agentflow_core.context.tool_context import get_tenant_id
-from agentflow_core.core_paths import REPO_ROOT
+from agentflow_core.document_parsing.presentation_worker import run_presentation
 from agentflow_core.first_party.brand import fonts
 from agentflow_core.utils.redis_pool import get_shared_redis
-
-_ENGINE = Path(os.getenv("AGENTFLOW_PRESENTATION_ENGINE", REPO_ROOT / "presentation-engine"))
-_slots = asyncio.Semaphore(2)
 
 
 def references(document: dict[str, Any]) -> set[str]:
@@ -140,28 +134,7 @@ async def render(
         ensure_ascii=False,
         allow_nan=False,
     ).encode()
-    async with _slots:
-        proc = await asyncio.create_subprocess_exec(
-            "node",
-            "--max-old-space-size=512",
-            "run.mjs",
-            cwd=_ENGINE,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env={"PATH": os.environ["PATH"]},
-        )
-        try:
-            stdout, _ = await asyncio.wait_for(proc.communicate(payload), 30)
-        except TimeoutError as exc:
-            raise AuthoredArtifactValidationError("Presentation took too long to render") from exc
-        finally:
-            if proc.returncode is None:
-                proc.kill()
-                await proc.wait()
-    if proc.returncode:
-        raise AuthoredArtifactValidationError("OpenPresentation failed to process the document")
-    result = json.loads(stdout)
-    if "error" in result:
-        raise AuthoredArtifactValidationError(result["error"][:900])
-    return result
+    try:
+        return await run_presentation(payload)
+    except ValueError as exc:
+        raise AuthoredArtifactValidationError(str(exc)) from exc

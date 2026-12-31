@@ -17,7 +17,7 @@ from agentflow_core.knowledge.sources.slide_deck import render_reference
 from agentflow_core.knowledge.sources.slide_package import rasterize_svg
 from agentflow_core.storage.s3_service import build_s3_key, get_s3_service
 
-MediaKind = Literal["logos", "photography", "illustrations", "backgrounds", "fonts", "presentations"]
+MediaKind = Literal["logos", "photography", "illustrations", "backgrounds", "fonts", "presentations", "templates"]
 MAX_REFERENCE_BYTES = 16_000_000
 MAX_BYTES = 4_000_000
 _PREFIX = build_s3_key("attachments", "brand-media") + "/"
@@ -59,16 +59,18 @@ async def save_upload(tenant: str, kind: MediaKind, filename: str, data: bytes) 
     if kind == "fonts":
         return await fonts.store(tenant, data)
     stem = re.sub(r"[^\w-]+", "-", Path(filename).stem).strip("-")[:80] or "asset"
-    if kind == "presentations":
+    if kind in ("presentations", "templates"):
         if len(data) > MAX_REFERENCE_BYTES or Path(filename).suffix.lower() != ".pptx":
             raise ValueError("Expected PowerPoint reference")
         try:
-            pdf, style = await render_reference(data)
+            pdf, style = await render_reference(data, template=kind == "templates")
         except BadZipFile as exc:
             raise ValueError("Invalid PowerPoint file") from exc
         name = f"{sha256(data).hexdigest()}-{stem}.pptx"
-        # One private derivative per upload. Never retain the original or expose it as reusable artwork.
+        # One private derivative per upload. Never retain the original.
         record = json.dumps({**style, "pdf": base64.b64encode(pdf).decode()}).encode()
+        if len(record) > 48_000_000:
+            raise ValueError("Presentation exceeds storage limit")
         await get_s3_service(tenant).upload_bytes(
             record, "attachments", "brand-media", kind, name, content_type="application/json"
         )
@@ -86,21 +88,32 @@ async def remove_upload(tenant: str, kind: MediaKind, name: str) -> None:
 
 
 async def read_upload(tenant: str, source: str) -> bytes:
-    if source.startswith(("fonts/", "presentations/")) or source not in await list_uploads(tenant):
+    if source.startswith("templates/") and "#" in source:
+        key, asset = source.split("#", 1)
+        record = await _presentation(tenant, key)
+        data = record["template"]["artwork"].get(asset)
+        if not data:
+            raise ValueError("Unknown template image")
+        return base64.b64decode(data, validate=True)
+    if source.startswith(("fonts/", "presentations/", "templates/")) or source not in await list_uploads(tenant):
         raise ValueError("Unknown brand image")
     return await get_s3_service(tenant).download_bytes(_PREFIX + source, max_bytes=MAX_BYTES)
 
 
-async def reference_pages(tenant: str, source: str, start: int | None) -> dict:
+async def _presentation(tenant: str, source: str) -> dict:
     if (
-        not source.startswith("presentations/")
-        or not re.fullmatch(MEDIA_NAME, source.removeprefix("presentations/"))
+        not source.startswith(("presentations/", "templates/"))
+        or not re.fullmatch(MEDIA_NAME, source.split("/", 1)[1])
         or not source.endswith(".pptx")
     ):
         raise ValueError("Use a presentation key from find_presentation_images")
     if source not in await list_uploads(tenant):
         raise ValueError("Reference is no longer available")
-    record = json.loads(await get_s3_service(tenant).download_bytes(_PREFIX + source, max_bytes=22_000_000))
+    return json.loads(await get_s3_service(tenant).download_bytes(_PREFIX + source, max_bytes=48_000_000))
+
+
+async def reference_pages(tenant: str, source: str, start: int | None) -> dict:
+    record = await _presentation(tenant, source)
     if start is not None and not 1 <= start <= record["total"]:
         raise ValueError("Page outside presentation")
     total = record["total"]
@@ -109,5 +122,20 @@ async def reference_pages(tenant: str, source: str, start: int | None) -> dict:
         if start is None
         else list(range(start, min(start + 4, total + 1)))
     )
+    layouts = record.pop("layouts", None)
+    if layouts:
+        record["frames"] = {page: layouts[page - 1] for page in pages}
+    template = record.pop("template", None)
+    if template:
+        artwork = template.pop("artwork")
+        record["artwork"] = {key: source + "#" + key for key in artwork}
+        if start is not None:
+            # One arrangement at a time; never send binary assets or unrelated pages to the model.
+            slide = template["slides"][start - 1]
+            example = {"slides": [slide], "design": template.get("design", {})}
+            if isinstance(layout := slide.get("layout"), str) and layout.startswith("custom:"):
+                name = layout.split(":", 1)[1]
+                example["catalogs"] = {"custom": {"layouts": {name: template["catalogs"]["custom"]["layouts"][name]}}}
+            record["example"] = example
     images = await run_native_parser_bytes("pdf_render", base64.b64decode(record.pop("pdf")), numbers=pages, crop=None)
     return {**record, "pages": pages, "images": [base64.b64encode(im).decode() for im in images]}

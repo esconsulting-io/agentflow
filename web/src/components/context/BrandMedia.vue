@@ -25,15 +25,16 @@ const groups = {
   backgrounds: 'Backgrounds',
   fonts: 'Fonts',
   presentations: 'Reference presentations',
+  templates: 'Reusable templates',
 };
 const formats = ['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'];
 const files = ref<string[]>([]);
 const busy = ref(false);
 const error = ref('');
-const pendingUpload = ref<{ kind: 'fonts' | 'presentations'; file: File } | null>(null);
+const pendingUpload = ref<{ kind: 'fonts' | 'presentations' | 'templates'; file: File } | null>(null);
 const removal = ref<{ file: string; source: HTMLButtonElement } | null>(null);
 const removeLabel = computed(() =>
-  removal.value?.file.startsWith('presentations/')
+  removal.value?.file.endsWith('.pptx')
     ? 'Remove presentation'
     : removal.value?.file.startsWith('fonts/')
       ? 'Remove font'
@@ -64,7 +65,7 @@ async function refresh(change?: MediaChange) {
     files.value = await props.load(lifetime.signal, change);
   } catch {
     error.value = change
-      ? 'file' in change && change.kind === 'presentations'
+      ? 'file' in change && ['presentations', 'templates'].includes(change.kind)
         ? 'Couldn’t save reference. Use a self-contained PPTX up to 16 MB with 1–60 visible slides.'
         : 'file' in change && change.kind === 'fonts'
           ? 'Couldn’t upload font. Use a static TrueType font that permits editable embedding.'
@@ -77,7 +78,7 @@ async function refresh(change?: MediaChange) {
 function attach(kind: string, files: readonly File[]) {
   const file = files[0];
   if (!file) return;
-  if (kind === 'presentations') {
+  if (kind === 'presentations' || kind === 'templates') {
     if (!/\.pptx$/i.test(file.name) || file.size > 16000000) {
       error.value = 'Choose a PowerPoint (.pptx) up to 16 MB.';
       return;
@@ -127,7 +128,11 @@ function attach(kind: string, files: readonly File[]) {
                   data-acorn-file-upload-input
                   data-acorn-control-size="sm"
                   :accept="
-                    kind === 'presentations' ? '.pptx' : kind === 'fonts' ? '.ttf,.otf' : formats.join(',')
+                    kind === 'presentations' || kind === 'templates'
+                      ? '.pptx'
+                      : kind === 'fonts'
+                        ? '.ttf,.otf'
+                        : formats.join(',')
                   "
                   :aria-label="'Upload ' + name"
                   :disabled="busy || disabled"
@@ -173,7 +178,11 @@ function attach(kind: string, files: readonly File[]) {
               ><p data-acorn-confirmation-dialog-message>
                 <template v-if="pendingUpload"
                   >Confirm you have permission to share “{{ pendingUpload.file.name }}” with this workspace
-                  and use it in presentations.</template
+                  and use it in presentations.
+                  <template v-if="pendingUpload.kind === 'templates'"
+                    >Agents can reuse slide content and embedded artwork. Only upload templates cleared for
+                    reuse.</template
+                  ></template
                 ><template v-else
                   >Remove “{{ removal && label(removal.file) }}” from the brand library?</template
                 >

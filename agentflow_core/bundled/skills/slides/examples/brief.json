@@ -1,5 +1,201 @@
-{"design":{"theme":"boardroom"},"slides":[
-{"id":"question","layout":"cover","title":"A second morning ferry","subtitle":"Harbor service review"},
-{"id":"volume","layout":"chart-beside","title":"Friday demand exceeds the 80-seat limit","blocks":[{"chart":{"type":"column","data":{"columns":["Day","Bookings","Capacity"],"rows":[["Mon",54,80],["Tue",63,80],["Wed",71,80],["Thu",79,80],["Fri",94,80]]},"alt":"Friday has 14 more bookings than seats."}},{"text":[{"text":"Start with one extra Friday sailing.","bold":true}," The first four days still have room."]}]},
-{"id":"decision","layout":"table","title":"Review the trial after four Fridays","table":{"columns":["Decision","Evidence"],"rows":[["Continue","Both sailings cover crew costs"],["Stop","The extra sailing runs at a loss"]]}}
-]}
+{
+  "language": "en",
+  "design": {
+    "theme": "boardroom"
+  },
+  "slides": [
+    {
+      "id": "opening",
+      "design": {
+        "background": "#112C3A"
+      },
+      "shapes": [
+        {
+          "x": 0.065,
+          "y": 0.09,
+          "width": 0.7,
+          "height": 0.06,
+          "shape": {
+            "fill": "none",
+            "stroke": "none",
+            "padding": 0
+          },
+          "text": [
+            {
+              "text": "HARBOR TRANSIT     /     SERVICE REVIEW",
+              "fontSize": 15,
+              "color": "#ABEEE1",
+              "fontFamily": "Inter",
+              "bold": true
+            }
+          ],
+          "align": "start"
+        },
+        {
+          "x": 0.065,
+          "y": 0.27,
+          "width": 0.59,
+          "height": 0.36,
+          "shape": {
+            "fill": "none",
+            "stroke": "none",
+            "padding": 0
+          },
+          "text": [
+            {
+              "text": "A second ferry\nfor Friday mornings",
+              "fontSize": 44,
+              "color": "#FFFFFF",
+              "fontFamily": "Gelasio",
+              "bold": true
+            }
+          ],
+          "align": "start"
+        },
+        {
+          "x": 0.065,
+          "y": 0.76,
+          "width": 0.53,
+          "height": 0.1,
+          "shape": {
+            "fill": "none",
+            "stroke": "none",
+            "padding": 0
+          },
+          "text": [
+            {
+              "text": "Proposal for a four-week trial",
+              "fontSize": 21,
+              "color": "#ABEEE1",
+              "fontFamily": "Inter"
+            }
+          ],
+          "align": "start"
+        },
+        {
+          "x": 0.7,
+          "y": 0.52,
+          "width": 0.043,
+          "height": 0.29,
+          "shape": {
+            "name": "roundedRectangle",
+            "fill": "#447487",
+            "stroke": "none"
+          }
+        },
+        {
+          "x": 0.766,
+          "y": 0.41000000000000003,
+          "width": 0.043,
+          "height": 0.4,
+          "shape": {
+            "name": "roundedRectangle",
+            "fill": "#447487",
+            "stroke": "none"
+          }
+        },
+        {
+          "x": 0.832,
+          "y": 0.3,
+          "width": 0.043,
+          "height": 0.51,
+          "shape": {
+            "name": "roundedRectangle",
+            "fill": "#447487",
+            "stroke": "none"
+          }
+        },
+        {
+          "x": 0.8979999999999999,
+          "y": 0.19,
+          "width": 0.043,
+          "height": 0.62,
+          "shape": {
+            "name": "roundedRectangle",
+            "fill": "#ABEEE1",
+            "stroke": "none"
+          }
+        }
+      ]
+    },
+    {
+      "id": "volume",
+      "title": "Friday bookings exceed capacity by 14 seats",
+      "layout": "chart-beside",
+      "blocks": [
+        {
+          "chart": {
+            "type": "column",
+            "data": {
+              "columns": [
+                "Day",
+                "Bookings",
+                "Capacity"
+              ],
+              "rows": [
+                [
+                  "Mon",
+                  54,
+                  80
+                ],
+                [
+                  "Tue",
+                  63,
+                  80
+                ],
+                [
+                  "Wed",
+                  71,
+                  80
+                ],
+                [
+                  "Thu",
+                  79,
+                  80
+                ],
+                [
+                  "Fri",
+                  94,
+                  80
+                ]
+              ]
+            },
+            "alt": "Friday bookings exceed capacity by 14 seats"
+          }
+        },
+        {
+          "text": "A second sailing on Fridays would cover the shortfall. The other mornings still have seats available."
+        }
+      ]
+    },
+    {
+      "id": "trial",
+      "layout": "table",
+      "title": "Review the trial after four Fridays",
+      "table": {
+        "columns": [
+          "Measure",
+          "Continue if",
+          "Otherwise"
+        ],
+        "rows": [
+          [
+            "Ticket revenue",
+            "Covers the extra crew",
+            "Revisit the sailing time"
+          ],
+          [
+            "Boarding",
+            "All booked riders travel",
+            "Check the waitlist"
+          ],
+          [
+            "Reliability",
+            "No delays on later trips",
+            "Adjust turnaround time"
+          ]
+        ]
+      }
+    }
+  ]
+}

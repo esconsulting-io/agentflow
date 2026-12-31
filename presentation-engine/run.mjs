@@ -4,7 +4,7 @@ import { resolvePresentation, toPng } from '@openpresentation/opf-render';
 import { loadFonts } from '@openpresentation/opf-render/fonts-node';
 import { readFileSync } from 'node:fs';
 
-const { document, start, topic, view, pictures, faces = [] } = JSON.parse(readFileSync(0, 'utf8'));
+const { template, document, start, topic, view, pictures, faces = [] } = JSON.parse(readFileSync(0, 'utf8'));
 const catalogs = [gallery];
 
 async function reference(name) {
@@ -96,7 +96,33 @@ async function overview(doc, options) {
     .toBuffer();
 }
 
+async function importTemplate() {
+  const { fromPptx } = await import('@openpresentation/opf-pptx');
+  const doc = await fromPptx(Buffer.from(template, 'base64'), { catalogs });
+  const artwork = {};
+  function clean(key, value) {
+    if (['notes', 'extensions', 'link', 'alt', 'description'].includes(key)) return undefined;
+    if (Array.isArray(value)) return value.filter((v) => !v?.hidden);
+    if (key === 'src') {
+      const linked = value.startsWith('asset:');
+      const src = linked ? doc.assets?.[value.slice(6)]?.src : value;
+      if (!/^data:image\/(png|jpeg);base64,/.test(src))
+        throw Error('Unsupported template image');
+      const id = linked ? value : 'inline:' + Object.keys(artwork).length;
+      artwork[id] = src.split(',')[1];
+      return id;
+    }
+    return value;
+  }
+  const visible = doc.slides.filter((s) => !s.hidden).map((s, i) => ({ ...s, id: 'page-' + (i + 1) }));
+  const output = JSON.parse(
+    JSON.stringify({ slides: visible, design: doc.design, catalogs: doc.catalogs }, clean),
+  );
+  return { ...output, artwork };
+}
+
 async function run() {
+  if (template) return importTemplate();
   if (topic) return reference(topic);
   const result = validate(document, { catalogs });
   if (!result.valid)
@@ -153,7 +179,8 @@ async function run() {
         .filter(
           (f) =>
             !(
-              f.ruleId === 'opf/missing-slide-title' && resolved.slides[f.slide]?.shapes?.some((s) => s.text)
+              ['opf/missing-slide-title', 'opf/empty-slide'].includes(f.ruleId) &&
+              resolved.slides[f.slide]?.shapes?.some((s) => s.text)
             ),
         )
         .map(({ path, message }) => ({ path, message })),

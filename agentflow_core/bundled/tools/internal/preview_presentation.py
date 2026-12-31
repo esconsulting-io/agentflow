@@ -15,10 +15,11 @@ from agentflow_core.artifacts.content_edits import ArtifactContentPatch, apply_a
 from agentflow_core.artifacts.generation_errors import AuthoredArtifactValidationError
 from agentflow_core.attachment_policy import validate_attachment_file_id
 from agentflow_core.attachments.markdown_render import fetch_image_bytes_concurrent
-from agentflow_core.bundled.artifacts.deck.content import _ENGINE, read_preview, render, save_preview
+from agentflow_core.bundled.artifacts.deck.content import read_preview, render, save_preview
 from agentflow_core.context.tool_context import get_tenant_id
 from agentflow_core.core_paths import BUNDLED_ROOT
 from agentflow_core.document_parsing.native_parser import run_native_parser_bytes
+from agentflow_core.document_parsing.presentation_worker import ENGINE
 from agentflow_core.exceptions import ToolError
 from agentflow_core.first_party.brand.media import MAX_BYTES, reference_pages
 from agentflow_core.knowledge.sources.slide_deck import render_reference
@@ -163,7 +164,7 @@ async def preview(
 @cache
 def acorn_icons() -> dict[str, str]:
     # Trusted package asset, the same Tabler sprite used by the Acorn viewer.
-    sprite = ElementTree.parse(_ENGINE / "tabler-icons.svg").getroot()
+    sprite = ElementTree.parse(ENGINE / "tabler-icons.svg").getroot()
     return {symbol.attrib["id"]: symbol[0].attrib["d"] for symbol in sprite}
 
 
@@ -180,12 +181,13 @@ async def inspect_picture(src: str, conversation: str) -> dict[str, Any]:
     label="Preview presentation",
     side_effects="none",
     description=(
-        "Use reference with a key from find_presentation_images or brief, field, product. "
+        "Use reference with a key from find_presentation_images or brief, field, product, research, finance, systems. "
         "Omit start to sample a reference across the deck, or specify start for consecutive slides. "
         "Inspect OPF with topic=index for schemas and manual sections, or topic=images for available files. "
         "Inspect a file with image_src=file:UUID. Use topic=icons or icon:NAME for Acorn vector shapes. "
         "Render four slides from document or preview_id, view=overview for a contact sheet or "
-        "view=powerpoint for exported slides via LibreOffice. Optionally patch that revision before "
+        "view=powerpoint for exported slides via LibreOffice. "
+        "Patch a preview or selected template page before "
         "rendering. Publish the returned immutable preview_id in document instead of retyping slides."
     ),
     tags=["artifact"],
@@ -214,19 +216,27 @@ async def preview_presentation(
         if (
             not conversation
             or sum(v is not None for v in (document, preview_id, topic, image_src, reference)) != 1
-            or (patch is not None and preview_id is None)
+            or (
+                patch is not None
+                and preview_id is None
+                and not (reference and reference.startswith("templates/") and start)
+            )
             or (view == "overview" and (start is not None or (document is None and preview_id is None)))
         ):
             raise ValueError("Choose document, preview_id with optional patch, image_src, reference, or topic.")
         if reference is not None:
-            if reference in {"brief", "product", "field"}:
+            if reference in {"brief", "product", "field", "research", "finance", "systems"}:
                 path = BUNDLED_ROOT / "skills" / "slides" / "examples" / f"{reference}.json"
                 doc = json.loads(path.read_text())
                 start = 1 if start is None else start
                 if start > len(doc["slides"]):
                     raise ValueError("Page outside example")
                 return {"example": doc, **await render(doc, start)}
-            return await reference_pages(get_tenant_id(), reference, start)
+            sample = await reference_pages(get_tenant_id(), reference, start)
+            if patch is not None:
+                document = apply_artifact_content_patch(sample["example"], patch)
+                return await preview(document, conversation, 1, view=view)
+            return sample
         if image_src is not None:
             return await inspect_picture(image_src, conversation)
         if topic == "icons":

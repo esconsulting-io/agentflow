@@ -266,14 +266,16 @@ async def upload_brand_media(kind: media.MediaKind, file: UploadFile, current_us
             current_user.tenant_name,
             kind,
             file.filename or "image",
-            await file.read((media.MAX_REFERENCE_BYTES if kind == "presentations" else media.MAX_BYTES) + 1),
+            await file.read(
+                (media.MAX_REFERENCE_BYTES if kind in ("presentations", "templates") else media.MAX_BYTES) + 1
+            ),
         )
     except ValueError as exc:
         raise ApiError(
             422,
             ErrorCode.VALIDATION_ERROR,
             "Use a self-contained PPTX up to 16 MB with 1–60 visible slides."
-            if kind == "presentations"
+            if kind in ("presentations", "templates")
             else fonts.FONT_ERROR
             if kind == "fonts"
             else media.IMAGE_ERROR,

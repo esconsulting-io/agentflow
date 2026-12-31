@@ -1,5 +1,193 @@
-{"design":{"theme":"keynote"},"slides":[
-{"id":"lead","layout":"cover","title":"Offline by design","subtitle":"Field notes without a signal"},
-{"id":"sync","title":"Your notes travel with you","blocks":[{"diagram":{"source":"flowchart LR\nA[Write offline] --> B[Save on device] --> C[Sync on reconnect]","alt":"Notes stay on the device until a connection returns."}}]},
-{"id":"try","layout":"closing","title":"Try it in airplane mode","subtitle":"Write one note, then reconnect."}
-]}
+{
+  "language": "en",
+  "design": {
+    "theme": "keynote"
+  },
+  "slides": [
+    {
+      "id": "launch",
+      "design": {
+        "background": "#161822"
+      },
+      "shapes": [
+        {
+          "x": 0.06,
+          "y": 0.09,
+          "width": 0.8,
+          "height": 0.08,
+          "shape": {
+            "fill": "none",
+            "stroke": "none",
+            "padding": 0
+          },
+          "text": [
+            {
+              "text": "RIDGE     /     FIELD JOURNAL",
+              "fontSize": 16,
+              "color": "#ABEEE1",
+              "fontFamily": "Inter",
+              "bold": true
+            }
+          ],
+          "align": "start"
+        },
+        {
+          "x": 0.06,
+          "y": 0.29,
+          "width": 0.55,
+          "height": 0.31,
+          "shape": {
+            "fill": "none",
+            "stroke": "none",
+            "padding": 0
+          },
+          "text": [
+            {
+              "text": "Take notes\noffline",
+              "fontSize": 54,
+              "color": "#FFFFFF",
+              "fontFamily": "Inter",
+              "bold": true
+            }
+          ],
+          "align": "start"
+        },
+        {
+          "x": 0.06,
+          "y": 0.72,
+          "width": 0.52,
+          "height": 0.12,
+          "shape": {
+            "fill": "none",
+            "stroke": "none",
+            "padding": 0
+          },
+          "text": [
+            {
+              "text": "Your work syncs when service returns.",
+              "fontSize": 20,
+              "color": "#ABEEE1",
+              "fontFamily": "Inter"
+            }
+          ],
+          "align": "start"
+        },
+        {
+          "x": 0.62,
+          "y": 0.26,
+          "width": 0.23,
+          "height": 0.38,
+          "shape": {
+            "name": "roundedRectangle",
+            "fill": "#2B5BE3",
+            "stroke": "none"
+          }
+        },
+        {
+          "x": 0.66,
+          "y": 0.31,
+          "width": 0.23,
+          "height": 0.38,
+          "shape": {
+            "name": "roundedRectangle",
+            "fill": "#6299F9",
+            "stroke": "none"
+          }
+        },
+        {
+          "x": 0.7,
+          "y": 0.36,
+          "width": 0.23,
+          "height": 0.38,
+          "shape": {
+            "name": "roundedRectangle",
+            "fill": "#ABEEE1",
+            "stroke": "none"
+          }
+        },
+        {
+          "x": 0.745,
+          "y": 0.46,
+          "width": 0.15,
+          "height": 0.12,
+          "shape": {
+            "fill": "none",
+            "stroke": "none",
+            "padding": 0
+          },
+          "text": [
+            {
+              "text": "Saved",
+              "fontSize": 21,
+              "color": "#112C3A",
+              "fontFamily": "Inter",
+              "bold": true
+            }
+          ],
+          "align": "start"
+        }
+      ]
+    },
+    {
+      "id": "sync",
+      "title": "Your notes stay on the device until they sync",
+      "blocks": [
+        {
+          "diagram": {
+            "source": "flowchart LR\nA[Write a note] --> B[Save on device]\nB --> C{Online?}\nC -->|Yes| D[Sync]\nC -->|No| B",
+            "alt": "Notes remain on the device while it is offline."
+          }
+        }
+      ]
+    },
+    {
+      "id": "try",
+      "design": {
+        "background": "#161822"
+      },
+      "shapes": [
+        {
+          "x": 0.08,
+          "y": 0.24,
+          "width": 0.84,
+          "height": 0.33,
+          "shape": {
+            "fill": "none",
+            "stroke": "none",
+            "padding": 0
+          },
+          "text": [
+            {
+              "text": "Try it in airplane mode",
+              "fontSize": 44,
+              "color": "#FFFFFF",
+              "fontFamily": "Inter",
+              "bold": true
+            }
+          ],
+          "align": "start"
+        },
+        {
+          "x": 0.08,
+          "y": 0.61,
+          "width": 0.8,
+          "height": 0.13,
+          "shape": {
+            "fill": "none",
+            "stroke": "none",
+            "padding": 0
+          },
+          "text": [
+            {
+              "text": "Save a note, reconnect and open it on a second device.",
+              "fontSize": 20,
+              "color": "#FFFFFF",
+              "fontFamily": "Inter"
+            }
+          ],
+          "align": "start"
+        }
+      ]
+    }
+  ]
+}

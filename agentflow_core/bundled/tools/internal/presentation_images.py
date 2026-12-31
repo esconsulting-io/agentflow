@@ -58,7 +58,8 @@ async def find_presentation_images(*, runtime: ToolRuntimeContext) -> dict[str, 
     uploads = await media.list_uploads(tenant)
     return {
         "brand": {key: item.get("label", item["url"]) for key, item in sources.items()},
-        "uploads": [name for name in uploads if not name.startswith(("fonts/", "presentations/"))],
+        "uploads": [name for name in uploads if not name.startswith(("fonts/", "presentations/", "templates/"))],
+        "templates": [name for name in uploads if name.startswith("templates/")],
         "references": [name for name in uploads if name.startswith("presentations/")],
         "icons": {f"icon:{key}": label for key, label in icons},
     }
@@ -102,7 +103,7 @@ async def import_presentation_image(
         Field(
             min_length=1,
             max_length=2048,
-            description="Exact key from brand or icons, or an entry in uploads, returned by find_presentation_images. "
+            description="Exact template artwork key, brand key, icon key or upload. "
             "Use brand keys verbatim, without a brand: prefix.",
         ),
     ],

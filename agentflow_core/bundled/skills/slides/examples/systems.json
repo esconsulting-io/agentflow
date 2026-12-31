@@ -1,0 +1,192 @@
+{
+  "language": "en",
+  "design": {
+    "theme": "swiss"
+  },
+  "slides": [
+    {
+      "id": "route",
+      "design": {
+        "background": "#FFFFFF"
+      },
+      "shapes": [
+        {
+          "x": 0.055,
+          "y": 0.1,
+          "width": 0.85,
+          "height": 0.18,
+          "shape": {
+            "fill": "none",
+            "stroke": "none",
+            "padding": 0
+          },
+          "text": [
+            {
+              "text": "How orders reach the warehouse",
+              "fontSize": 34,
+              "color": "#112C3A",
+              "fontFamily": "Inter",
+              "bold": true
+            }
+          ],
+          "align": "start"
+        },
+        {
+          "x": 0.06,
+          "y": 0.43,
+          "width": 0.235,
+          "height": 0.22,
+          "shape": {
+            "name": "roundedRectangle",
+            "fill": "#242424",
+            "stroke": "none"
+          }
+        },
+        {
+          "x": 0.375,
+          "y": 0.43,
+          "width": 0.235,
+          "height": 0.22,
+          "shape": {
+            "name": "roundedRectangle",
+            "fill": "#B43720",
+            "stroke": "none"
+          }
+        },
+        {
+          "x": 0.69,
+          "y": 0.43,
+          "width": 0.235,
+          "height": 0.22,
+          "shape": {
+            "name": "roundedRectangle",
+            "fill": "#242424",
+            "stroke": "none"
+          }
+        },
+        {
+          "x": 0.06,
+          "y": 0.48,
+          "width": 0.235,
+          "height": 0.12,
+          "shape": {
+            "fill": "none",
+            "stroke": "none",
+            "padding": 0
+          },
+          "text": [
+            {
+              "text": "Checkout",
+              "fontSize": 19,
+              "color": "#FFFFFF",
+              "fontFamily": "Inter",
+              "bold": true
+            }
+          ],
+          "align": "center"
+        },
+        {
+          "x": 0.375,
+          "y": 0.48,
+          "width": 0.235,
+          "height": 0.12,
+          "shape": {
+            "fill": "none",
+            "stroke": "none",
+            "padding": 0
+          },
+          "text": [
+            {
+              "text": "Order queue",
+              "fontSize": 19,
+              "color": "#FFFFFF",
+              "fontFamily": "Inter",
+              "bold": true
+            }
+          ],
+          "align": "center"
+        },
+        {
+          "x": 0.69,
+          "y": 0.48,
+          "width": 0.235,
+          "height": 0.12,
+          "shape": {
+            "fill": "none",
+            "stroke": "none",
+            "padding": 0
+          },
+          "text": [
+            {
+              "text": "Warehouse",
+              "fontSize": 19,
+              "color": "#FFFFFF",
+              "fontFamily": "Inter",
+              "bold": true
+            }
+          ],
+          "align": "center"
+        },
+        {
+          "x": 0.31,
+          "y": 0.513,
+          "width": 0.049,
+          "height": 0.054,
+          "shape": {
+            "name": "rightArrow",
+            "fill": "#242424",
+            "stroke": "none"
+          }
+        },
+        {
+          "x": 0.625,
+          "y": 0.513,
+          "width": 0.049,
+          "height": 0.054,
+          "shape": {
+            "name": "rightArrow",
+            "fill": "#242424",
+            "stroke": "none"
+          }
+        },
+        {
+          "x": 0.055,
+          "y": 0.8,
+          "width": 0.85,
+          "height": 0.08,
+          "shape": {
+            "fill": "none",
+            "stroke": "none",
+            "padding": 0
+          },
+          "text": [
+            {
+              "text": "The queue holds confirmed orders until the warehouse accepts them.",
+              "fontSize": 18,
+              "color": "#112C3A",
+              "fontFamily": "Inter"
+            }
+          ],
+          "align": "start"
+        }
+      ]
+    },
+    {
+      "id": "failure",
+      "title": "A failed delivery returns to the queue",
+      "blocks": [
+        {
+          "diagram": {
+            "source": "flowchart LR\nA[Queue] --> B{Accepted?}\nB -->|Yes| C[Archive receipt]\nB -->|No| D[Retry later]\nD --> A",
+            "alt": "Retry rejected deliveries."
+          }
+        }
+      ]
+    },
+    {
+      "id": "recovery",
+      "title": "Use the order ID to check for duplicates",
+      "text": "Before retrying, look up the order ID in the warehouse receipt log. A matching receipt means the order already arrived."
+    }
+  ]
+}

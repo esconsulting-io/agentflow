@@ -13,7 +13,7 @@ from agentflow_core.bundled.tools.internal.preview_presentation import preview_p
 from agentflow_core.streaming.artifact_parsers import parse_artifact_xml
 
 
-@pytest.mark.parametrize("name", ["product", "field", "brief"])
+@pytest.mark.parametrize("name", ["product", "field", "brief", "finance", "systems", "research"])
 async def test_packaged_examples_render_and_publish(name):
     doc = json.loads((Path("agentflow_core/bundled/skills/slides/examples") / f"{name}.json").read_text())
     runtime = SimpleNamespace(conversation=SimpleNamespace(conversation_id="pilot"))
@@ -282,6 +282,7 @@ async def test_reference_style_excludes_hidden_slides_and_speaker_notes(tmp_path
     assert await run_native_parser("pptx", str(file), reference_style=True) == {
         "total": 1,
         "fonts": ["Visible"],
+        "layouts": [[{"kind": "rect", "box": [0.0, 0.0, 0.0547, 0.0729], "pt": []}]],
         "colors": ["102030"],
     }
 
@@ -317,3 +318,42 @@ async def test_powerpoint_proof_uses_exported_bytes_not_the_svg_preview(monkeypa
     )
     assert list(map(base64.b64decode, proof["images"])) == [b"office pixels"]
     assert "powerpoint" not in proof
+
+
+async def test_template_keeps_editable_layout_and_only_visible_artwork(monkeypatch):
+    from io import BytesIO
+
+    from PIL import Image
+    from pptx import Presentation
+
+    from agentflow_core.first_party.brand import media
+
+    deck = Presentation()
+    for name, color in [("public", "blue"), ("secret", "red")]:
+        slide = deck.slides.add_slide(deck.slide_layouts[6])
+        image = BytesIO()
+        Image.new("RGB", (20, 20), color).save(image, "PNG")
+        slide.shapes.add_picture(image, 500000, 500000)
+        slide.shapes.add_textbox(500000, 1000000, 4000000, 1200000).text = name
+        slide.notes_slide.notes_text_frame.text = "Private notes"
+        if name == "secret":
+            slide.element.set("show", "0")
+    buf = BytesIO()
+    deck.save(buf)
+    from agentflow_core.document_parsing.presentation_worker import run_presentation
+
+    source = await run_presentation(json.dumps({"template": base64.b64encode(buf.getvalue()).decode()}).encode())
+    assert len(source["slides"]) == len(source["artwork"]) == 1
+    assert "public" in str(source) and "secret" not in str(source) and "Private notes" not in str(source)
+    storage = AsyncMock()
+    monkeypatch.setattr(media, "get_s3_service", lambda _tenant: storage)
+    key = "templates/" + "0" * 64 + "-example.pptx"
+    storage.list_files.return_value = [{"key": media._PREFIX + key}]
+    storage.download_bytes.return_value = json.dumps({"template": source, "total": 1, "pdf": "AA=="}).encode()
+    monkeypatch.setattr(media, "run_native_parser_bytes", AsyncMock(return_value=[b"slide"]))
+    sample = await media.reference_pages("tenant", key, 1)
+    assert "public" in str(sample["example"]) and "data:image" not in str(sample)
+    (image_key,) = sample["artwork"].values()
+    assert Image.open(BytesIO(await media.read_upload("tenant", image_key))).getpixel((0, 0)) == (0, 0, 255)
+    with pytest.raises(ValueError):
+        await media.read_upload("tenant", image_key.replace("templates/", "presentations/"))

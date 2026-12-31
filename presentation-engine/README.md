@@ -16,6 +16,10 @@ and its license together after an Acorn icon update, from the repository root.
 
 ## Visual references
 
-In Brand → Brand library → Reference presentations, upload a self-contained PPTX (up to 16 MB, 1–60 visible slides). Upload requires LibreOffice Impress on the API host. The tenant stores a rendered PDF with explicit slide colors and typefaces. The original PowerPoint is discarded. Hidden slides and notes are excluded. Only share examples whose visible contents may be shown to workspace agents and the configured model.
+In Brand → Brand library → Reference presentations, upload a self-contained PPTX (up to 16 MB, 1–60 visible slides). Upload requires LibreOffice Impress on the API host. The tenant stores a rendered PDF with slide colors, typefaces and object frames. The original PowerPoint is discarded. Hidden slides and notes are excluded. Only share examples whose visible contents may be shown to workspace agents and the configured model.
 
-Use a key from find_presentation_images().references with preview_presentation(reference=key). Omitting start samples up to four pages across the deck. Setting start selects consecutive pages. The built-in brief, product and field references return editable example source and rendered slides. Reference previews cannot be published by preview_id. Removing a reference prevents future lookup but does not retract previous model calls.
+Use a key from find_presentation_images().references with preview_presentation(reference=key). Omitting start samples up to four pages across the deck. Setting start selects consecutive pages. The built-in brief, product, field, research, finance and systems references return editable example source and rendered slides. Reference previews cannot be published by preview_id. Removing a reference prevents future lookup but does not retract previous model calls.
+
+Use Reusable templates only for slides and assets approved for reuse. This opt-in also stores editable OPF and embedded artwork. Select a page with start, import the desired artwork with import_presentation_image and patch the example to create an independent draft. Use ordinary references for visual guidance alone.
+
+Check the composition across slides with view="overview". Use view="powerpoint" on the draft to inspect its exported pages in LibreOffice before saving. Page through longer decks with start. Verify the actual browser download separately when changing the viewer or export dependencies.
