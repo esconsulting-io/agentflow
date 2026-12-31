@@ -3,6 +3,7 @@ from collections.abc import AsyncIterator
 import contextlib
 from contextlib import asynccontextmanager
 import gc
+import os
 from typing import NoReturn
 
 from fastapi import FastAPI
@@ -58,6 +59,9 @@ from agentflow_core.tools.sandbox.probe import (
     customer_toolkits_enabled,
     probe_sandbox_runner,
 )
+from agentflow_core.tools.sandbox.pyodide_assets import resolve_pyodide_dir
+from agentflow_core.tools.sandbox.sugarbun_sdk import sugarbun_runtime_ready
+from agentflow_core.tools.sandbox.worker_pool import get_sandbox_worker_pool
 from agentflow_core.tools.tool_pool import init_tool_pools, shutdown_tool_pools
 from agentflow_core.utils.async_tasks import drain_background_tasks
 from agentflow_core.utils.client_registry import client_pool_closers
@@ -337,6 +341,9 @@ async def lifespan(app: FastAPI):
         else:
             logger.info(f"Background workers disabled (WORKER_MODE={worker_mode})")
 
+        if worker_mode in ("web", "both"):
+            await asyncio.to_thread(_prewarm_python)
+
         logger.info(f"Application startup complete (WORKER_MODE={worker_mode})")
 
         async with _agent_mcp_server_lifespan():
@@ -441,6 +448,11 @@ async def _shutdown_application(app: FastAPI, application) -> None:
     await run_extension_shutdown_hooks(timeout_seconds=SHUTDOWN_TASK_TIMEOUT)
 
     logger.info("Application shutdown cleanup complete.")
+
+
+def _prewarm_python() -> None:
+    if os.path.isdir(resolve_pyodide_dir()) and sugarbun_runtime_ready():
+        get_sandbox_worker_pool().prewarm()
 
 
 def _check_customer_toolkit_sandbox(app: FastAPI) -> None:

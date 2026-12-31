@@ -9,6 +9,7 @@ discarded after it. Customer JavaScript tools use the stateless pool in ``sugarb
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 import threading
 import time
 from typing import Any
@@ -67,7 +68,6 @@ class SandboxWorker:
         startup_timeout: float,
     ) -> None:
         self._sugarbun = import_sugarbun()
-        self.last_used = time.monotonic()
         self._worker = self._sugarbun.Worker.spawn(
             memory_mb=process_memory_mb,
             cpu=1,
@@ -116,6 +116,12 @@ class SandboxWorker:
         """Kill the worker immediately; used for single-use workers that hold no state worth draining."""
         self._worker.kill()
 
+    def ready(self) -> bool:
+        return self._warmed.is_set() and self._warm_error is None and self.is_running()
+
+    def failed(self) -> bool:
+        return not self.is_running() or (self._warmed.is_set() and self._warm_error is not None)
+
     def is_running(self) -> bool:
         return bool(self._worker.alive)
 
@@ -139,7 +145,6 @@ class SandboxWorker:
 
     def run_python(self, *, params: dict[str, Any], timeout: float) -> Any:
         """Run one request; SugarBun kills the worker at ``timeout``, and a silent supervisor is killed here."""
-        self.last_used = time.monotonic()
         watchdog = threading.Timer(timeout + _SUPERVISOR_GRACE_SECONDS, self._worker.kill)
         watchdog.daemon = True
         watchdog.start()
@@ -156,8 +161,18 @@ class SandboxWorker:
             watchdog.cancel()
 
 
+def _container_memory_mib() -> int | None:
+    """Sample container usage on Linux, including the child processes."""
+    for path in ("/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory/memory.usage_in_bytes"):
+        try:
+            return int(Path(path).read_text()) // (1024 * 1024)
+        except (OSError, ValueError):
+            continue
+    return None
+
+
 class SandboxWorkerPool:
-    """Single-use Pyodide workers, with one pre-warmed spare per tenant."""
+    """Single-use Pyodide workers, with one pristine spare per process."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -167,44 +182,49 @@ class SandboxWorkerPool:
             parse_env_int("SANDBOX_MAX_JAVASCRIPT_WORKERS", 2, minimum=1)
         )
         self._max_python_workers = parse_env_int("SANDBOX_MAX_PYTHON_WORKERS", 2, minimum=1)
-        self._python_spares: dict[str, SandboxWorker] = {}
+        self._spare: SandboxWorker | None = None
         self._python_running = 0
         python_memory_limit_mb = parse_env_int("SANDBOX_PYTHON_MEMORY_LIMIT_MB", 1024, minimum=64)
         if python_memory_limit_mb >= _WASM32_ADDRESS_SPACE_MB:
             raise ValueError(f"SANDBOX_PYTHON_MEMORY_LIMIT_MB must be below {_WASM32_ADDRESS_SPACE_MB}")
         self._python_memory_limit_mb = python_memory_limit_mb
         self._python_startup_timeout = float(parse_env_int("SANDBOX_PYTHON_STARTUP_TIMEOUT_SECONDS", 60, minimum=1))
-        self._idle_ttl = float(parse_env_int("SANDBOX_WORKER_IDLE_TTL_SECONDS", 300, minimum=1))
-        self._evict_interval = float(parse_env_int("SANDBOX_WORKER_EVICT_INTERVAL_SECONDS", 60, minimum=1))
-        self._stop_eviction = threading.Event()
-        self._eviction_thread = threading.Thread(
-            target=self._eviction_loop,
-            name="sandbox-worker-eviction",
-            daemon=True,
-        )
-        self._eviction_thread.start()
+        self._refill = threading.Event()
+        self._maintainer: threading.Thread | None = None
 
-    def _eviction_loop(self) -> None:
-        while not self._stop_eviction.wait(self._evict_interval):
+    def prewarm(self) -> None:
+        """Start one background producer. No tenant data enters the worker until exclusive checkout."""
+        with self._active_condition:
+            if self._shutting_down or self._maintainer is not None:
+                return
+            self._maintainer = threading.Thread(target=self._maintain_reserve, name="python-reserve", daemon=True)
+            self._maintainer.start()
+            self._refill.set()
+
+    def _maintain_reserve(self) -> None:
+        while True:
+            self._refill.wait(60)
+            self._refill.clear()
             try:
-                with self._lock:
-                    self._evict_idle_workers()
-            except Exception as exc:  # noqa: BLE001 - the sweeper thread must outlive one failed sweep
+                with self._active_condition:
+                    if self._shutting_down:
+                        return
+                    self._drop_failed_spare()
+                    if self._spare is None and self._python_running < self._max_python_workers:
+                        self._spare = self._spawn_python_worker()
+                        self._active_condition.notify_all()
+            except Exception as exc:  # noqa: BLE001 - retry on the next request or health check
                 logger.warning(
-                    "Sandbox worker idle eviction sweep failed",
-                    event="tool.sandbox.idle_sweep_failed",
+                    "Python reserve unavailable",
+                    event="sandbox.python.unavailable",
                     data=exception_log_data(exc),
                     exc_info=True,
                 )
 
-    def _evict_idle_workers(self) -> None:
-        now = time.monotonic()
-        for tenant_id in [
-            tenant_id
-            for tenant_id, spare in self._python_spares.items()
-            if not spare.is_running() or now - spare.last_used > self._idle_ttl
-        ]:
-            self._python_spares.pop(tenant_id).discard()
+    def _drop_failed_spare(self) -> None:
+        if self._spare is not None and self._spare.failed():
+            self._spare.discard()
+            self._spare = None
 
     def _spawn_python_worker(self) -> SandboxWorker:
         """Start a Python worker; it loads Pyodide in its own process while it waits to be used."""
@@ -216,27 +236,6 @@ class SandboxWorkerPool:
             memory_limit_bytes=self._python_memory_limit_mb * 1024 * 1024,
             startup_timeout=self._python_startup_timeout,
         )
-
-    def _take_python_worker(self, tenant_id: str) -> SandboxWorker:
-        """Return the tenant's warm spare, or a new worker when it has none; the caller holds ``_lock``."""
-        self._evict_idle_workers()
-        spare = self._python_spares.pop(tenant_id, None)
-        if spare is not None:
-            return spare
-        if len(self._python_spares) + self._python_running >= self._max_python_workers:
-            if not self._python_spares:
-                raise RuntimeError("Python sandbox worker pool is at capacity")
-            oldest = min(self._python_spares, key=lambda item: self._python_spares[item].last_used)
-            self._python_spares.pop(oldest).discard()
-        return self._spawn_python_worker()
-
-    def _replenish_python_spare(self, tenant_id: str) -> None:
-        """Warm one spare for ``tenant_id`` when the Python worker cap leaves room; the caller holds ``_lock``."""
-        if self._shutting_down or tenant_id in self._python_spares:
-            return
-        if len(self._python_spares) + self._python_running >= self._max_python_workers:
-            return
-        self._python_spares[tenant_id] = self._spawn_python_worker()
 
     def run_javascript(self, *, tenant_id: str, params: dict[str, Any], timeout: float) -> Any:
         """Run the fixed JS entry point without toolkit modules, grants or reusable process state."""
@@ -287,41 +286,67 @@ class SandboxWorkerPool:
         timeout: float,
         startup_timeout: float,
     ) -> Any:
-        """Run one Python analysis request on a single-use Pyodide worker for ``tenant_id``.
-
-        The tenant's pre-warmed spare serves the request when one exists; otherwise a worker is started and gets
-        ``startup_timeout`` to load before the request's own ``timeout`` starts. Either deadline kills the worker
-        and raises ``SandboxWorkerTimeoutError``. The worker is discarded after the run, so every run gets a
-        fresh interpreter, and a new spare is warmed for the tenant while the Python worker cap allows.
-        """
-        resolved_tenant_id = _require_tenant_id(tenant_id)
+        """Claim a pristine interpreter exactly once. Startup has its own deadline."""
+        _require_tenant_id(tenant_id)
+        start = time.monotonic()
+        self.prewarm()
         with self._active_condition:
             if self._shutting_down:
                 raise RuntimeError("Sandbox worker pool is shutting down")
-            worker = self._take_python_worker(resolved_tenant_id)
+            if self._python_running >= self._max_python_workers:
+                raise RuntimeError("Python sandbox worker pool is at capacity")
+            self._drop_failed_spare()
+            worker = self._spare
+            self._spare = None
+            ready = worker is not None and worker.ready()
+            if worker is None:
+                worker = self._spawn_python_worker()
             self._python_running += 1
+            active = self._python_running
+            self._refill.set()
+        running = None
+        status = "startup_error"
         try:
             worker.ensure_ready(timeout=startup_timeout)
-            return worker.run_python(params=params, timeout=timeout)
+            running = time.monotonic()
+            status = "execution_error"
+            result = worker.run_python(params=params, timeout=timeout)
+            status = "success" if isinstance(result, dict) and result.get("status") == "success" else "error"
+            return result
         finally:
-            worker.discard()
-            with self._active_condition:
-                self._python_running -= 1
-                self._replenish_python_spare(resolved_tenant_id)
-                self._active_condition.notify_all()
+            end = time.monotonic()
+            memory = _container_memory_mib()
+            try:
+                worker.discard()
+            finally:
+                with self._active_condition:
+                    self._python_running -= 1
+                    self._refill.set()
+                    self._active_condition.notify_all()
+            logger.info(
+                "Python sandbox execution",
+                event="sandbox.python.run",
+                data={
+                    "ready": ready,
+                    "wait_ms": round(((running if running is not None else end) - start) * 1000),
+                    "run_ms": round((end - running) * 1000) if running is not None else None,
+                    "active": active,
+                    "memory_mib": memory,
+                    "status": status,
+                },
+            )
 
     def shutdown(self) -> None:
         with self._active_condition:
             self._shutting_down = True
-        self._stop_eviction.set()
-        if self._eviction_thread.is_alive():
-            self._eviction_thread.join(timeout=2.0)
-        with self._active_condition:
+            self._refill.set()
             while self._python_running:
-                self._active_condition.wait(timeout=0.1)
-            spares = list(self._python_spares.values())
-            self._python_spares.clear()
-        for spare in spares:
+                self._active_condition.wait()
+            spare = self._spare
+            self._spare = None
+        if self._maintainer is not None:
+            self._maintainer.join()
+        if spare is not None:
             spare.discard()
 
 

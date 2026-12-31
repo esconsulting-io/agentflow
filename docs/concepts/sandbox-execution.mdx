@@ -28,7 +28,7 @@ flowchart TB
     end
 
     subgraph PY["2. Python Analysis (Pyodide wasm32)"]
-        Code["Model-written Python + optional cr_ dataset CSV"] --> PyPool["SandboxWorkerPool<br/>(single-use stateful workers + 1 warm spare/tenant)"]
+        Code["Model-written Python + optional cr_ dataset CSV"] --> PyPool["SandboxWorkerPool<br/>(single-use stateful workers + 1 pristine spare/process)"]
         PyPool --> Wasm["Pyodide CPython 3.14 wasm32<br/>(vendored stdlib, numpy, pandas)"]
         Wasm -->|"No network, no env, no hostCall, read-only assets"| Art["code_execution_result artifact"]
     end
@@ -166,7 +166,8 @@ Each Python execution runs on a **single-use stateful SugarBun worker** that boo
 
 - **Installed packages:** Python 3.14 standard library, `numpy`, `pandas`, `python-dateutil`, `pytz`, and `six`. No arbitrary `pip install` or dynamic wheel downloads occur at runtime.
 - **Zero ambient authority:** The worker receives read-only permission solely for the vendored Pyodide asset directory. It has **no network access**, **no environment variables**, **no subprocesses**, **no filesystem writes**, and **no host bridge** (any `sugarbun.hostCall` attempt from Python raises `PermissionError`).
-- **Single-use isolation with warm spares:** `SandboxWorkerPool` keeps at most one pre-warmed spare worker per tenant (bounded globally by `SANDBOX_MAX_PYTHON_WORKERS`, default `2`). When a call finishes or times out, the worker is **killed immediately** so subsequent runs always begin with a clean interpreter and fresh memory.
+- **Single-use isolation:** Web processes with SugarBun and Pyodide installed prepare one interpreter in the background at startup. Other processes start the reserve on first Python use. A spare has only loaded the verified runtime and packages. Checkout assigns it exclusively to one call, then starts replenishment within the worker cap. The used process is killed even on timeout or failure. A burst can still wait for startup.
+- **Measurement:** The artifact duration includes startup. The structured `sandbox.python.run` event separates `wait_ms` from `run_ms` and records readiness at checkout, active calls, status and container memory in MiB before disposal when available. This is a container sample, not peak or per-worker memory.
 
 ### Passing cached datasets (`cr_` IDs)
 
