@@ -1,6 +1,9 @@
 {
   "name": "agentflow-presentation-engine",
   "private": true,
+  "scripts": {
+    "apply-font-patch": "patch -d node_modules/@openpresentation/opf-pptx -p1 < ../web/patches/@openpresentation__opf-pptx@0.40.0.patch"
+  },
   "dependencies": {
     "@expo-google-fonts/arimo": "0.4.3",
     "@expo-google-fonts/caladea": "0.4.2",

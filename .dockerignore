@@ -166,6 +166,7 @@ terraform/
 # The CLI, the standalone web app and local code generation outputs have
 # independent builds.
 /web/
+!/web/patches/@openpresentation__opf-pptx@0.40.0.patch
 
 /packages/
 /scripts/sdk/generator/

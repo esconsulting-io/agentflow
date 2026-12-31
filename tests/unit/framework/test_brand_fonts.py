@@ -50,3 +50,21 @@ async def test_only_editable_uploaded_faces_reach_requested_family(monkeypatch):
     (face,) = await fonts.faces("demo", ["Test Family"])
     assert (face.family, face.weight, face.italic) == ("Test Family", 400, False)
     storage.download_bytes.assert_awaited_once_with(key, max_bytes=fonts.MAX_FONT)
+
+
+@pytest.mark.asyncio
+async def test_inline_brand_face_reaches_powerpoint_without_a_theme(monkeypatch):
+    import base64
+    from zipfile import ZipFile
+
+    from agentflow_core.bundled.artifacts.deck import content
+
+    monkeypatch.setattr(content, "get_tenant_id", lambda: "demo")
+    face = fonts.Face(family="Test Family", weight=400, italic=False, data=base64.b64encode(_face(8)).decode())
+    lookup = AsyncMock(return_value=[face])
+    monkeypatch.setattr(fonts, "faces", lookup)
+    shape = {"x": 0.1, "y": 0.2, "width": 0.7, "height": 0.2, "text": [{"text": "A", "fontFamily": "Test Family"}]}
+    result = await content.render({"slides": [{"id": "a", "shapes": [shape]}]}, 1, view="powerpoint")
+    lookup.assert_awaited_once_with("demo", ["Test Family"])
+    with ZipFile(BytesIO(base64.b64decode(result["powerpoint"]))) as pptx:
+        assert b'typeface="Test Family"' in pptx.read("ppt/presentation.xml")

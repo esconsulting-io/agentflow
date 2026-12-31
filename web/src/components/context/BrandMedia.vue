@@ -217,4 +217,8 @@ function attach(kind: string, files: readonly File[]) {
 .upload {
   flex: none;
 }
+/* This button has no file list. Let its label set the intrinsic width. */
+.upload :deep([data-acorn-file-upload-owned]) {
+  container-type: normal;
+}
 </style>

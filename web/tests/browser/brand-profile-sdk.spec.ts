@@ -307,3 +307,24 @@ test('Brand palette controls align at desktop width and keep usable space on mob
   await expect(editor).toHaveCount(0);
  }
 });
+
+test('template upload remains readable on mobile and requires approval to reuse artwork', async ({ context, page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  await setup(context, page);
+  const file = page.locator('input[aria-label="Upload Reusable templates"]');
+  const chooser = page.locator('acorn-file-upload').filter({ has: file }).getByRole('button');
+  await expect(chooser).toBeVisible();
+  expect(await chooser.evaluate(button => {
+    const bounds = button.getBoundingClientRect();
+    const label = document.createRange();
+    label.selectNodeContents(button);
+    const text = label.getBoundingClientRect();
+    return text.left >= bounds.left && text.right <= bounds.right && bounds.right <= innerWidth &&
+      text.height <= parseFloat(getComputedStyle(button).lineHeight) + 1;
+  })).toBe(true);
+  await file.setInputFiles({ name: 'sample.pptx', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', buffer: Buffer.from('test') });
+  const dialog = page.getByRole('alertdialog');
+  await expect(dialog).toContainText('reuse slide content and embedded artwork');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toBeHidden();
+});

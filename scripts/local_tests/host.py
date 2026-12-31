@@ -32,6 +32,7 @@ DOCKERFILES = ("Dockerfile", "ci/preflight.Dockerfile")
 # Everything the image's `checks` stage copies in or is built from.
 IMAGE_INPUTS = (
     *DOCKERFILES,
+    "web/patches/@openpresentation__opf-pptx@0.40.0.patch",
     "presentation-engine/package.json",
     "presentation-engine/package-lock.json",
     "presentation-engine/run.mjs",

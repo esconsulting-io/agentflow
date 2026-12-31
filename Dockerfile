@@ -7,6 +7,9 @@ FROM node:24-bookworm-slim AS presentation
 WORKDIR /opt/presentation-engine
 COPY presentation-engine/package*.json ./
 RUN npm ci --ignore-scripts --omit=dev
+COPY web/patches/@openpresentation__opf-pptx@0.40.0.patch /tmp/fonts.patch
+RUN apt-get update && apt-get install -y --no-install-recommends patch \
+    && patch --batch --forward -d node_modules/@openpresentation/opf-pptx -p1 < /tmp/fonts.patch
 COPY presentation-engine/run.mjs presentation-engine/tabler-icons.svg presentation-engine/TABLER-LICENSE.txt ./
 
 FROM python:3.11-slim-trixie AS base

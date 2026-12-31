@@ -106,6 +106,19 @@ async def read_preview(conversation: str, key: str) -> dict[str, Any]:
     return DeckContent.model_validate_json(raw).model_dump()
 
 
+def _font_families(value: Any):
+    if isinstance(value, list):
+        for child in value:
+            yield from _font_families(child)
+    elif isinstance(value, dict):
+        for key, child in value.items():
+            if key in ("fontFamily", "fontScheme"):
+                names = child.values() if isinstance(child, dict) else [child]
+                yield from (name for name in names if isinstance(name, str) and 0 < len(name) <= 120)
+            else:
+                yield from _font_families(child)
+
+
 async def render(
     document: dict[str, Any],
     start: int | None = None,
@@ -118,9 +131,7 @@ async def render(
     if len(payload) > 500_000:
         raise AuthoredArtifactValidationError("Presentation source exceeds 500 KB")
     tenant = get_tenant_id()
-    design = document.get("design")
-    scheme = design.get("fontScheme") if isinstance(design, dict) else None
-    families = [name for name in scheme.values() if isinstance(name, str)][:8] if isinstance(scheme, dict) else []
+    families = list(dict.fromkeys(_font_families(document)))[:8]
     faces = await fonts.faces(tenant, families) if tenant and not topic and families else []
     payload = json.dumps(
         {

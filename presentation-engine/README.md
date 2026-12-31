@@ -1,6 +1,6 @@
 # Presentation preview
 
-The AgentFlow Docker image installs this worker automatically. For a source checkout, install Node 24 and run `npm ci --ignore-scripts --prefix presentation-engine` from the repository root. A separate Python wheel deployment must ship this directory and its installed dependencies and set `AGENTFLOW_PRESENTATION_ENGINE` to its absolute path.
+The AgentFlow Docker image installs this worker automatically. For a source checkout, install Node 24 and run `npm ci --ignore-scripts --prefix presentation-engine && npm run --prefix presentation-engine apply-font-patch` from the repository root. A separate Python wheel deployment must ship this directory and its installed dependencies and set `AGENTFLOW_PRESENTATION_ENGINE` to its absolute path.
 
 The author sends the OpenPresentation document to preview_presentation and saves the inspected revision by preview_id. The author can patch that revision and render again. Request topic=index for native schema names and manuals. Request a manual name for its section keys, then a key for the section text. Node validates the document and renders up to four PNGs per preview. It receives JSON on stdin. Acorn draws slides from OPF in the browser and exports editable PPTX on demand. Conversation images and supported data figures resolve during preview and in the viewer. Images use file references scoped to the conversation.
 

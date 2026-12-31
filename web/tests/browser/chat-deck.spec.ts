@@ -12,7 +12,11 @@ test('a saved deck keeps the active slide in presentation mode and excludes note
   const wire = sdkChatApi();
   const id = 'art_ae1234567890';
   const title = 'Onboarding pilot';
-  await page.route('**/brand-fonts?*', (route) => route.fulfill({ json: [] }));
+  const requestedFonts = new Set<string>();
+  await page.route('**/brand-fonts?*', (route) => {
+    for (const name of new URL(route.request().url()).searchParams.getAll('family')) requestedFonts.add(name);
+    return route.fulfill({ json: [] });
+  });
   const picture = {
     title: 'Pilot illustration',
     image_file_id: 'pilot',
@@ -97,6 +101,9 @@ test('a saved deck keeps the active slide in presentation mode and excludes note
       ].map(([id, text, ...refs]) => ({
         id,
         title: text,
+        ...(id === 'next'
+          ? { shapes: [{ x: 0.1, y: 0.8, width: 0.7, height: 0.1, text: [{ text: 'Pilot', fontFamily: 'Inline Font' }] }] }
+          : {}),
         notes: id === 'time' ? 'The pilot included two teams. Check the sample size before expanding.' : '',
         ...(refs.length
           ? {
@@ -203,6 +210,7 @@ test('a saved deck keeps the active slide in presentation mode and excludes note
     expect(file.suggestedFilename()).toBe(title + '.pptx');
     const parts = unzipSync(await readFile(await file.path()));
     const theme = strFromU8(parts['ppt/theme/theme1.xml']);
+    expect(requestedFonts.has('Inline Font')).toBe(true);
     expect(theme).not.toContain('Missing Brand Font');
     expect(theme).toContain('typeface="Inter"');
     expect(Object.keys(parts).some((name) => name.endsWith('.fntdata'))).toBe(true);

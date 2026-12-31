@@ -56,7 +56,14 @@ export async function prepare(
       }
     }),
   );
-  const doc = JSON.parse(JSON.stringify(deck.document), (_key, value) => {
+  const families = new Set<string>();
+  const doc = JSON.parse(JSON.stringify(deck.document), (key, value) => {
+    if (key === 'fontFamily' || key === 'fontScheme') {
+      for (const family of key === 'fontFamily' ? [value] : Object.values(value ?? {})) {
+        if (typeof family === 'string' && family.length > 0 && family.length <= 120 && families.size < 8)
+          families.add(family);
+      }
+    }
     const block = replacements.get(value?.image?.src);
     if (block && 'image' in block && block.image) {
       const image = block.image;
@@ -86,10 +93,7 @@ export async function prepare(
     });
     return text.join(' ') || deck.title;
   });
-  const families = Object.values(doc.design?.fontScheme ?? {})
-    .filter((v): v is string => typeof v === 'string')
-    .slice(0, 8);
-  const brand = families.length && loadBrandFonts ? await loadBrandFonts(families, signal) : [];
+  const brand = families.size && loadBrandFonts ? await loadBrandFonts([...families], signal) : [];
   const fonts = await loadFonts({
     substitutionPolicy: 'visual',
     fallbackFamily: 'Inter',
