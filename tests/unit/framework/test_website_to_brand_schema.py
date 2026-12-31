@@ -830,7 +830,19 @@ async def test_suggest_brand_profile_passes_typography_hints_from_page_and_style
     </html>
     """
 
-    async def fake_fetch(_session: Any, url: str, **_kwargs: Any) -> _FakeResponse:
+    import io
+
+    from PIL import Image
+
+    from agentflow_core.security.url_safety import SafeUrlFetchResult
+
+    async def fake_fetch(_session: Any, url: str, **_kwargs: Any) -> _FakeResponse | SafeUrlFetchResult:
+        if url.endswith("hero.png"):
+            buffer = io.BytesIO()
+            Image.new("RGB", (32, 32), "red").save(buffer, "PNG")
+            return SafeUrlFetchResult(
+                url=url, status=200, headers={"content-type": "image/png"}, body=buffer.getvalue(), text=""
+            )
         if url.endswith("site.css"):
             return _FakeResponse(
                 'body { font-family: "Open Sans", sans-serif; --radius-md: 8px; --space-4: 16px; }',
@@ -839,6 +851,7 @@ async def test_suggest_brand_profile_passes_typography_hints_from_page_and_style
         return _FakeResponse(html, "https://contoso.com/")
 
     with (
+        patch("agentflow_core.first_party.brand.website.supports_vision", return_value=True),
         patch(
             "agentflow_core.first_party.brand.website.assert_url_fetch_allowed",
             new=AsyncMock(return_value="https://contoso.com/"),
@@ -851,10 +864,15 @@ async def test_suggest_brand_profile_passes_typography_hints_from_page_and_style
         patch("agentflow_core.first_party.brand.website.get_llm_service") as get_service,
         patch("agentflow_core.first_party.brand.website.get_tenant_id", return_value="test-tenant"),
     ):
-        get_service.return_value.create_chat_completion = AsyncMock(return_value=_fake_llm_response({}))
-        await suggest_brand_profile_from_url("https://contoso.com/")
+        get_service.return_value.create_chat_completion = AsyncMock(
+            return_value=_fake_llm_response({"design_tokens": {"visual_observation": "Solid red field"}})
+        )
+        suggestion = await suggest_brand_profile_from_url("https://contoso.com/")
 
-    prompt = get_service.return_value.create_chat_completion.await_args.kwargs["messages"][1]["content"]
+    assert "Image analysis — Solid red field" in suggestion.profile.design_tokens.website_samples
+    parts = get_service.return_value.create_chat_completion.await_args.kwargs["messages"][1]["content"]
+    assert parts[1]["image_url"]["url"].startswith("data:image/")
+    prompt = parts[0]["text"]
     assert "Typography hints from HTML/CSS:\n- Open Sans: role=" in prompt
     assert "weights=300, 400, 700" in prompt
     assert "- Social: LinkedIn — https://www.linkedin.com/company/contoso" in prompt
@@ -1090,3 +1108,39 @@ async def test_fetch_linked_stylesheet_texts_returns_empty_when_no_links() -> No
 
     mock_fetch.assert_not_called()
     assert result == []
+
+
+def test_visual_evidence_preserves_composition_and_real_assets():
+    from agentflow_core.first_party.brand.website import _website_samples
+
+    html = (
+        """<main><h1 class="display">Title</h1><img src="icon.png"><img src="/field.jpg" alt="Orchard">"""
+        + "".join(f'<p style="font-size:{i}px">test</p>' for i in range(10))
+        + '<div class="grid"></div></main>'
+    )
+    css = (
+        ":root{--headline:4rem}.display{font-size:var(--headline);line-height:1.1}"
+        ".grid{display:grid;gap:2rem;grid-template-columns:1fr 2fr}"
+    )
+    samples = _website_samples(html, "https://example.org/", [css])
+    assert "Image Orchard https://example.org/field.jpg" in samples
+    assert not any("icon.png" in s for s in samples)
+    assert any("font-size: 4rem" in s and "line-height: 1.1" in s for s in samples)
+    assert any("grid-template-columns: 1fr 2fr" in s for s in samples)
+
+
+def test_media_library_only_includes_first_party_distinct_visible_images():
+    from agentflow_core.first_party.brand.website import _website_images
+
+    images = _website_images(
+        """<img src="/field.jpg" alt="Orchard"><img src="/field.jpg">
+        <img src="/tracking.png"><img src="/hidden.png" height="1">
+        <img src="https://other.org/example.jpg"><img src="/hero.jpg">""",
+        "https://example.org/",
+        "https://example.org/logo.png",
+        "https://example.org/hero.jpg",
+    )
+    assert [(i.label, i.url) for i in images] == [
+        ("Logo", "https://example.org/logo.png"),
+        ("Orchard", "https://example.org/field.jpg"),
+    ]

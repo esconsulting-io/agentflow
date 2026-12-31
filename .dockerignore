@@ -101,6 +101,7 @@ ehthumbs.db
 
 # Node.js (if any frontend build artifacts exist)
 node_modules/
+presentation-engine/node_modules/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*

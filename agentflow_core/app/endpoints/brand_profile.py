@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Path, Query, UploadFile
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from agentflow_core.app.api_errors import ApiError, api_error_responses
@@ -20,7 +20,7 @@ from agentflow_core.app.endpoints.principal_guards import BRANDING_WRITE_SCOPE
 from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
 from agentflow_core.content_sources.first_party import BRAND_MODULE, first_party_enabled
 from agentflow_core.error_codes import ErrorCode
-from agentflow_core.first_party.brand import BrandUnavailableError
+from agentflow_core.first_party.brand import BrandUnavailableError, fonts, media
 from agentflow_core.first_party.brand.brand_profile_service import (
     get_brand_profile,
     regenerate_brand_profile_from_website,
@@ -107,8 +107,12 @@ class BrandLink(StrictBrandModel):
 
 
 class DesignTokens(StrictBrandModel):
+    website_images: list[BrandLink] = Field(default_factory=list, max_length=16)
     radius_px: list[DesignTokenPixel] = Field(default_factory=list, max_length=8)
     spacing_px: list[DesignTokenPixel] = Field(default_factory=list, max_length=12)
+    website_samples: list[Annotated[str, Field(min_length=1, max_length=600)]] = Field(
+        default_factory=list, max_length=16
+    )
     shadow_tokens: list[ShadowToken] = Field(default_factory=list, max_length=8)
 
 
@@ -230,3 +234,54 @@ async def reset_brand_profile_endpoint(
     ),
 ) -> dict:
     return _profile_response(await reset_brand_profile(updated_by=current_user.user_id))
+
+
+BrandWriter = Annotated[
+    AuthenticatedPrincipal,
+    authorize(
+        _BRANDING_WRITE,
+        detail="Tenant admin permission required for brand image changes.",
+        principal=Depends(get_current_principal),
+    ),
+]
+
+
+@router.get("/brand-fonts")
+async def presentation_fonts(
+    family: Annotated[list[Annotated[str, Field(min_length=1, max_length=120)]], Query(min_length=1, max_length=8)],
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+) -> list[fonts.Face]:
+    return await fonts.faces(current_user.tenant_name, family)
+
+
+@router.get("/brand-media")
+async def list_brand_media(current_user: AuthenticatedPrincipal = Depends(get_current_user)) -> list[str]:
+    return await media.list_uploads(current_user.tenant_name)
+
+
+@router.post("/brand-media/{kind}", status_code=201)
+async def upload_brand_media(kind: media.MediaKind, file: UploadFile, current_user: BrandWriter) -> str:
+    try:
+        return await media.save_upload(
+            current_user.tenant_name,
+            kind,
+            file.filename or "image",
+            await file.read((media.MAX_REFERENCE_BYTES if kind == "presentations" else media.MAX_BYTES) + 1),
+        )
+    except ValueError as exc:
+        raise ApiError(
+            422,
+            ErrorCode.VALIDATION_ERROR,
+            "Use a self-contained PPTX up to 16 MB with 1–60 visible slides."
+            if kind == "presentations"
+            else fonts.FONT_ERROR
+            if kind == "fonts"
+            else media.IMAGE_ERROR,
+        ) from exc
+
+
+@router.delete("/brand-media/{kind}/{name}", status_code=204)
+async def delete_brand_media(
+    kind: media.MediaKind, name: Annotated[str, Path(pattern=media.MEDIA_NAME)], current_user: BrandWriter
+) -> None:
+    await media.remove_upload(current_user.tenant_name, kind, name)

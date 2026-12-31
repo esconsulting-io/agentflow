@@ -1970,6 +1970,7 @@
     "default_export_format:keyword_only?",
     "required_tools:keyword_only?",
     "required_skills:keyword_only?",
+    "authoring_skill:keyword_only?",
     "cache_ref_normalizer:keyword_only?",
     "cache_ref_sources:keyword_only?",
     "content_attributes:keyword_only?",

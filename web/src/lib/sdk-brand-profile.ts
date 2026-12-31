@@ -9,7 +9,7 @@ import {coreSession} from './core-session.ts';
 import {BrandSessionError} from './brand-assets.ts';
 import {isSdkBrandSessionRetired} from './sdk-brand-assets.ts';
 import {brandProfileDefault,brandProfileFields,brandProfilePatch,brandProfileRecord,brandProfileSchema,parseBrandProfileValues,sameBrandProfileValue,type BrandProfileValues} from './brand-profile-schema.ts';
-import {BrandProfileWriteError,type BrandProfileDocument,type BrandProfileRepository} from './brand-profile.ts';
+import {BrandProfileWriteError,type BrandProfileDocument,type BrandProfileRepository,type MediaChange} from './brand-profile.ts';
 export function createSdkBrandProfileRepository(options:{client:WorkspaceSession;session:WorkspaceSession;fetch?:typeof fetch}):BrandProfileRepository{
  const tenant=new Headers(options.client.transport.extra_headers).get('x-agentflow-tenant'),lifetime=new AbortController();let live=true,owner:string|null=null;
  function retire(){live=false;lifetime.abort();}
@@ -53,6 +53,28 @@ export function createSdkBrandProfileRepository(options:{client:WorkspaceSession
   }
   return {
    read,
+   async media(change?:MediaChange){
+    const base = options.client.endpoint + '/api/v1/brand-media';
+    const send = async (path:string, init:RequestInit={})=>{
+     active(signal);
+     const response=await (options.fetch??fetch)(base+path,{...init,headers:boundHeaders,cache:'no-store',redirect:'error',signal:request().signal});
+     if(response.status===401){retire();throw new BrandSessionError();}
+     active(signal);
+     if(!response.ok)throw Error('Brand image request failed.');
+     return response;
+    };
+    if(change && 'file' in change){
+     const body = new FormData();
+     body.append('file',change.file);
+     await send('/'+encodeURIComponent(change.kind),{method:'POST',body});
+    }else if(change){
+     await send('/'+change.remove.split('/').map(encodeURIComponent).join('/'),{method:'DELETE'});
+    }
+    const rows:unknown=await (await send('')).json();
+    active(signal);
+    if(!Array.isArray(rows)||!rows.every(row=>typeof row==='string' && /^[a-z]+\/[a-f0-9]{64}-[^/]+$/.test(row)))throw Error('Invalid brand media.');
+    return rows;
+   },
    async update(body:Partial<BrandProfileValues>){document((await putBrandProfileEndpointApiV1BrandProfilePut({...request(),body})).data);},
    async reset(){document((await resetBrandProfileEndpointApiV1BrandProfileResetPost(request())).data);},
    async regenerate(){return document((await regenerateBrandProfileEndpointApiV1BrandProfileRegeneratePost(request())).data);},
@@ -71,5 +93,5 @@ export function createSdkBrandProfileRepository(options:{client:WorkspaceSession
    active(signal);const confirmed=await op.read();if(confirmed.version===null||keys.some(key=>!sameBrandProfileValue(confirmed.values[key],expected![key])))throw new BrandProfileWriteError('uncertain',confirmed,expected);return confirmed;
   }catch(error){active(signal);if(error instanceof BrandProfileWriteError)throw error;throw new BrandProfileWriteError(op?.outcome??'rejected',undefined,expected);}
  }
- return{key:crypto.randomUUID(),retire,async read(signal){try{return await(await operation(signal)).read();}catch(error){active(signal);throw error;}},save:(before,after,signal)=>perform(before,signal,'save',parseBrandProfileValues(after)),replace:(kind,before,signal)=>perform(before,signal,kind)};
+ return{key:crypto.randomUUID(),retire,async media(signal,change){return (await operation(signal)).media(change);},async read(signal){try{return await(await operation(signal)).read();}catch(error){active(signal);throw error;}},save:(before,after,signal)=>perform(before,signal,'save',parseBrandProfileValues(after)),replace:(kind,before,signal)=>perform(before,signal,kind)};
 }

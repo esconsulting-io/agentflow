@@ -1,0 +1,286 @@
+import base64
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from agentflow_core.artifacts import authored_content as ARTIFACT
+from agentflow_core.artifacts.authored_content import AuthoredArtifactContent
+from agentflow_core.artifacts.generation_errors import AuthoredArtifactValidationError
+from agentflow_core.bundled.tools.internal.preview_presentation import preview_presentation
+from agentflow_core.streaming.artifact_parsers import parse_artifact_xml
+
+
+@pytest.mark.parametrize("name", ["product", "field", "brief"])
+async def test_packaged_examples_render_and_publish(name):
+    doc = json.loads((Path("agentflow_core/bundled/skills/slides/examples") / f"{name}.json").read_text())
+    runtime = SimpleNamespace(conversation=SimpleNamespace(conversation_id="pilot"))
+    result = await preview_presentation(reference=name, runtime=runtime)
+    assert len(result["images"]) == len(doc["slides"])
+    for image in result["images"]:
+        assert base64.b64decode(image).startswith(b"\x89PNG")
+    draft = {"title": "Pilot", "document": doc}
+    source = parse_artifact_xml("deck", f"<deck>{json.dumps(draft)}</deck>")
+    assert (await AuthoredArtifactContent("pilot").prepare("deck", source))["document"] == doc
+
+
+@pytest.mark.parametrize("src", ["file:///tmp/data", "https://example.com/img.png", "../logo.svg"])
+async def test_external_figure_sources_never_resolve(src):
+    with pytest.raises(AuthoredArtifactValidationError):
+        await AuthoredArtifactContent("pilot").prepare(
+            "deck", {"title": "Title", "document": {"slides": [{"id": "a", "image": {"src": src}}]}}
+        )
+
+
+async def test_agent_inspects_schema_revises_and_publishes_only_in_originating_conversation(monkeypatch):
+    from types import SimpleNamespace
+
+    from agentflow_core.artifacts.content_edits import JsonContentPatch
+    from agentflow_core.bundled.artifacts.deck import content
+    from agentflow_core.bundled.tools.internal.preview_presentation import preview_presentation
+
+    cache = {}
+
+    async def save(key, value, ex):
+        assert ex > 0
+        cache[key] = value
+
+    client = SimpleNamespace(set=save, get=AsyncMock(side_effect=cache.get))
+    monkeypatch.setattr(content, "get_shared_redis", AsyncMock(return_value=client))
+    monkeypatch.setattr(content, "get_tenant_id", lambda: "one")
+    runtime = SimpleNamespace(conversation=SimpleNamespace(conversation_id="demo"))
+    schema = await preview_presentation(topic="Chart", runtime=runtime)
+    assert "data" in schema["schema"]["properties"]
+    doc = {"slides": [{"id": "first", "layout": "cover", "title": "Draft"}]}
+    first = await preview_presentation(document=doc, runtime=runtime)
+    patch = JsonContentPatch.model_validate(
+        {"format": "json_patch", "operations": [{"op": "replace", "path": "/slides/0/title", "value": "Revised"}]}
+    )
+    second = await preview_presentation(preview_id=first["preview_id"], patch=patch, runtime=runtime)
+    assert first["images"] != second["images"]
+
+    def payload(result):
+        return {"title": "Test", "document": {"preview_id": result["preview_id"]}}
+
+    author = AuthoredArtifactContent("demo")
+    saved = await author.prepare("deck", payload(first))
+    assert saved["document"] == doc
+    updated = await author.prepare("deck", payload(second), previous=saved)
+    assert updated["document"]["slides"][0]["title"] == "Revised"
+    with pytest.raises(AuthoredArtifactValidationError):
+        await AuthoredArtifactContent("other").prepare("deck", payload(second))
+    monkeypatch.setattr(content, "get_tenant_id", lambda: "two")
+    with pytest.raises(AuthoredArtifactValidationError):
+        await author.prepare("deck", payload(first))
+
+
+async def test_uploaded_picture_is_rendered_and_missing_image_fails_before_publication(monkeypatch):
+    from io import BytesIO
+
+    from PIL import Image
+
+    from agentflow_core.bundled.tools.internal import preview_presentation as tool
+
+    file = "b842a293-b845-40f9-a808-790aba74158b"
+    doc = {"slides": [{"id": "photo", "title": "Picture", "image": {"src": "file:" + file, "alt": "Test"}}]}
+    monkeypatch.setattr(
+        ARTIFACT,
+        "search_attachment_files",
+        AsyncMock(return_value=[{"file_id": file, "file_type": ".png", "original_name": "test.png"}]),
+    )
+    fetch = AsyncMock(return_value={})
+    monkeypatch.setattr(tool, "fetch_image_bytes_concurrent", fetch)
+    monkeypatch.setattr(tool, "save_preview", AsyncMock(return_value=None))
+    with pytest.raises(AuthoredArtifactValidationError, match="Unavailable image"):
+        await tool.preview(doc, "pilot", 1)
+    buf = BytesIO()
+    Image.new("RGB", (120, 90), "#11ff23").save(buf, format="PNG")
+    fetch.return_value = {file: buf.getvalue()}
+    from types import SimpleNamespace
+
+    runtime = SimpleNamespace(conversation=SimpleNamespace(conversation_id="pilot"))
+    inspected = await tool.preview_presentation(image_src="file:" + file, runtime=runtime)
+    assert fetch.await_args.kwargs["conversation_id"] == "pilot"
+    assert base64.b64decode(inspected["images"][0]) == buf.getvalue()
+    icon = await tool.preview_presentation(topic="icon:activity", runtime=runtime)
+    picture = {"src": "file:" + file, "alt": "Photo", "fit": "cover", "focus": {"x": 0.25, "y": 0.6}}
+    doc["slides"][0] = {
+        "id": "photo",
+        "design": {"background": {"image": picture}},
+        "shapes": [
+            {
+                "x": 0.15,
+                "y": 0.45,
+                "width": 0.32,
+                "height": 0.33,
+                "shape": {"name": "roundedRectangle", "fill": "accent1"},
+                "layer": "back",
+            },
+            {"x": 0.2, "y": 0.4, "width": 0.22, "height": 0.39, "image": {**picture, "shape": "ellipse"}},
+            {"x": 0.6, "y": 0.4, "width": 0.1, "height": 0.177, **icon},
+        ],
+    }
+    result = await tool.preview(doc, "pilot", 1)
+    image = Image.open(BytesIO(base64.b64decode(result["images"][0]))).convert("RGB")
+    assert sum(1 for pixel in image.get_flattened_data() if pixel == (17, 255, 35)) > 1000
+
+
+async def test_brand_image_import_scopes_download_and_upload(monkeypatch):
+    from io import BytesIO
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from agentflow_core.bundled.tools.internal import presentation_images as images
+    from agentflow_core.exceptions import ToolError
+
+    runtime = SimpleNamespace(
+        identity=SimpleNamespace(tenant_id="tenant", agent_id="author", user_id="user"),
+        conversation=SimpleNamespace(conversation_id="demo"),
+    )
+    buf = BytesIO()
+    Image.new("RGB", (120, 90)).save(buf, format="PNG")
+    fetch = AsyncMock(return_value=SimpleNamespace(body=buf.getvalue()))
+    save = AsyncMock(return_value={"file_id": "b842a293-b845-40f9-a808-790aba74158b"})
+    monkeypatch.setattr(
+        images, "get_brand_profile", AsyncMock(return_value={"hero_image_url": "https://brand.example/header.png"})
+    )
+    monkeypatch.setattr(
+        images, "get_brand_assets", AsyncMock(return_value={"favicon_url": "https://brand.example/favicon.png"})
+    )
+    monkeypatch.setattr(images, "fetch_text_with_safe_redirects", fetch)
+    monkeypatch.setattr(images, "ingest_bytes", save)
+    with pytest.raises(ToolError):
+        await images.import_presentation_image("https://brand.example/other.png", runtime=runtime)
+    fetch.assert_not_called()
+    result = await images.import_presentation_image("favicon", runtime=runtime)
+    assert result["src"] == "file:b842a293-b845-40f9-a808-790aba74158b"
+    assert fetch.await_args.kwargs["allowed_netlocs"] == {"brand.example"}
+    assert save.await_args.kwargs["conversation_id"] == "demo"
+    assert save.await_args.kwargs["content_bytes"] == buf.getvalue()
+
+
+async def test_unsupported_font_is_reported_and_aggregate_survives_preview():
+    from agentflow_core.bundled.artifacts.deck.content import render
+    from agentflow_core.bundled.tools.internal import preview_presentation as tool
+
+    draft = {
+        "document": {
+            "design": {"fontScheme": {"heading": "Uninstalled Demo", "body": "Uninstalled Demo"}},
+            "slides": [
+                {
+                    "id": "m",
+                    "title": "Monthly total",
+                    "blocks": [{"image": {"src": "artifact:art_m", "alt": "Total units"}}],
+                }
+            ],
+        },
+        "snapshots": {
+            "art_m": {
+                "type": "metric",
+                "content": {
+                    "label": "Units",
+                    "aggregate": "sum",
+                    "field": "n",
+                    "dataset": {"rows": [{"n": 12}, {"n": 22}]},
+                },
+            }
+        },
+    }
+    assert await tool.resolve_visuals(draft, "demo") == {}
+    assert draft["document"]["slides"][0]["blocks"][0]["metric"]["value"] == 34
+    result = await render(draft["document"], 1)
+    assert result["font_substitutions"]["Uninstalled Demo"] == "Inter"
+
+
+@pytest.mark.parametrize("kind", ["svg", "webp"])
+def test_brand_artwork_preserves_transparency_and_proportions_in_slide_png(kind):
+    from io import BytesIO
+
+    from PIL import Image
+
+    from agentflow_core.first_party.brand.media import prepare_image
+
+    source = (
+        b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 20"><rect width="40" height="20" fill="red"/></svg>'
+    )
+    if kind == "webp":
+        picture = Image.new("RGBA", (80, 20))
+        picture.paste("red", (0, 0, 40, 20))
+        buf = BytesIO()
+        picture.save(buf, format="WEBP", lossless=True)
+        source = buf.getvalue()
+    data, extension = prepare_image(source)
+    with Image.open(BytesIO(data)) as rendered:
+        assert (extension, rendered.format) == ("png", "PNG")
+        assert rendered.width == 4 * rendered.height
+        assert rendered.getpixel((2, 2)) == (255, 0, 0, 255)
+        assert rendered.getpixel((rendered.width - 2, 2))[3] == 0
+
+
+def test_brand_import_rejects_external_svg_before_rendering():
+    from agentflow_core.first_party.brand.media import prepare_image
+
+    with pytest.raises(ValueError, match="SVG images"):
+        prepare_image(b'<svg xmlns="http://www.w3.org/2000/svg"><image href="https://other.example/image.jpg"/></svg>')
+
+
+async def test_brand_reference_is_visual_only_scoped_and_paged(monkeypatch):
+    from agentflow_core.first_party.brand import media
+    from agentflow_core.mcp_result_view import mcp_result_images
+
+    storage = AsyncMock()
+    monkeypatch.setattr(media, "get_s3_service", {"tenant": storage, "other": AsyncMock()}.__getitem__)
+    monkeypatch.setattr(
+        media, "render_reference", AsyncMock(return_value=(b"visible pdf", {"total": 5, "fonts": ["Example"]}))
+    )
+    key = await media.save_upload("tenant", "presentations", "Sample.pptx", b"original with notes")
+    stored = storage.upload_bytes.await_args.args[0]
+    assert b"original" not in stored
+    storage.list_files.return_value = [{"key": media._PREFIX + key}]
+    storage.download_bytes.return_value = stored
+    parser = AsyncMock(return_value=[b"last page"])
+    monkeypatch.setattr(media, "run_native_parser_bytes", parser)
+    with pytest.raises(ValueError, match="no longer available"):
+        await media.reference_pages("other", key, 1)
+    with pytest.raises(ValueError, match="Unknown brand image"):
+        await media.read_upload("tenant", key)
+    result = await media.reference_pages("tenant", key, 5)
+    parser.assert_awaited_once_with("pdf_render", b"visible pdf", numbers=[5], crop=None)
+    assert result["fonts"] == ["Example"] and "pdf" not in result
+    images = mcp_result_images(result, tool_call_id="test", tool_name="preview_presentation")
+    assert base64.b64decode(images[0]["data"]) == b"last page"
+
+    parser.return_value = [b"page"] * 4
+    sample = await media.reference_pages("tenant", key, None)
+    assert sample["pages"] == [1, 2, 4, 5]
+    storage.list_files.return_value = []
+    with pytest.raises(ValueError, match="no longer available"):
+        await media.reference_pages("tenant", key, None)
+
+
+async def test_reference_style_excludes_hidden_slides_and_speaker_notes(tmp_path):
+    from pptx import Presentation
+    from pptx.dml.color import RGBColor
+
+    from agentflow_core.document_parsing.native_parser import run_native_parser
+
+    deck = Presentation()
+    for name, color in [("Visible", "102030"), ("Hidden", "AABBCC")]:
+        slide = deck.slides.add_slide(deck.slide_layouts[6])
+        run = slide.shapes.add_textbox(0, 0, 500000, 500000).text_frame.paragraphs[0].add_run()
+        run.text = name
+        run.font.name = name
+        run.font.color.rgb = RGBColor.from_string(color)
+        slide.notes_slide.notes_text_frame.text = "Private notes"
+        if name == "Hidden":
+            slide.element.set("show", "0")
+    file = tmp_path / "sample.pptx"
+    deck.save(str(file))
+    assert await run_native_parser("pptx", str(file), reference_style=True) == {
+        "total": 1,
+        "fonts": ["Visible"],
+        "colors": ["102030"],
+    }

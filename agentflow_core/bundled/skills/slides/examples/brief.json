@@ -1,0 +1,5 @@
+{"design":{"theme":"boardroom"},"slides":[
+{"id":"question","layout":"cover","title":"A second morning ferry","subtitle":"Harbor service review"},
+{"id":"volume","layout":"chart-beside","title":"Friday demand exceeds the 80-seat limit","blocks":[{"chart":{"type":"column","data":{"columns":["Day","Bookings","Capacity"],"rows":[["Mon",54,80],["Tue",63,80],["Wed",71,80],["Thu",79,80],["Fri",94,80]]},"alt":"Friday has 14 more bookings than seats."}},{"text":[{"text":"Start with one extra Friday sailing.","bold":true}," The first four days still have room."]}]},
+{"id":"decision","layout":"table","title":"Review the trial after four Fridays","table":{"columns":["Decision","Evidence"],"rows":[["Continue","Both sailings cover crew costs"],["Stop","The extra sailing runs at a loss"]]}}
+]}

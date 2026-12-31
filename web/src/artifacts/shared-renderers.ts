@@ -1,4 +1,6 @@
 import CodeExecutionResult, { codeExecutionResult } from './CodeExecutionResult.vue';
+import PresentationDeck from './PresentationDeck.vue';
+import { deck } from './deck';
 import { invitation } from './invitation';
 import ToolPreview, { toolDraft } from './ToolPreview.vue';
 import SkillPreview from './SkillPreview.vue';
@@ -12,7 +14,8 @@ import ReferenceTable from './ReferenceTable.vue';
 import InvitationDraft from './InvitationDraft.vue';
 import Recommendations from './Recommendations.vue';
 import WorkItemDraft from './WorkItemDraft.vue';
-import { h } from 'vue';
+import { h, inject } from 'vue';
+import { brandFontKey } from '../lib/brand-fonts';
 import type { ChatArtifactRenderers } from '@es-agentflow/acorn-ui-agentflow';
 
 const addresses = z.union([z.string(), z.array(z.string())]).nullish();
@@ -74,9 +77,11 @@ const recommendation = z.object({ action: z.string().min(1), reason: z.string().
 const recommendations = z.object({ rows: z.array(recommendation) });
 
 export function sharedArtifactRenderers(repository: ChatRepository) {
+  const loadBrandFonts = inject(brandFontKey, undefined);
   const drafts = new Map<string, PendingEmail>();
   return {
     code_execution_result: ({ artifact, headerStatus }) => h(CodeExecutionResult, { run: codeExecutionResult.parse(artifact.content), headerStatus }),
+    deck: ({ artifact, headerActions, resolveFigure }) => h(PresentationDeck, { loadBrandFonts, key: artifact.id, headerActions, resolveFigure, value: deck.parse(artifact.content) }),
     work_item_draft: ({ artifact, headerStatus, saveWorkItemDraft, signal }) => h(WorkItemDraft, { draft: workItemDraft.parse(artifact.content), headerStatus, saveWorkItemDraft, signal }),
     draft_tool: ({ artifact, headerStatus }) => h(ToolPreview, { headerStatus, draft: toolDraft.parse(artifact.content), state: artifact.artifactState }),
     draft_skill: ({ artifact, headerStatus }) => h(SkillPreview, { headerStatus, draft: parseSkillDraft(artifact.content), state: artifact.artifactState, title: artifact.title }),

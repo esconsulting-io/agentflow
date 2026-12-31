@@ -1,0 +1,5 @@
+{"design":{"theme":"keynote"},"slides":[
+{"id":"lead","layout":"cover","title":"Offline by design","subtitle":"Field notes without a signal"},
+{"id":"sync","title":"Your notes travel with you","blocks":[{"diagram":{"source":"flowchart LR\nA[Write offline] --> B[Save on device] --> C[Sync on reconnect]","alt":"Notes stay on the device until a connection returns."}}]},
+{"id":"try","layout":"closing","title":"Try it in airplane mode","subtitle":"Write one note, then reconnect."}
+]}

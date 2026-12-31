@@ -5869,6 +5869,16 @@ export const routedViews = {
             scope: 'tenant',
           },
         },
+        'brand-library-form': {
+          name: 'Brand library',
+          kind: 'form',
+          files: ['src/components/context/BrandMedia.vue'],
+          facts: { task: 'edit', saves: 'itself', scope: 'tenant' },
+          modes: {
+            upload: { name: 'Upload brand imagery', facts: { entry: 'file-picker' } },
+            remove: { name: 'Remove a brand image', facts: { entry: 'inline-confirmation' } },
+          },
+        },
         'brand-profile-form': {
           name: 'Brand profile',
           kind: 'form',
@@ -6084,9 +6094,13 @@ export const routedViews = {
           name: 'Chat artifact companion', kind: 'panel',
           parent: 'chat-conversation-timeline',
           files: ['src/components/chat/ChatWorkspace.vue', 'src/components/chat/ChatSurface.vue', 'src/components/chat/LiveChatSurface.vue',
-            'src/lib/live-chat-workspace-view.ts', 'src/artifacts/ResourceDraft.vue'],
+            'src/lib/live-chat-workspace-view.ts', 'src/artifacts/ResourceDraft.vue', 'src/artifacts/PresentationDeck.vue'],
           facts: { task: 'review-artifact', opens: 'artifact-result' },
           modes: {
+            deck: { name: 'Review a presentation', facts: { displays: 'slides-and-optional-speaker-notes', exports: 'pptx' } },
+            'deck-slides': { name: 'Navigate slides', facts: { navigation: 'thumbnails, arrows, slide number and zoom' } },
+            'deck-all': { name: 'Scroll all slides', facts: { layout: 'continuous with page breaks' } },
+            present: { name: 'Present slides full screen', facts: { hides: 'speaker-notes' } },
             'agent-draft': { name: 'Review and edit an agent definition', facts: { displays: 'agent-settings-and-resources', saves: 'reviewed-revision' } },
             'create-agent': { name: 'Create the reviewed agent', facts: { creates: 'agent-from-draft' } },
             'discard-agent-draft': { name: 'Confirm discarding an agent draft', facts: { resolves: 'discarded' } },

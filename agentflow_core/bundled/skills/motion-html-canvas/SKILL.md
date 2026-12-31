@@ -15,6 +15,8 @@ required_skills:
 
 # Motion HTML Canvas Playbook
 
+For a manually advanced presentation or PowerPoint, use load_artifact_spec("deck") when available. It includes the slides skill.
+
 Create a durable `motion_html_canvas` artifact when the user wants a timed visual sequence rather than a static artifact. You write the complete HTML frame deck yourself inside a `<motion_html_canvas>` tag in your response; the AgentFlow UI injects the playback runtime, and the server validates the document when the tag closes.
 
 ## When To Use

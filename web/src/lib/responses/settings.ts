@@ -46,6 +46,8 @@ export type BrandLink = import("@es-agentflow/sdk").BrandLink;
 export interface BrandDesignTokens extends ExtensibleRecord {
   radius_px: number[];
   spacing_px: number[];
+  website_samples?: string[];
+  website_images?: {label: string; url: string}[];
   shadow_tokens: string[];
 }
 

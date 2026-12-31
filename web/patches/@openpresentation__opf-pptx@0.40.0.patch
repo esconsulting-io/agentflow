@@ -1,0 +1,60 @@
+diff --git a/dist/embed-fonts.js b/dist/embed-fonts.js
+index d63f2aa8ec5cd27a8c1a7ae1f75e47150b39c627..1172839a795392b02f8d3f5c4cc4b8534a8172cc 100644
+--- a/dist/embed-fonts.js
++++ b/dist/embed-fonts.js
+@@ -181,7 +181,8 @@ const embeddablePolicy = row => row?.licenseClass === 'open' && row.embeddableBy
+ function facesOf(typeface, fonts) {
+   const resolveFont = fonts?.textMeasurement?.resolveFont, select = fonts?.registry?.selectEmbeddedFonts;
+   if (typeof resolveFont !== 'function' || typeof select !== 'function') return [];
+-  const split = splitWeightFace(typeface), family = split?.family ?? typeface, base = split?.weight ?? 400;
++  const split = splitWeightFace(typeface) ?? splitWeightFace(typeface, fonts.registry.describeFaces().map(face => face.family));
++  const family = split?.family ?? typeface, base = split?.weight ?? 400;
+   if (split?.italic) return [];
+   const found = [];
+   for (const [slot, bold, italic] of SLOTS) {
+@@ -231,10 +232,14 @@ export function embedOpenFonts(output, {fonts, report, zipOptions} = {}) {
+   const skip = (typeface, reason, message) => { skipped.push({typeface, reason}); report?.({code: 'font-not-embedded', path: '', family: typeface, reason, message}); };
+   for (const typeface of typefaces) {
+     const row = policyRowOf(typeface);
+-    if (row && row.licenseClass !== 'open') continue;
+-    if (!row) { skip(typeface, 'license', `${typeface} is not embedded: the OPF font policy has no license record for it, so OPF cannot tell whether its license allows embedding. A viewer without it substitutes another font.`); continue; }
+-    if (!embeddablePolicy(row)) { skip(typeface, 'license', `${typeface} is not embedded: its license (${row.license}) is not one OPF embeds (${EMBED_FONT_LICENSES.join(', ')}).`); continue; }
+-    const faces = facesOf(typeface, fonts);
++    // The host verifies editable embedding rights for tenant faces before registration.
++    // Keep the normal format, fsType and byte limits below for every face.
++    const faces = facesOf(typeface, fonts).filter(({entry}) =>
++      entry.license === 'tenant-editable' || embeddablePolicy(row));
++    if (!faces.length && !embeddablePolicy(row)) {
++      if (!row || row.licenseClass === 'open') skip(typeface, 'license', typeface + ' has no eligible embedding license.');
++      continue;
++    }
+     if (!faces.length) { skip(typeface, 'no-face', `${typeface} is not embedded: the fonts the export was given hold no face of it under its own name. A viewer without it substitutes another font.`); continue; }
+     const kept = [];
+     let reason;
+diff --git a/dist/index.js b/dist/index.js
+index 0b8a84475002dea7580f826d6851169d2fe08706..bc40d5235f9273a6b9173820ac55eb5d4c60a1b1 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -410,6 +410,7 @@ async function writeDeck(input, options) {
+   if (signed) presentation = signed.presentation;
+   const context = resolvePresentationContext(presentation, {...options,textMeasurement:undefined});
+   if (signed) context.math = {equations: signed.equations, picture: mathPictures(presentation, options)};
++  context.shapeFonts = options.fonts?.textMeasurement;
+   context.listMarkers = new Map();
+   context.imagePlaceholders = new Map();
+   // opf-pptx#221: the placeholder panels written as one native group, and the OPF_IMAGE_PLACEHOLDER_V1 records of image blocks.
+@@ -4778,6 +4779,14 @@ async function addShapeItem(slide, item, slideIndex, context, deck, addPicture,
+         ...(typeof run.fontFamily === 'string' ? {fontFace: run.fontFamily} : {}), ...(writtenAt(at) !== undefined ? {fontSize: drawnSize(at)} : {}), ...(run.superscript ? {baseline: SUPERSCRIPT} : run.subscript ? {baseline: SUBSCRIPT} : {}),
+         ...(aligned ? alignOf(Math.min(paragraph, Math.max(0, paragraphAligns.length - 1))) : {}),
+         ...(index < lines.length - 1 ? {breakLine: true} : {}), ...(paragraphStart && paragraphGap ? {paraSpaceBefore: paragraphGap} : {})};
++      // A shape run can override its box's weight. Preserve the provider's exact named face.
++      if (run.fontWeight && run.fontWeight !== 400 && run.fontWeight !== 700) {
++        const resolved = deck.shapeFonts?.resolveFont?.({fontFamily: run.fontFamily ?? style.fontFamily, fontWeight: run.fontWeight, italic: own.italic});
++        if (resolved?.fontFace && !resolved.substitute && resolved.resolvedWeight === run.fontWeight) {
++          own.fontFace = resolved.fontFace.family;
++          own.bold = resolved.fontFace.bold;
++        }
++      }
+       paragraphStart = index < lines.length - 1;
+       if (index < lines.length - 1) paragraph += 1;
+       // LH-11: a space core's line breaker never breaks at ("16 px") is written as a no-break space, so PowerPoint wraps the shape's text as the preview does.

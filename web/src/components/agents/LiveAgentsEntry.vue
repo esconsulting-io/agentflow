@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { provideBrandFonts } from "../../lib/brand-fonts";
 import { holdStartupWhile } from "../../composables/startup-readiness";
 import { useLazyComponents } from "../../composables/lazy-component";
 import { createSdkExperimentsRepository } from "../../lib/sdk-experiments-repository";
@@ -107,6 +108,7 @@ const tenantAccess = standalone ? createSdkTenantAccess({ client: props.workspac
 const tenant = shallowRef<AuthorizedTenant | null>(null), tenants = ref<AuthorizedTenant[]>([]), tenantChoice = ref('');
 let authorityCache = createSessionAuthorityCache();
 const client = shallowRef(props.workspace.agentflow), directory = shallowRef(hostedFixed ? hostedTenantDirectory(client.value)! : singleTenant ? localDirectory : createSdkScopeDirectory(client.value, authorityCache.seedFetch(fetch), { cache: true }));
+provideBrandFonts(() => client.value);
 const analyticsRepository = computed(() => createSdkTopicAnalyticsRepository({
   client: client.value, tenant: tenant.value ?? props.verifiedTenant, claimNamespace: props.workspace.claimNamespace,
 }));

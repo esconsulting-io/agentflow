@@ -3,7 +3,16 @@
 # Production-grade Dockerfile for AgentFlow with uv-managed dependencies
 # =============================================================================
 
+FROM node:24-bookworm-slim AS presentation
+WORKDIR /opt/presentation-engine
+COPY presentation-engine/package*.json ./
+RUN npm ci --ignore-scripts --omit=dev
+COPY presentation-engine/run.mjs presentation-engine/tabler-icons.svg presentation-engine/TABLER-LICENSE.txt ./
+
 FROM python:3.11-slim-trixie AS base
+COPY --from=presentation /usr/local/bin/node /usr/local/bin/node
+COPY --from=presentation /opt/presentation-engine /opt/presentation-engine
+ENV AGENTFLOW_PRESENTATION_ENGINE=/opt/presentation-engine
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \

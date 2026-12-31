@@ -1,0 +1,5 @@
+{"design":{"theme":"gazette"},"slides":[
+{"id":"open","layout":"cover","title":"The night shift","subtitle":"A field guide to moths"},
+{"id":"dusk","layout":"timeline","title":"A garden changes hands at dusk","timeline":[{"when":"Sunset","what":"Watch pale flowers open"},{"when":"Twilight","what":"Look for hovering moths"},{"when":"Dark","what":"Listen for bats"}]},
+{"id":"watch","layout":"statement","title":"Which flower gets the first visitor?","notes":"Give everyone a minute to watch in silence."}
+]}

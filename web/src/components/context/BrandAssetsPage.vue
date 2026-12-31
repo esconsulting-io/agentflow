@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
-import { AcornBadge, AcornButton, AcornForm, AcornFormField, AcornInformationList, AcornInlineAlert, AcornInput, AcornStack } from "@es-agentflow/acorn-ui-vue";
+import { AcornButton, AcornForm, AcornFormField, AcornInformationList, AcornInlineAlert, AcornInput, AcornStack } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../AcornTypography";
 import LoadingStatus from "../LoadingStatus.vue";
 import SettingsSection from "../settings/SettingsSection.vue";
@@ -61,7 +61,6 @@ holdStartupWhile(() => phase.value === "loading");
     <form id="brand-assets-form" ref="form" aria-label="Website and logos" @submit.prevent="save">
       <SettingsSection variant="card" title="Website and logos" :heading-level="3" heading-id="brand-assets-heading" :heading-tab-index="-1">
         <AcornStack>
-          <div><AcornBadge size="sm">Tenant-wide</AcornBadge></div>
           <LoadingStatus v-if="phase === 'loading'" message="Loading brand assets…" />
           <template v-if="state.baseline">
             <div data-acorn-settings-rows>
@@ -90,7 +89,7 @@ holdStartupWhile(() => phase.value === "loading");
               <div v-for="field in fields" :key="field.key"><dt>{{ field.label }}</dt><dd>{{ state.baseline[field.key] || 'Empty' }}</dd></div>
             </dl></AcornInformationList>
           </AcornStack>
-          <UnsavedChangesFooter :visible="dirty" status-text="Unsaved asset edits." form="brand-assets-form" :busy="phase === 'saving'" :disabled="disabled || Boolean(externalBlocked) || invalid" :clear-disabled="disabled || Boolean(externalBlocked)" :hide-save="phase === 'uncertain' || phase === 'forbidden'" :save-label="saveLabel" :clear-label="phase === 'conflict' ? 'Reload saved values' : 'Clear asset edits'" :return-focus="focusHeading" @clear="clear" />
+          <UnsavedChangesFooter :visible="dirty" status-text="Unsaved asset edits." form="brand-assets-form" :busy="phase === 'saving'" :disabled="disabled || Boolean(externalBlocked) || invalid" :clear-disabled="disabled || Boolean(externalBlocked)" :hide-save="phase === 'uncertain' || phase === 'forbidden'" :save-label="saveLabel" :clear-label="phase === 'conflict' ? 'Reload saved values' : 'Clear asset edits'" :return-focus="focusHeading" @clear="clear(); nextTick(focusHeading)" />
         </AcornStack>
       </SettingsSection>
     </form>

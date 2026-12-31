@@ -1,5 +1,6 @@
 """Synchronous local Office readers. Loaded only after worker resource limits are installed."""
 
+from collections import Counter
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
@@ -134,6 +135,26 @@ def _format_excel_sheets(all_sheets: dict[str, Any]) -> tuple[str, dict]:
     content = "\n\n".join(content_parts)
 
     return content, metadata
+
+
+def presentation_style(file_path: str) -> dict:
+    """Collect explicit native styling from visible slides of a preflighted PowerPoint."""
+    slides = [s for s in pptx.Presentation(file_path).slides if s.element.get("show") not in ("0", "false")]
+    if not 1 <= len(slides) <= 60:
+        raise SlidePreparationError("Use a reference with 1–60 visible slides")
+    colors: Counter[str] = Counter()
+    fonts: Counter[str] = Counter()
+    for slide in slides:
+        for color in slide.element.xpath(".//a:srgbClr/@val"):
+            colors[str(color)] += 1
+        for run in slide.element.xpath(".//a:r[a:t]"):
+            if run.findtext("{http://schemas.openxmlformats.org/drawingml/2006/main}t", "").strip():
+                fonts.update(map(str, run.xpath("./a:rPr/a:latin/@typeface")))
+    return {
+        "total": len(slides),
+        "colors": [c for c, _ in colors.most_common(12)],
+        "fonts": [f for f, _ in fonts.most_common(6)],
+    }
 
 
 def _read_powerpoint_sync(file_path: str, *, package_max_bytes: int) -> tuple[str, dict]:

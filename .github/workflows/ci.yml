@@ -598,6 +598,10 @@ jobs:
       - uses: ./.github/actions/test-environment
         if: steps.diff.outputs.code != 'false'
 
+      - name: Install the OpenPresentation preview engine
+        if: steps.diff.outputs.code != 'false'
+        run: npm ci --ignore-scripts --prefix presentation-engine
+
       # tests/unit/scripts/test_history_guard.py runs the real scanner over secrets added and deleted within a range.
       - uses: ./.github/actions/install-gitleaks
         if: steps.diff.outputs.code != 'false'

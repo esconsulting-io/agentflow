@@ -69,6 +69,7 @@ async def test_saved_revision_emits_the_persisted_panel_snapshot_and_confirmatio
         {"stream_status": "complete"},
         "part_revision",
         expected_content_hash=snapshot,
+        server_managed_write=False,
     )
     assert events[0]["type"] == "artifact_result_delta"
     assert events[0]["artifact_id"] == current.id
