@@ -90,7 +90,6 @@ export function directives(node, view, old, mounted, afterRender) {
     } else {
       const binding = { value, arg, modifiers, oldValue: old?.directives?.[index]?.[1] };
       const fn = typeof action === "function" ? action : action?.[mounted ? "mounted" : "updated"];
-      // Custom hooks can measure their enclosing layout only after the tree is attached.
       if (fn) afterRender(() => invoke(fn, node, binding, view, old));
     }
   }
