@@ -32,6 +32,10 @@ mentions-sdk.spec.ts › SDK Mentions live entry loads saved definitions through
 model-access-sdk.spec.ts › SDK provider readback shows an authoritative source change immediately
 skills-sdk.spec.ts › SDK Skills live catalog loads verified records without any demo requests
 tools-sdk.spec.ts › SDK MCP discovery refreshes a Tools collection that was already loaded
+tools-sdk.spec.ts › SDK personal OAuth completes a Core handoff, recovers a lost acknowledgement and refuses a legacy callback
+tools-sdk.spec.ts › SDK standalone OAuth preserves and reauthorizes the selected tenant during Core flow polling
+tools-sdk.spec.ts › SDK tenantSwitching OAuth preserves and reauthorizes the selected tenant during Core flow polling
+tools-sdk.spec.ts › SDK Core OAuth keeps a stable principal identity after a verified permission role cycle
 usage-sdk.spec.ts › sdk/usage.entry — callback, all native tabs and range use the live SDK
 wiki-sdk.spec.ts › Wiki browses actual SDK pages and opens saved Markdown without demo fallback
 wiki-sdk.spec.ts › Wiki page rows share a full-row hover and keyboard focus highlight
