@@ -10,8 +10,6 @@ table[data-responsive-table-measuring] {
   table-layout: auto !important;
 }
 
-table[data-responsive-table-compact][data-acorn-workbook-grid] { inline-size: 100% !important; }
-
 [data-responsive-column-details] {
   display: block;
   overflow-wrap: anywhere;

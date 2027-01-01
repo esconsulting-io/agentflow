@@ -161,11 +161,44 @@ async def _execute_live(
         await self._initialize_client_dependencies()
         # Use secure execution if configured and function code is available
         if self.secure_execution and self.sandbox_mode == "sugarbun":
-            return await self._execute_securely(
+            owner = None
+            if self.runtime_configuration.get("result_artifact") == "runtime_result":
+                conversation_id = runtime.conversation.conversation_id
+                message_id = runtime.conversation.message_id
+                if not conversation_id or not message_id or runtime.identity.tenant_id != get_tenant_id():
+                    raise ToolError(
+                        "Publishing a runtime result requires a conversation message in this tenant",
+                        tool_name=self.name,
+                        error_type="RuntimeResultNoConversation",
+                    )
+                owner = (conversation_id, message_id)
+            started = time.monotonic()
+            output = await self._execute_securely(
                 validated_args,
                 execution_timeout=call_timeout,
                 call_id=context.call_id,
             )
+            if owner is None:
+                return output
+
+            from agentflow_core.artifacts.artifact_service import ArtifactService
+            from agentflow_core.bundled.artifacts.runtime_result.content import RuntimeResult
+
+            conversation_id, message_id = owner
+            source = sugarbun_source_name_for_tool(self.persistent_metadata)
+            content = RuntimeResult(
+                language="typescript" if source.endswith(".ts") else "javascript",
+                execution_time=time.monotonic() - started,
+                status="success",
+                result=output,
+            )
+            saved = await ArtifactService.create_artifact(
+                conversation_id=conversation_id,
+                artifact_type="runtime_result",
+                content=content.model_dump(),
+                created_by_part_id=message_id,
+            )
+            return {"result": output, "artifact_ids": [saved.id]}
         elif self.func:
             return await self._execute_function_directly(validated_args, runtime=runtime)
         else:
