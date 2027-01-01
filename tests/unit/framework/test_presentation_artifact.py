@@ -300,8 +300,17 @@ async def test_contact_sheet_checks_overlapping_text_beyond_first_four_slides():
     slides = [{"id": f"p{i}", "title": "Opening"} for i in range(4)]
     box = {"x": 0.1, "y": 0.1, "width": 0.35, "height": 0.2}
     slides.append({"id": "last", "shapes": [box, {**box, "text": "First"}, {**box, "text": "Second"}]})
-    result = await preview_presentation(document={"slides": slides}, view="overview", runtime=runtime)
-    assert result["pages"][-1] == "last" and len(result["images"]) == 1
+    gallery = await preview_presentation(reference="gallery", runtime=runtime)
+    key = gallery["references"][0]
+    result = await preview_presentation(document={"slides": slides}, view="overview", compare_with=key, runtime=runtime)
+    assert result["pages"][-1] == "last"
+    assert result["image_order"] == ["draft", key]
+    draft, reference = result["images"]
+    assert draft != reference == gallery["images"][0]
+    with pytest.raises(ToolError, match="gallery key"):
+        await preview_presentation(
+            document={"slides": slides}, view="overview", compare_with="../unknown", runtime=runtime
+        )
     assert [c for c in result["checks"] if "overlaps" in c["message"]] == [
         {"slide": 5, "message": "slides.4.shapes.2 overlaps slides.4.shapes.1"}
     ]
@@ -316,16 +325,23 @@ async def test_powerpoint_proof_uses_exported_bytes_not_the_svg_preview(monkeypa
     async def inspect(raw):
         with ZipFile(BytesIO(raw)) as pptx:
             assert b"Proof slide" in pptx.read("ppt/slides/slide1.xml")
-        return b"pdf", {}
+        return b"pdf", {"total": 1}
 
     monkeypatch.setattr(tool, "render_reference", inspect)
-    monkeypatch.setattr(tool, "run_native_parser_bytes", AsyncMock(return_value=[b"office pixels"]))
+    renderer = AsyncMock(return_value=[b"office pixels"])
+    monkeypatch.setattr(tool, "run_native_parser_bytes", renderer)
     runtime = SimpleNamespace(conversation=SimpleNamespace(conversation_id="proof"))
     proof = await preview_presentation(
         document={"slides": [{"id": "a", "title": "Proof slide"}]}, view="powerpoint", runtime=runtime
     )
     assert list(map(base64.b64decode, proof["images"])) == [b"office pixels"]
     assert "powerpoint" not in proof
+    slides = [{"id": "a", "title": "Proof slide", "hidden": True}, {"id": "b", "title": "Visible"}]
+    proof = await preview_presentation(document={"slides": slides}, start=2, view="powerpoint", runtime=runtime)
+    assert proof["pages"] == ["b"] and renderer.await_args.kwargs["numbers"] == [1]
+    slides[0]["hidden"] = False
+    with pytest.raises(ToolError, match="visible slide count"):
+        await preview_presentation(document={"slides": slides}, view="powerpoint", runtime=runtime)
 
 
 async def test_template_keeps_editable_layout_and_only_visible_artwork(monkeypatch):

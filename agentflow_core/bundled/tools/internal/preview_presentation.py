@@ -152,14 +152,25 @@ async def preview(
     if start > len(slides):
         raise AuthoredArtifactValidationError("Start exceeds the number of slides")
     result = await render(draft["document"], start, pictures=pictures, view=view)
+    selected = slides if view == "overview" else slides[start - 1 : start + 3]
     if view == "powerpoint":
-        pdf, _ = await render_reference(base64.b64decode(result.pop("powerpoint")))
-        numbers = list(range(start, min(start + 4, len(slides) + 1)))
+        # Impress omits hidden slides. Keep start and the diagnostics in the original OPF numbering.
+        visible = [slide for slide in slides if not slide.get("hidden")]
+        selected = [slide for slide in selected if not slide.get("hidden")]
+        if not selected:
+            raise ValueError("This range has no visible slides. Choose another start or inspect with view=slides.")
+        pdf, style = await render_reference(base64.b64decode(result.pop("powerpoint")))
+        if style["total"] != len(visible):
+            raise ValueError("PowerPoint visible slide count differs from the authored presentation")
+        first = visible.index(selected[0]) + 1
+        numbers = list(range(first, first + len(selected)))
         pages = await run_native_parser_bytes("pdf_render", pdf, numbers=numbers, crop=None)
+        if len(pages) != len(selected):
+            raise ValueError("PowerPoint preview did not render every requested slide")
         result["images"] = [base64.b64encode(page).decode() for page in pages]
     token = await save_preview(conversation, draft)
     return {
-        "pages": [s["id"] for s in (slides if view == "overview" else slides[start - 1 : start + 3])],
+        "pages": [s["id"] for s in selected],
         "total": len(slides),
         "preview_id": token,
         **result,
@@ -193,6 +204,7 @@ async def inspect_picture(src: str, conversation: str) -> dict[str, Any]:
         "Pass code_result_id from execute_code when its result is an OPF document. "
         "Render four slides from document or preview_id, view=overview for a contact sheet or "
         "view=powerpoint for exported slides via LibreOffice. "
+        "With overview, set compare_with to a gallery key to see the draft first and reference second. "
         "Patch a preview or selected template page before "
         "rendering. Publish the returned immutable preview_id in document instead of retyping slides."
     ),
@@ -213,6 +225,7 @@ async def preview_presentation(
     code_result_id: Annotated[str, Field(pattern=ARTIFACT_ID_PATTERN.pattern)] | None = None,
     image_src: str | None = None,
     reference: str | None = None,
+    compare_with: str | None = None,
     view: Literal["slides", "overview", "powerpoint"] = "slides",
     patch: ArtifactContentPatch | None = None,
     *,
@@ -236,6 +249,8 @@ async def preview_presentation(
             raise ValueError(
                 "Choose document, code_result_id, preview_id with optional patch, image_src, reference, or topic."
             )
+        if compare_with is not None and (view != "overview" or compare_with not in _CONTACT_SHEETS):
+            raise ValueError("Use compare_with with view=overview and a built-in gallery key")
         if reference is not None:
             if reference == "gallery":
                 if start is not None:
@@ -305,7 +320,11 @@ async def preview_presentation(
                 document = apply_artifact_content_patch(previous["document"], patch)
         if document is None:
             raise ValueError("Missing presentation document")
-        return await preview(document, conversation, 1 if start is None else start, previous, view)
+        result = await preview(document, conversation, 1 if start is None else start, previous, view)
+        if compare_with is not None:
+            result["images"].append(base64.b64encode(_CONTACT_SHEETS[compare_with].read_bytes()).decode())
+            result["image_order"] = ["draft", compare_with]
+        return result
     except ValueError as exc:
         message = (
             str(exc.errors(include_input=False, include_context=False, include_url=False)[:3])
