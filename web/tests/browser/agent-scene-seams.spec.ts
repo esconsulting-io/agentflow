@@ -50,7 +50,7 @@ test("foundation/seams without the probe the application registers nothing extra
   await expect(page.getByRole("switch", { name: "Probe turns", exact: true })).toHaveCount(0);
   await expect(scenePanel(page)).toHaveCount(0);
   await expect(page.locator("acorn-split-layout.agents-workspace-split")).toHaveAttribute("view", "primary");
-  await expect(page.locator("acorn-main-content")).toHaveAttribute("variant", "constrained");
+  await expect(page.locator("acorn-main-content")).toHaveJSProperty("width", "constrained");
 });
 
 test("foundation/seams a contributed Config field hydrates, edits, discards on Done and saves through the registry", async ({ page, context }) => {

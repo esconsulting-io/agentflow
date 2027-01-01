@@ -112,7 +112,7 @@ async function save() {
           <AcornStack class="schedule" :inert="busy">
             <AcornStack v-for="endpoint in endpoints" :key="endpoint.date" direction="inline" class="times">
               <AcornDatePicker :value="editor[endpoint.date] ? [editor[endpoint.date]] : []" :time-zone="editor.timeZone || 'UTC'"
-                @acorn-date-picker-request="setDate(endpoint.date, $event.detail.value[0] ?? '')">
+                @date-picker-request="setDate(endpoint.date, $event.detail.value[0] ?? '')">
                 <AcornInput><AcornFormField :label="endpoint.label + ' date'"><input :name="endpoint.date" type="text" data-acorn-date-picker-input placeholder="YYYY-MM-DD" required /></AcornFormField></AcornInput>
                 <button type="button" data-acorn-date-picker-trigger :aria-label="'Choose ' + endpoint.time + ' date'"></button>
               </AcornDatePicker>

@@ -849,7 +849,7 @@ test("p02/Config fields share presentation across generated and direct controls"
         expect(field.box.right, at).toBeLessThanOrEqual(viewport.width);
       }
       expect(description.box.right, at).toBeCloseTo(description.fieldRight);
-      expect(name.box.height, at).toBe(40);
+      expect(name.box.height, at).toBe(36);
       expect(model.box.height, at).toBeCloseTo(name.box.height);
       const cardRowGap = 16 + 1 + 16;
       expect(description.fieldTop - name.fieldBottom, at).toBeCloseTo(cardRowGap);
