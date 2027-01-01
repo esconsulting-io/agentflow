@@ -31,7 +31,7 @@ from agentflow_core.content_sources.first_party import BRAND_MODULE, first_party
 from agentflow_core.context.tool_context import get_auth_principal
 from agentflow_core.database.connection import get_current_tenant, get_database
 from agentflow_core.execution.scoped_runtime import has_runtime_scope_context
-from agentflow_core.first_party.brand import BrandUnavailableError, require_brand_capability
+from agentflow_core.first_party.brand import BrandUnavailableError, fonts, require_brand_capability
 from agentflow_core.first_party.brand.overview import _SINGLETON_ID, BRAND_PROFILE_FIELDS, apply_runtime_brand_profile
 from agentflow_core.first_party.brand.rendering import render_brand_reference, render_brand_skill
 from agentflow_core.first_party.brand.website import suggest_brand_profile_from_url
@@ -293,7 +293,9 @@ async def regenerate_brand_profile_from_website(*, updated_by: str | None) -> Js
 
     suggestion = await suggest_brand_profile_from_url(website_url)
     fields: dict[str, Any] = suggestion.profile.model_dump()
-    return await update_brand_profile(fields, updated_by=updated_by)
+    saved = await update_brand_profile(fields, updated_by=updated_by)
+    await fonts.sync_fonts(get_current_tenant(), suggestion.detected_fonts)
+    return saved
 
 
 def validate_brand_rendering() -> None:

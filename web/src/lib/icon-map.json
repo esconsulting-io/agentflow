@@ -11,6 +11,7 @@
     "action.copy-link": "link",
     "action.detach": "minus",
     "action.download": "download",
+    "action.present": "presentation",
     "action.dropdown": "chevron-down",
     "action.edit": "pencil",
     "action.more": "dots",

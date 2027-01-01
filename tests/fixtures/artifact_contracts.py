@@ -48,6 +48,7 @@ MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
     "draft_slack_message": {"channel": "#general", "text": "hello"},
     "evaluation_results": {"run_id": "eval_run_1"},
     "draft_linear_issue": {"version": 1, "title": "Investigate churn risk"},
+    "deck": {"title": "Quarterly review", "document": {"slides": [{"id": "cover", "title": "Quarterly review"}]}},
     "draft_email": {"to": "alice@example.com", "subject": "Hello", "body": "Hi there"},
     "draft_skill": {
         "name": "customer-communications",

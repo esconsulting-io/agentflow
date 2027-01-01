@@ -46,12 +46,20 @@
   },
   "dependencies": {
     "@auth0/auth0-spa-js": "2.29.0",
-    "@es-agentflow/sdk": "3.0.0-rc.4165",
     "@es-agentflow/acorn-ui-agentflow": "0.87.193",
     "@es-agentflow/acorn-ui-core": "0.87.193",
     "@es-agentflow/acorn-ui-elements": "0.87.193",
     "@es-agentflow/acorn-ui-tokens": "0.87.193",
     "@es-agentflow/acorn-ui-vue": "0.87.193",
+    "@es-agentflow/sdk": "3.0.0-rc.4165",
+    "@expo-google-fonts/noto-sans": "0.4.2",
+    "@expo-google-fonts/noto-sans-math": "0.4.2",
+    "@expo-google-fonts/noto-sans-symbols": "0.4.1",
+    "@expo-google-fonts/noto-sans-symbols-2": "0.4.1",
+    "@openpresentation/gallery": "0.40.0",
+    "@openpresentation/opf": "0.40.0",
+    "@openpresentation/opf-pptx": "0.40.0",
+    "@openpresentation/opf-render": "0.40.0",
     "dompurify": "3.5.1",
     "fflate": "0.8.3",
     "mammoth": "1.13.0",
@@ -97,6 +105,9 @@
       "papaparse": "$papaparse",
       "cross-spawn": "7.1.2",
       "ws@8": "8.23.2"
+    },
+    "patchedDependencies": {
+      "@openpresentation/opf-pptx@0.40.0": "patches/@openpresentation__opf-pptx@0.40.0.patch"
     }
   }
 }

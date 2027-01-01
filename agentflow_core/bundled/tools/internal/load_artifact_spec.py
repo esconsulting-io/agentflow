@@ -19,6 +19,7 @@ from agentflow_core.artifacts import get_artifact, is_llm_authored_artifact_type
 from agentflow_core.artifacts.custom_artifact_prompt import build_custom_artifact_mdx_teaching_prompt
 from agentflow_core.artifacts.defaults import get_artifact_default
 from agentflow_core.artifacts.specs import artifact_spec_body_problem
+from agentflow_core.bundled.tools.internal.load_skill import load_skill
 from agentflow_core.context.tool_context import get_artifacts, get_auth_principal
 from agentflow_core.database.connection import get_database
 from agentflow_core.exceptions import ToolError
@@ -152,6 +153,9 @@ async def load_artifact_spec(name: ArtifactType, full: bool = False) -> str:
             guide, marker, _ = body.partition("\n<!-- agentflow:reference -->\n")
             if marker and guide.strip():
                 body = guide.rstrip() + "\n\nFor the full reference call load_artifact_spec again with full=true."
+    # Only the canonical artifact can opt into one scoped skill read, regardless of slide count.
+    if default is not None and default.id == spec.id and default.authoring_skill is not None:
+        body += "\n\n" + await load_skill(skill_name=default.authoring_skill)
     return (
         f"Format: {spec.label} (XML tag: {spec.name}).\n"
         f"{related}"
