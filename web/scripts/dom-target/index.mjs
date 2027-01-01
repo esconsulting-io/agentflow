@@ -261,7 +261,6 @@ function patch(container, old, view, anchor, parent, context) {
     }
     const to = type === Teleport && !props.disabled ? (typeof props.to === "string" ? document.querySelector(props.to) : props.to) : null;
     if (record.to !== to && old) for (const child of record.children) {
-      // Slotted fragments must take both boundary nodes with them when the target changes.
       moveRange(child, to ?? container, to ? null : record.last);
     }
     record.to = to;
