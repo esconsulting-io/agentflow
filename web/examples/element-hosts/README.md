@@ -21,8 +21,8 @@ pnpm view @es-agentflow/workspace@0.1.0-rc.4 peerDependencies
 ```sh
 pnpm add --save-exact @es-agentflow/workspace@0.1.0-rc.4 \
   @es-agentflow/sdk@3.0.0-rc.4165 \
-  @es-agentflow/acorn-ui-core@1.0.2 @es-agentflow/acorn-ui-elements@1.0.2 \
-  @es-agentflow/acorn-ui-tokens@1.0.2
+  @es-agentflow/acorn-ui-core@1.0.4 @es-agentflow/acorn-ui-elements@1.0.4 \
+  @es-agentflow/acorn-ui-tokens@1.0.4
 ```
 
 For chat-only embeds, import `/vanilla/chat`, `/react/chat` or `/vue/chat` and load `@es-agentflow/workspace/styles.css` once.

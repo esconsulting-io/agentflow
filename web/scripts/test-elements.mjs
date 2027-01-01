@@ -36,6 +36,14 @@ try {
   const dependencies = { ...pkg.peerDependencies, [pkg.name]: "file:" + file };
   for (const name of Object.keys(pkg.peerDependenciesMeta)) delete dependencies[name];
   const geography = "@es-agentflow/acorn-ui-map-geography";
+  const acorn = app.dependencies["@es-agentflow/acorn-ui-elements"];
+  for (const binding of ["core", "elements", "tokens", "vue", "react", "map-geography"]) {
+    const name = "@es-agentflow/acorn-ui-" + binding;
+    expect(pkg.peerDependencies[name], name).toBe(acorn);
+    expect(pkg.dependencies).not.toHaveProperty(name);
+    expect(pkg.peerDependenciesMeta[name]?.optional === true, name).toBe(["vue", "react", "map-geography"].includes(binding));
+  }
+  expect(pkg.peerDependencies["@es-agentflow/sdk"]).toBe(app.dependencies["@es-agentflow/sdk"]);
   for (const framework of ["react", "react-dom", "vue"]) {
     expect(pkg.peerDependencies).not.toHaveProperty(framework);
     expect(pkg.dependencies).not.toHaveProperty(framework);
@@ -123,7 +131,7 @@ try {
     await run("React", "react-main.ts");
     for (const name of react) delete dependencies[name];
     dependencies["@es-agentflow/acorn-ui-vue"] = app.dependencies["@es-agentflow/acorn-ui-vue"];
-    if (app.dependencies[geography]) dependencies[geography] = app.dependencies[geography];
+    dependencies[geography] = app.dependencies[geography];
     dependencies.vue = app.dependencies.vue;
     await install();
     await absent(["react", "react-dom"]);

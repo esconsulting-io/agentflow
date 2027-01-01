@@ -90,6 +90,6 @@ await writeFile(join(outDir, "package.json"), JSON.stringify({
   },
   dependencies,
   peerDependencies: Object.fromEntries([...peers, ...optionalPeers].map(name =>
-    [name, name === "@es-agentflow/acorn-ui-map-geography" ? app.dependencies["@es-agentflow/acorn-ui-elements"] : app.dependencies[name] ?? app.devDependencies[name]])),
+    [name, app.dependencies[name] ?? app.devDependencies[name]])),
   peerDependenciesMeta: Object.fromEntries(optionalPeers.map(name => [name, { optional: true }])),
 }, null, 2) + "\n");

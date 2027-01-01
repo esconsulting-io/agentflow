@@ -1,15 +1,15 @@
 {
   "kind": "published-registry-package",
   "name": "@es-agentflow/acorn-ui-lint",
-  "version": "1.0.2",
-  "integrity": "sha512-ZSJzwpaY092YudDpamV/FYMqpP//xGEvLd+jL0eGnDyS8SinSMLeYKHSxxMJy1sjhyZQVMIkyQXb8j3w7XYBag==",
+  "version": "1.0.4",
+  "integrity": "sha512-UuOK31jwxuHggyq0nMCwhoLjtFuFhjPIQN817Zt5fHKOO0G8neuJ4FbTWX0lXX4J5tGq14QOEdnOjF+17iapMQ==",
   "source": {
     "name": "@esconsulting-io/acorn-ui-lint",
-    "integrity": "sha512-CGD1+B7qosh2AEht4f+PiHcMpNj6uZDLDN1icd0LUUkzRHFmiZhWngfdrzcV93Itjc/ZwAtIXgYXuUbat0ek5Q=="
+    "integrity": "sha512-UYuDgp+bG78ZWgDVJbb46l9hBe/KajCW5GxQmC8nuMjs/tyqMNGB701oAmDLikv8BX36PZ8xkfL/nU7WM19+AQ=="
   },
-  "acornRevision": "60ae6349c72febd317fb1ae88b7a991569f3452a",
+  "acornRevision": "b5aa48c60c2b74729a953829f75b003fca92a7f8",
   "registry": "https://registry.npmjs.org",
   "releaseChannel": "stable",
-  "releaseWorkflow": "https://github.com/esconsulting-io/agentflow-ui-neutral/actions/runs/52789800227",
+  "releaseWorkflow": "https://github.com/esconsulting-io/agentflow-ui-neutral/actions/runs/53041756586",
   "runtimePolicy": "Lint shares the exact coordinated version used by the runtime packages."
 }
