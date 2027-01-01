@@ -31,6 +31,7 @@ memory-creation.spec.ts › Memory creates only the chosen user-scoped content, 
 mentions-sdk.spec.ts › SDK Mentions live entry loads saved definitions through the installed SDK without demo fallback
 model-access-sdk.spec.ts › SDK provider readback shows an authoritative source change immediately
 skills-sdk.spec.ts › SDK Skills live catalog loads verified records without any demo requests
+tools.spec.ts › MCP columns drop in order and all columns can be restored
 tools-sdk.spec.ts › SDK MCP discovery refreshes a Tools collection that was already loaded
 tools-sdk.spec.ts › SDK personal OAuth completes a Core handoff, recovers a lost acknowledgement and refuses a legacy callback
 tools-sdk.spec.ts › SDK standalone OAuth preserves and reauthorizes the selected tenant during Core flow polling

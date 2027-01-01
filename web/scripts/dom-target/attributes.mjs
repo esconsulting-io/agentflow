@@ -69,7 +69,7 @@ export function attributes(node, before, view) {
   }
   return next;
 }
-export function directives(node, view, old, mounted) {
+export function directives(node, view, old, mounted, afterRender) {
   for (const [index, [action, value, arg, modifiers = {}]] of (view.directives ?? []).entries()) {
     if (action === vShow) {
       node.style.display = value ? "" : "none";
@@ -90,7 +90,8 @@ export function directives(node, view, old, mounted) {
     } else {
       const binding = { value, arg, modifiers, oldValue: old?.directives?.[index]?.[1] };
       const fn = typeof action === "function" ? action : action?.[mounted ? "mounted" : "updated"];
-      invoke(fn, node, binding, view, old);
+      // Custom hooks can measure their enclosing layout only after the tree is attached.
+      if (fn) afterRender(() => invoke(fn, node, binding, view, old));
     }
   }
 }

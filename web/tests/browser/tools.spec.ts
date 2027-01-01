@@ -41,10 +41,10 @@ test("Tools renders grouped Acorn tabs beneath the page title and retains each t
   await page.goto("/configuration/tools");
   const header = page.getByRole("tablist", { name: "Tools sections", exact: true });
   await expect(header).toHaveAttribute("data-acorn-tabs-list", "grouped");
-  await expect(header).toHaveCSS("height", "40px");
-  await expect(header).toHaveCSS("padding-block", "6px");
+  await expect(header).toHaveCSS("height", "36px");
+  await expect(header).toHaveCSS("padding-block", "2px");
   await expect(header).toHaveCSS("padding-inline", "8px");
-  await expect(header.getByRole("tab", { name: "Tools", exact: true })).toHaveCSS("height", "28px");
+  await expect(header.getByRole("tab", { name: "Tools", exact: true })).toHaveCSS("height", "32px");
   await expect(header.getByRole("tab")).toHaveText(["Tools", "MCPs", "Integrations"]);
   await expect(header.getByRole("heading")).toHaveCount(0);
   await expect(header.getByRole("searchbox")).toHaveCount(0);

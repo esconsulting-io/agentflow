@@ -186,6 +186,7 @@ function remove(record, detach = true) {
   } else {
     const detachChildren = record.to != null || (detach && (view.type === Fragment || view.type === Teleport));
     for (const child of record.children ?? []) remove(child, detachChildren);
+    record.removed = true;
     for (const [dir] of view.directives ?? []) invoke(dir?.beforeUnmount, el);
     if (detach) {
       el.remove();
@@ -270,7 +271,11 @@ function patch(container, old, view, anchor, parent, context) {
     const element = view.el = record.first;
     record.attrs = attributes(element, record.attrs ?? {}, view);
     children(record, element, null, parent, context);
-    directives(element, view, prior, !old);
+    if (view.directives?.length) {
+      directives(element, view, prior, !old, hook => enqueue(() => {
+        if (!record.removed) hook();
+      }, 2));
+    }
     if (!old) {
       invoke(view.motion?.onBeforeEnter, element);
       container.insertBefore(element, anchor);

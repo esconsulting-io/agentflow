@@ -148,8 +148,8 @@ test("the Lab layout keeps the Evaluations SurfaceHeader across tabs and widths"
   const navigation = page.getByRole("navigation", { name: "Agent Lab pages" });
   const tabs = page.getByRole("tablist", { name: "Evaluation sections" });
   await expect(area).toBeVisible();
-  await expect(tabs).toHaveCSS("height", "40px");
-  await expect(tabs.getByRole("tab", { name: "Runs", exact: true })).toHaveCSS("height", "28px");
+  await expect(tabs).toHaveCSS("height", "36px");
+  await expect(tabs.getByRole("tab", { name: "Runs", exact: true })).toHaveCSS("height", "32px");
   expect((await area.boundingBox())!.y).toBeLessThan((await navigation.boundingBox())!.y);
   await expect(identity.locator("[data-acorn-heading-icon]")).toBeVisible();
   await expect(layout).toHaveAttribute("data-composition-type", "shell-navigation");
