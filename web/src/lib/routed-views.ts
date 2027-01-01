@@ -5969,6 +5969,33 @@ export const routedViews = {
             denied: { name: 'Refuse unavailable tenant access', facts: { displays: 'access-denied', grants: 'unchanged' } },
           },
         },
+        'chat-goal-details': {
+          name: 'Goal details', kind: 'dialog',
+          files: ['integration/src/components/chat/ChatGoalDialog.vue'],
+          facts: { edits: 'read-only', task: 'inspect-conversation-goal' },
+          modes: {
+            read: { name: 'Read the objective and criteria', facts: { displays: 'goal-details' } },
+            failure: { name: 'Handle unavailable goal details', facts: { displays: 'read-error' } },
+          },
+        },
+        'chat-invitation-draft': {
+          name: 'Invitation draft', kind: 'form',
+          files: ['src/artifacts/InvitationDraft.vue'],
+          facts: { placement: 'inline', edits: 'invitation', saves: 'itself' },
+          modes: {
+            edit: { name: 'Edit an invitation draft', facts: { submit: 'save-draft' } },
+            failure: { name: 'Recover after a save failure', facts: { draft: 'preserved' } },
+          },
+        },
+        'chat-work-item-draft': {
+          name: 'Work item draft', kind: 'form',
+          files: ['src/artifacts/WorkItemDraft.vue'],
+          facts: { placement: 'inline', edits: 'work-item', saves: 'itself' },
+          modes: {
+            edit: { name: 'Edit a work item draft', facts: { submit: 'save-draft' } },
+            failure: { name: 'Recover after a save failure', facts: { draft: 'preserved' } },
+          },
+        },
         'chat-recommendations': {
           name: 'Recommendations', kind: 'collection',
           files: ['src/artifacts/Recommendations.vue', 'src/artifacts/renderers.ts'],
@@ -6427,7 +6454,7 @@ export const routedViews = {
         },
         'chat-rename-dialog': {
     name: 'Rename conversation', kind: 'dialog',
-    files: ['src/components/chat/LiveChatSurface.vue', 'src/components/CreateDialog.vue'],
+    files: ['integration/src/components/chat/LiveChatSurface.vue', 'integration/src/components/CreateDialog.vue'],
     facts: { dialogPurpose: 'edit', edits: 'conversation-title', saves: 'sdk-conversation-title' },
     modes: {
         edit: { name: 'Edit the conversation name', facts: { requires: 'nonblank-title', dismissal: 'header-close-or-escape', discard: 'confirm-edits' } },
