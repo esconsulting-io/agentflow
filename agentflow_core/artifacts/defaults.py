@@ -222,6 +222,7 @@ class ArtifactDefault:
     default_export_format: ArtifactExportFormat | None = None
     required_tools: tuple[str, ...] = ()
     required_skills: tuple[str, ...] = ()
+    authoring_skill: str | None = None
     # Synchronous, artifact-owned transform from a cached tool result into the
     # artifact's canonical content shape. Cache lookup remains middleware-owned.
     cache_ref_normalizer: ArtifactCacheRefNormalizer | None = None

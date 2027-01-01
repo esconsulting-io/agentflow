@@ -621,6 +621,13 @@ test('a failed refresh keeps the last report until retry succeeds or access is r
   } finally { chat.dispose(); }
 });
 
+test.each(['entity_brief', 'data_dictionary'])('%s shows a table skeleton until its rows arrive', type => {
+  const ref = { id: 'reference', type, title: 'Renewal', state: 'ready' as const };
+  expect(projectChatArtifact({ ref, status: 'loading', value: null })).toMatchObject({
+    status: 'loading', loadingShape: 'table',
+  });
+});
+
 test('report loading gives way to available prose while the report is still generating', () => {
   const ref = { id: 'report', type: 'report', title: 'Orders', state: 'ready' as const };
   expect(projectChatArtifact({ ref, status: 'loading', value: null })).toMatchObject({
@@ -663,4 +670,39 @@ test('saved inline trends join surrounding prose in marker order and invalidate 
     conversation.artifactRevisions = new Map([['orders','edited']]);
     expect(rows().filter(row => row.kind === 'inline-media')).toHaveLength(1);
   } finally { chat.dispose(); }
+});
+
+test('a saved batch outcome loads as a table and names a single summary for recovery', () => {
+  const ref = { id: 'changes', type: 'change_results', title: 'Account updates', state: 'ready' as const };
+  expect(projectChatArtifact({ ref, status: 'loading', value: null })).toMatchObject({
+    loadingShape: 'table', artifactLabel: 'change summary',
+  });
+});
+
+test('runtime projection keeps zero and reports partial Python input and console output', () => {
+  const ref = { id: 'run', type: 'python_execution_result', title: 'Python completed', state: 'ready' } as const;
+  const source = { ...ref, generating: false, content: {
+    status: 'success', execution_time: 0.125, result: 0, code: 'result = 0',
+    dataset: { rows: 25, truncated: true }, stdout: 'Start', stdout_truncated: true, stdout_char_limit: 5,
+  } };
+  const body = projectNativeArtifact({ ref, value: source, status: 'ready' }, source, false, vi.fn());
+  expect(body).toMatchObject({ kind: ref.type, value: {
+    language: 'python', datasetTruncated: true,
+    stdoutLimit: 5, stdout: 'Start', resultText: '0', resultKind: 'text',
+  } });
+  expect(body).not.toHaveProperty('value.runtimeMs');
+  expect(body).not.toHaveProperty('value.datasetRows');
+});
+
+test('published SugarBun rows retain their shape and have no source', () => {
+  const ref = { id: 'run', type: 'runtime_result', title: 'JavaScript result', state: 'ready' } as const;
+  const rows = [{ region: 'West', amount: 12 }];
+  const source = { ...ref, generating: false, content: {
+    language: 'javascript', status: 'success', execution_time: 0.002, result: rows,
+  } };
+  const body = projectNativeArtifact({ ref, value: source, status: 'ready' }, source, false, vi.fn());
+  if (body?.kind !== 'runtime_result') throw Error('Missing runtime result');
+  expect(body.value.language).toBe('javascript');
+  expect(body.value.code).toBeUndefined();
+  expect(JSON.parse(body.value.resultText!)).toEqual(rows);
 });

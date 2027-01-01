@@ -778,7 +778,7 @@ export function projectChatArtifact(selection: ChatArtifactSelection | null, can
       } },
     };
   }
-  const nativeBody = projectNativeArtifact(selection, source, canWrite, onClose) ?? projectPreparedArtifact(selection, source, onClose);
+  const nativeBody = projectNativeArtifact(selection, source, canWrite, onClose) ?? projectPreparedArtifact(selection, source, onClose, canWrite);
   if (nativeBody) return { ...base, title: source.title, status: 'ready', body: nativeBody };
   return {
     ...base, title: source.title, status: 'ready', body: { kind: 'generic', value: {

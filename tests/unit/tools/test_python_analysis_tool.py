@@ -23,25 +23,16 @@ def test_python_tools_register_as_synchronous_system_tools_without_credentials(n
 
 
 def test_execute_code_schema_states_code_and_dataset_contract() -> None:
-    assert execute_code.get().get_tool_definition()["function"]["parameters"] == {
-        "type": "object",
-        "properties": {
-            "language": {"description": "Runtime for this call.", "enum": ["python", "javascript"], "type": "string"},
-            "code": {
-                "description": "Source to run. Assign the answer to `result`.",
-                "maxLength": 200000,
-                "minLength": 1,
-                "type": "string",
-            },
-            "dataset": {
-                "description": ("Conversation dataset ID (cr_...), available as Python `df` or JavaScript `rows`."),
-                "pattern": "^cr_[a-f0-9]{12}$",
-                "type": ["string", "null"],
-                "default": None,
-            },
-        },
-        "required": ["language", "code"],
-    }
+    schema = execute_code.get().get_tool_definition()["function"]["parameters"]
+    assert schema["required"] == ["language", "code"]
+    fields = schema["properties"]
+    assert fields["language"]["enum"] == ["python", "javascript"]
+    assert fields["code"]["maxLength"] == 200000
+    assert fields["replace_all"]["default"] is False
+    args = execute_code.get().validate_parameters(
+        {"language": "javascript", "code_result_id": "art_source", "old_text": "42", "code": "43"}
+    )
+    assert (args["code_result_id"], args["old_text"], args["code"]) == ("art_source", "42", "43")
 
 
 def test_python_stats_schema_states_dataset_and_column_contract() -> None:

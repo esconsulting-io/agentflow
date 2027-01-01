@@ -150,8 +150,8 @@ function mountPrepared(body: HTMLElement, actions: HTMLElement, source: ChatArti
   return () => {};
 }
 
-export function projectPreparedArtifact(selection: ChatArtifactSelection, source: ChatArtifact, onClose: () => void): PreparedBody | undefined {
-  if (source.type === 'spreadsheet') return projectWorkbook(selection, source);
+export function projectPreparedArtifact(selection: ChatArtifactSelection, source: ChatArtifact, onClose: () => void, canWrite = false): PreparedBody | undefined {
+  if (source.type === 'spreadsheet') return projectWorkbook(selection, source, canWrite);
   if (source.type !== 'records_table' && !preparedChatArtifactTypes.has(source.type)) return undefined;
   const previous = mounted.get(selection);
   if (previous?.source === source) return previous.body;

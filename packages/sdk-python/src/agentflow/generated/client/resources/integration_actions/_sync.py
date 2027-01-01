@@ -12,7 +12,7 @@ from uuid import UUID
 
 from agentflow.generated import models
 
-from ..._operations import OPERATION_134, OPERATION_135, OPERATION_359, OPERATION_444
+from ..._operations import OPERATION_134, OPERATION_135, OPERATION_363, OPERATION_448
 from ..._runtime.client.client import ClientCore
 from ...options import UNSET, RequestOptions
 from ...responses import RawResponse, Response
@@ -99,7 +99,7 @@ class IntegrationActionsResource:
         Call POST /api/v1/integration-actions/{request_id}/dismiss.
         """
         return self._core.execute(
-            OPERATION_359,
+            OPERATION_363,
             (request_id,),
             body=body,
             media_type=media_type,
@@ -120,7 +120,7 @@ class IntegrationActionsResource:
         Call PATCH /api/v1/mcp-servers/{server_id}/directory.
         """
         return self._core.execute(
-            OPERATION_444,
+            OPERATION_448,
             (server_id,),
             body=body,
             media_type=media_type,
@@ -191,7 +191,7 @@ class IntegrationActionsWithResponse:
         Call POST /api/v1/integration-actions/{request_id}/dismiss.
         """
         return self._core.execute(
-            OPERATION_359,
+            OPERATION_363,
             (request_id,),
             body=body,
             media_type=media_type,
@@ -214,7 +214,7 @@ class IntegrationActionsWithResponse:
         Call PATCH /api/v1/mcp-servers/{server_id}/directory.
         """
         return self._core.execute(
-            OPERATION_444,
+            OPERATION_448,
             (server_id,),
             body=body,
             media_type=media_type,
@@ -283,7 +283,7 @@ class IntegrationActionsWithRawResponse:
         Call POST /api/v1/integration-actions/{request_id}/dismiss.
         """
         return self._core.execute_raw(
-            OPERATION_359,
+            OPERATION_363,
             (request_id,),
             body=body,
             media_type=media_type,
@@ -304,7 +304,7 @@ class IntegrationActionsWithRawResponse:
         Call PATCH /api/v1/mcp-servers/{server_id}/directory.
         """
         return self._core.execute_raw(
-            OPERATION_444,
+            OPERATION_448,
             (server_id,),
             body=body,
             media_type=media_type,
@@ -373,7 +373,7 @@ class IntegrationActionsWithStreamingResponse:
         Call POST /api/v1/integration-actions/{request_id}/dismiss.
         """
         return self._core.stream(
-            OPERATION_359,
+            OPERATION_363,
             (request_id,),
             body=body,
             media_type=media_type,
@@ -394,7 +394,7 @@ class IntegrationActionsWithStreamingResponse:
         Call PATCH /api/v1/mcp-servers/{server_id}/directory.
         """
         return self._core.stream(
-            OPERATION_444,
+            OPERATION_448,
             (server_id,),
             body=body,
             media_type=media_type,

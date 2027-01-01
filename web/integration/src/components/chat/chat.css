@@ -17,7 +17,35 @@ acorn-panel > acorn-box:has(> .chat-document-attachment) { --acorn-box-inset: 0p
   min-block-size: 0;
   min-inline-size: 0;
 }
+[data-acorn-chat-inline-media]:has(.chat-spreadsheet-artifact) {
+  contain: inline-size;
+  min-inline-size: 0;
+}
+[data-acorn-inline-artifact-actions]:has(+ div > .chat-spreadsheet-artifact) {
+  margin-block-end: var(--acorn-space-2);
+}
+[data-acorn-chat-inline-media] > div > .chat-spreadsheet-artifact:has([data-acorn-workbook-grid]) {
+  block-size: min(24rem, 42dvh);
+}
+@media (max-width: 560px) {
+  /* Account for the second line of worksheet controls on narrow screens. */
+  [data-acorn-chat-inline-media] > div > .chat-spreadsheet-artifact:has([data-acorn-workbook-grid]) {
+    block-size: min(26rem, 50dvh);
+  }
+}
+[data-acorn-artifact-fullscreen] [data-acorn-dialog-body]:has(.chat-spreadsheet-artifact) {
+  display: flex;
+  flex-direction: column;
+}
+[data-acorn-artifact-fullscreen] [data-acorn-dialog-body] > :has(> .chat-spreadsheet-artifact) {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-block-size: 0;
+  min-inline-size: 0;
+}
 .chat-spreadsheet-artifact {
+  min-inline-size: 0;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -270,3 +298,15 @@ acorn-stack.acorn-chat-attachment-row {
     clip-path: inset(50%);
   }
 }
+acorn-box:has(> .chat-worksheet-manager) { --acorn-box-inset: var(--acorn-space-4); }
+.chat-worksheet-manager {
+  display: grid;
+  gap: var(--acorn-space-2);
+  overflow-wrap: anywhere;
+}
+.chat-worksheet-manager > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.chat-worksheet-manager > [role="alert"]:empty { display: none; }

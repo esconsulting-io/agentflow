@@ -48,6 +48,7 @@ export function readFailure(reason: unknown): { retryable: boolean; status?: num
 }
 
 export function artifactLabel(type: string) {
+  if (type === 'change_results') return 'change summary';
   return /^[a-z]+(?:_[a-z]+)*$/.test(type) ? type.replaceAll('_', ' ') : 'artifact';
 }
 

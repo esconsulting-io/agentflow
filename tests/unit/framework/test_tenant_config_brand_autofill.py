@@ -78,7 +78,13 @@ async def test_brand_autofill_only_writes_empty_profile_fields() -> None:
     fields = mock_update_profile.await_args.args[0]
     assert fields["overview"] == "Generated overview."
     assert fields["colors"] == [{"role": "key", "name": "Brand Blue", "hex": "#1F2AFF", "description": None}]
-    assert fields["design_tokens"] == {"radius_px": [8], "spacing_px": [16], "shadow_tokens": []}
+    assert fields["design_tokens"] == {
+        "radius_px": [8],
+        "spacing_px": [16],
+        "shadow_tokens": [],
+        "website_samples": [],
+        "website_images": [],
+    }
     assert "company_name" not in fields
 
 

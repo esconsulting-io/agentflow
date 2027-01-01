@@ -42,8 +42,8 @@ function modelTurns(value: unknown): ModelPanelTurn[] {
       },
     }];
   });
-  return withModelLabels(turns).map(({ model, label, turn }) => ({
-    ...turn, modelLabel: model ? label : undefined,
+  return withModelLabels(turns).map(({ model, provider, label, turn }) => ({
+    ...turn, model, provider, modelLabel: model ? label : undefined,
   }));
 }
 
@@ -249,15 +249,23 @@ export function projectNativeArtifact(
         onChange: canWrite && !generating && !failed && positiveInteger(data.version) ? selection.changePlan : undefined,
       } };
     }
-    case 'python_execution_result':
+    case 'runtime_result':
+    case 'python_execution_result': {
+      const dataset = artifactRecord(data.dataset);
+      const language = type === 'python_execution_result' ? 'python' : data.language;
+      if (language !== 'python' && language !== 'javascript' && language !== 'typescript' && language !== 'bash') return;
       return { kind: type, value: {
+        language,
+        datasetTruncated: dataset.truncated === true,
+        stdoutLimit: data.stdout_truncated === true ? positiveInteger(data.stdout_char_limit) : undefined,
+        resultKind: typeof data.result === 'object' ? 'json' : 'text',
         id, title, state: generating ? 'loading' : failed && !Object.keys(data).length ? 'error' : 'ready',
         outcome: data.status === 'error' ? 'error' : data.status === 'success' ? 'success' : 'unknown',
         code: artifactText(data.code), filename: artifactText(data.filename), stdout: artifactText(data.stdout),
         stderr: artifactText(data.stderr ?? data.error), files: pythonFiles(data.files),
-        runtimeMs: nonnegative((nonnegative(data.execution_time) ?? NaN) * 1000),
         resultText: data.result == null ? undefined : artifactText(data.result) ?? JSON.stringify(data.result, null, 2),
       } };
+    }
     case 'model_council': {
       const rawAnalysis = artifactRecord(data.rapporteur).analysis;
       const analysis = artifactRecord(rawAnalysis);

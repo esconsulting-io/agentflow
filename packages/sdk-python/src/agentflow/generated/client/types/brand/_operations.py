@@ -9,6 +9,22 @@ from typing import TypeAlias
 
 from agentflow.generated import models
 
+PresentationFontsApiV1BrandFontsGetResponse: TypeAlias = (
+    models.ApiV1BrandFontsGetResponse
+)
+
+
+ListBrandMediaApiV1BrandMediaGetResponse: TypeAlias = models.ApiV1BrandMediaGetResponse
+
+
+UploadBrandMediaApiV1BrandMediaKindPostResponse: TypeAlias = (
+    models.ApiV1BrandMediaKindPostResponse
+)
+
+
+DeleteBrandMediaApiV1BrandMediaKindNameDeleteResponse: TypeAlias = None
+
+
 GetBrandProfileEndpointApiV1BrandProfileGetResponse: TypeAlias = (
     models.BrandProfileResponse
 )

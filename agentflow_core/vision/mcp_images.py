@@ -19,7 +19,7 @@ _IMAGE_EXTENSIONS = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".
 _NORMALIZED: LruCache[str, str] = LruCache(max_weight=8)
 
 
-async def _normalized_image(block: dict[str, Any]) -> str:
+async def normalize_inline_image(block: dict[str, Any]) -> str:
     suffix = _IMAGE_EXTENSIONS.get(block["mimeType"])
     if suffix is None:
         raise ValueError("MCP image format is not supported by vision models")
@@ -52,7 +52,7 @@ async def mcp_image_parts(
     supplied = 0
     for block in blocks[:max_images]:
         try:
-            url = await _normalized_image(block)
+            url = await normalize_inline_image(block)
         except (NativeDocumentParseError, OSError, ValueError):
             parts.append({"type": "text", "text": f"MCP image {block['retrieval_path']} could not be decoded safely."})
             continue

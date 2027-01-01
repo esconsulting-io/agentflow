@@ -11,11 +11,11 @@ from typing import Literal
 from uuid import UUID
 
 from ..._operations import (
-    OPERATION_508,
-    OPERATION_509,
-    OPERATION_510,
-    OPERATION_511,
     OPERATION_512,
+    OPERATION_513,
+    OPERATION_514,
+    OPERATION_515,
+    OPERATION_516,
 )
 from ..._runtime.client.client import AsyncClientCore
 from ...options import UNSET, RequestOptions
@@ -63,7 +63,7 @@ class AsyncSlackResource:
         """
         return (
             await self._core.execute(
-                OPERATION_508,
+                OPERATION_512,
                 (),
                 options=options,
                 response_media_type=response_media_type,
@@ -81,7 +81,7 @@ class AsyncSlackResource:
         """
         return (
             await self._core.execute(
-                OPERATION_509,
+                OPERATION_513,
                 (),
                 options=options,
                 response_media_type=response_media_type,
@@ -101,7 +101,7 @@ class AsyncSlackResource:
         """
         return (
             await self._core.execute(
-                OPERATION_510,
+                OPERATION_514,
                 (tenant_id, bot_id),
                 options=options,
                 response_media_type=response_media_type,
@@ -121,7 +121,7 @@ class AsyncSlackResource:
         """
         return (
             await self._core.execute(
-                OPERATION_511,
+                OPERATION_515,
                 (tenant_id, bot_id),
                 options=options,
                 response_media_type=response_media_type,
@@ -141,7 +141,7 @@ class AsyncSlackResource:
         """
         return (
             await self._core.execute(
-                OPERATION_512,
+                OPERATION_516,
                 (tenant_id, bot_id),
                 options=options,
                 response_media_type=response_media_type,
@@ -167,7 +167,7 @@ class AsyncSlackWithResponse:
         Call POST /api/v1/slack/events.
         """
         return await self._core.execute(
-            OPERATION_508,
+            OPERATION_512,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -183,7 +183,7 @@ class AsyncSlackWithResponse:
         Call POST /api/v1/slack/interactivity.
         """
         return await self._core.execute(
-            OPERATION_509,
+            OPERATION_513,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -203,7 +203,7 @@ class AsyncSlackWithResponse:
         Call POST /api/v1/slack/tenants/{tenant_id}/commands.
         """
         return await self._core.execute(
-            OPERATION_510,
+            OPERATION_514,
             (tenant_id, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -221,7 +221,7 @@ class AsyncSlackWithResponse:
         Call POST /api/v1/slack/tenants/{tenant_id}/events.
         """
         return await self._core.execute(
-            OPERATION_511,
+            OPERATION_515,
             (tenant_id, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -241,7 +241,7 @@ class AsyncSlackWithResponse:
         Call POST /api/v1/slack/tenants/{tenant_id}/interactivity.
         """
         return await self._core.execute(
-            OPERATION_512,
+            OPERATION_516,
             (tenant_id, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -266,7 +266,7 @@ class AsyncSlackWithRawResponse:
         Call POST /api/v1/slack/events.
         """
         return await self._core.execute_raw(
-            OPERATION_508,
+            OPERATION_512,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -282,7 +282,7 @@ class AsyncSlackWithRawResponse:
         Call POST /api/v1/slack/interactivity.
         """
         return await self._core.execute_raw(
-            OPERATION_509,
+            OPERATION_513,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -300,7 +300,7 @@ class AsyncSlackWithRawResponse:
         Call POST /api/v1/slack/tenants/{tenant_id}/commands.
         """
         return await self._core.execute_raw(
-            OPERATION_510,
+            OPERATION_514,
             (tenant_id, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -318,7 +318,7 @@ class AsyncSlackWithRawResponse:
         Call POST /api/v1/slack/tenants/{tenant_id}/events.
         """
         return await self._core.execute_raw(
-            OPERATION_511,
+            OPERATION_515,
             (tenant_id, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -336,7 +336,7 @@ class AsyncSlackWithRawResponse:
         Call POST /api/v1/slack/tenants/{tenant_id}/interactivity.
         """
         return await self._core.execute_raw(
-            OPERATION_512,
+            OPERATION_516,
             (tenant_id, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -361,7 +361,7 @@ class AsyncSlackWithStreamingResponse:
         Call POST /api/v1/slack/events.
         """
         return self._core.stream(
-            OPERATION_508,
+            OPERATION_512,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -377,7 +377,7 @@ class AsyncSlackWithStreamingResponse:
         Call POST /api/v1/slack/interactivity.
         """
         return self._core.stream(
-            OPERATION_509,
+            OPERATION_513,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -395,7 +395,7 @@ class AsyncSlackWithStreamingResponse:
         Call POST /api/v1/slack/tenants/{tenant_id}/commands.
         """
         return self._core.stream(
-            OPERATION_510,
+            OPERATION_514,
             (tenant_id, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -413,7 +413,7 @@ class AsyncSlackWithStreamingResponse:
         Call POST /api/v1/slack/tenants/{tenant_id}/events.
         """
         return self._core.stream(
-            OPERATION_511,
+            OPERATION_515,
             (tenant_id, bot_id),
             options=options,
             response_media_type=response_media_type,
@@ -431,7 +431,7 @@ class AsyncSlackWithStreamingResponse:
         Call POST /api/v1/slack/tenants/{tenant_id}/interactivity.
         """
         return self._core.stream(
-            OPERATION_512,
+            OPERATION_516,
             (tenant_id, bot_id),
             options=options,
             response_media_type=response_media_type,

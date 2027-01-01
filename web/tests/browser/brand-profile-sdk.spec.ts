@@ -3,13 +3,19 @@ import {dismissNativeReload} from './native-reload';
 import {connect} from './sdk-workspace-fixture';
 import {brandProfileWire,emptyBrandProfileWire} from '../fixtures/brand-profile';
 function gate(){let release!:()=>void,enter!:()=>void;return{waiting:new Promise<void>(r=>release=r),entered:new Promise<void>(r=>enter=r),release:()=>release(),enter:()=>enter()};}
-function fixture(){return{profile:brandProfileWire() as Record<string,unknown>,assets:{website_url:'https://example.org' as string|null,favicon_url:null,logo_url:'https://example.org/logo.svg',icon_url:null},owner:'sdk-user',status:200,readStatus:200,assetsReadStatus:200,lost:null as string|null,hold:null as ReturnType<typeof gate>|null,revision:123456,calls:[] as {method:string;path:string;body:Record<string,unknown>;headers:Headers}[]};}
+function fixture(){return{media:[] as string[],profile:brandProfileWire() as Record<string,unknown>,assets:{website_url:'https://example.org' as string|null,favicon_url:null,logo_url:'https://example.org/logo.svg',icon_url:null},owner:'sdk-user',status:200,readStatus:200,assetsReadStatus:200,lost:null as string|null,hold:null as ReturnType<typeof gate>|null,revision:123456,calls:[] as {method:string;path:string;body:Record<string,unknown>;headers:Headers}[]};}
 const errors=new WeakMap<Page,string[]>();
 test.beforeEach(async({page})=>{const seen:string[]=[];errors.set(page,seen);page.on('pageerror',e=>seen.push(e.message));page.on('console',m=>{if(m.type()==='warning')seen.push(m.text());});page.on('request',r=>{if(new URL(r.url()).pathname.startsWith('/demo/'))seen.push('Unexpected demonstration request');});await page.addInitScript(()=>{Object.assign(window,{profileBrowserErrors:[]});window.addEventListener('error',e=>(window as any).profileBrowserErrors.push(e.message));});});
 test.afterEach(async({page})=>{expect(errors.get(page)).toEqual([]);expect(await page.evaluate(()=>(window as any).profileBrowserErrors??[])).toEqual([]);});
 async function setup(context:BrowserContext,page:Page,prepare?:(wire:ReturnType<typeof fixture>)=>void,waitForProfile=true){
  const wire=fixture();prepare?.(wire);
  await connect(context,page,undefined,api=>{const fallback=api.fetcher;api.fetcher=async(input,init)=>{const path=new URL(String(input)).pathname,method=init?.method??'GET',body=init?.body?JSON.parse(String(init.body)):{};
+  if(path.endsWith('/brand-media') && method==='GET')return Response.json(wire.media);
+  if(method==='DELETE' && path.includes('/brand-media/')){
+   const name=path.split('/brand-media/')[1]!;
+   wire.media=wire.media.filter(value=>value!==name);
+   return new Response(null,{status:204});
+  }
   if(path.endsWith('/settings'))return Response.json({settings:{personalization:{nickname:'',role:'',location:'',about_user:''}},user_id:wire.owner,tenant_name:'sdk-tenant'});
   if(!path.includes('/brand-profile')&&!path.endsWith('/brand-assets'))return fallback(input,init);
   wire.calls.push({path,method,body,headers:new Headers(init?.headers)});
@@ -35,14 +41,15 @@ async function chooseReplacement(page:Page,name:'Regenerate from website'|'Reset
  await replacementTrigger(page).click();
  await replacementMenu(page).getByRole('menuitem',{name,exact:true}).click();
 }
-const colorPicker=(page:Page,label:string)=>profile(page).locator('acorn-color-picker').filter({has:page.getByText(label,{exact:true})});
+const profileRow=(page:Page,name='Colors 1')=>profile(page).getByRole('group',{name,exact:true});
+const colorPicker=(page:Page,row:string)=>profileRow(page,row).locator('acorn-popover');
 async function chooseColor(page:Page,label:string,value:string){
  const picker=colorPicker(page,label);
- await picker.getByRole('button',{name:/^Custom color/}).click();
+ await picker.getByRole('button',{name:/^Color #/}).click();
  await expect(picker.getByRole('slider',{name:'Hue'})).toBeVisible();
  await picker.getByRole('textbox',{name:'Hex color',exact:true}).fill(value);
  await picker.getByRole('button',{name:'Use color',exact:true}).click();
- await expect(picker.getByRole('button',{name:value,exact:true})).toBeVisible();
+ await expect(picker.getByRole('button',{name:'Color '+value,exact:true})).toBeVisible();
 }
 const writes=(wire:ReturnType<typeof fixture>)=>wire.calls.filter(c=>c.method!=='GET');
 test('Brand successful regeneration keeps old values until acknowledgment, blocks overlapping writes and preserves the asset draft',async({context,page})=>{
@@ -105,12 +112,29 @@ test('Brand reset remains reachable by keyboard when the saved website cannot be
  await expect(input(page,'Company name')).toHaveValue('Fictitious Company');
 });
 test('Brand structured profile fields save through the actual SDK and Core-shaped payload while assets remain separate',async({context,page})=>{
- const wire=await setup(context,page);await input(page,'Company name').fill('Structured fixture company');await input(page,'Overview').fill('A saved structured profile.');await profile(page).getByRole('group',{name:'Colors',exact:true}).getByRole('button',{name:'Add color',exact:true}).click();await expect(profile(page).getByRole('group',{name:'Colors 1',exact:true})).toBeFocused();await input(page,'Colors 1 · Name').fill('Primary blue');await expect(profile(page).getByRole('list',{name:'Colors',exact:true}).getByRole('listitem')).toHaveCount(1);await chooseColor(page,'Colors 1 · Color','#123456');await input(page,'Colors 1 · Description').fill('For primary actions');
- await profile(page).getByRole('group',{name:'Color blends',exact:true}).getByRole('button',{name:'Add color blend',exact:true}).click();await input(page,'Color blends 1 · Name').fill('Dawn');for(const [i,name,hex] of [[1,'Start','#123456'],[2,'End','#abcdef']] as const){await input(page,`Color blends 1 · Stops ${i} · Name`).fill(name);await chooseColor(page,`Color blends 1 · Stops ${i} · Color`,hex);}
- await expect(profile(page).getByRole('group',{name:'Color blends 1 · Stops',exact:true}).getByRole('button',{name:'Remove stop 1',exact:true})).toBeDisabled();await profile(page).getByRole('group',{name:'Color usage rules',exact:true}).getByRole('button',{name:'Add usage rule',exact:true}).click();await input(page,'Color usage rules 1').fill('Use blue for primary actions.');
- await profile(page).getByRole('group',{name:'Typography',exact:true}).getByRole('button',{name:'Add typography style',exact:true}).click();await input(page,'Typography 1 · Family').fill('Inter');await expect(profile(page).getByRole('group',{name:'Typography 1 · Weights',exact:true}).getByRole('button',{name:'Remove weight 1',exact:true})).toBeDisabled();await profile(page).getByRole('group',{name:'Type hierarchy',exact:true}).getByRole('button',{name:'Add hierarchy level',exact:true}).click();await input(page,'Type hierarchy 1 · Family').fill('Inter');await input(page,'Type hierarchy 1 · Weight').fill('500');await profile(page).getByRole('spinbutton',{name:'Type hierarchy 1 · Size in pixels',exact:true}).fill('32');
- for(const name of ['Social links','Company links']){await profile(page).getByRole('group',{name,exact:true}).getByRole('button',{name:'Add link',exact:true}).click();await input(page,`${name} 1 · Label`).fill(name==='Social links'?'Social profile':'Company site');await input(page,`${name} 1 · URL`).fill('https://example.org/about');}
- await input(page,'Hero image URL').fill('https://example.org/hero.png');await profile(page).getByRole('group',{name:'Design tokens · Corner radii in pixels',exact:true}).getByRole('button',{name:'Add radius',exact:true}).click();await profile(page).getByRole('spinbutton',{name:'Design tokens · Corner radii in pixels 1',exact:true}).fill('8');await profile(page).getByRole('group',{name:'Design tokens · Spacing in pixels',exact:true}).getByRole('button',{name:'Add spacing',exact:true}).click();await profile(page).getByRole('spinbutton',{name:'Design tokens · Spacing in pixels 1',exact:true}).fill('16');await profile(page).getByRole('group',{name:'Design tokens · Shadow tokens',exact:true}).getByRole('button',{name:'Add shadow token',exact:true}).click();await input(page,'Design tokens · Shadow tokens 1').fill('0 2px 8px rgba(0,0,0,0.1)');
+ const wire=await setup(context,page);await input(page,'Company name').fill('Structured fixture company');await input(page,'Overview').fill('A saved structured profile.');await profile(page).getByRole('group',{name:'Colors',exact:true}).getByRole('button',{name:'Add color',exact:true}).click();await expect(profile(page).getByRole('group',{name:'Colors 1',exact:true})).toBeFocused();await profileRow(page).getByRole('textbox',{name:'Name',exact:true}).fill('Primary blue');await expect(profile(page).getByRole('list',{name:'Colors',exact:true}).getByRole('listitem')).toHaveCount(1);await chooseColor(page,'Colors 1','#123456');await profileRow(page).getByRole('textbox',{name:'Description',exact:true}).fill('For primary actions');
+ await profile(page).getByRole('group',{name:'Color blends',exact:true}).getByRole('button',{name:'Add color blend',exact:true}).click();await profileRow(page,'Color blends 1').getByRole('textbox',{name:'Blend name',exact:true}).fill('Dawn');for(const [i,name,hex] of [[1,'Start','#123456'],[2,'End','#abcdef']] as const){await profileRow(page,`Color blends 1 · Stops ${i}`).getByRole('textbox',{name:'Name',exact:true}).fill(name);await chooseColor(page,`Color blends 1 · Stops ${i}`,hex);}
+ await expect(profile(page).getByRole('group',{name:'Color blends 1 · Stops',exact:true}).getByRole('button',{name:'Remove stop 1',exact:true})).toBeDisabled();await profile(page).getByRole('group',{name:'Color usage rules',exact:true}).getByRole('button',{name:'Add usage rule',exact:true}).click();await input(page,'Usage rule 1').fill('Use blue for primary actions.');
+ await profileRow(page,'Fonts').getByRole('button',{name:'Add font',exact:true}).click();
+ const font=profileRow(page,'Fonts 1');
+ await expect(profile(page).getByRole('heading',{name:/^Typography\b/})).toHaveCount(1);
+ await expect(font.getByText(/^.+\d+\s*·\s*/)).toHaveCount(0);
+ await font.getByRole('textbox',{name:'Font family',exact:true}).fill('Inter');
+ await expect(font.getByRole('textbox',{name:'Weight 1',exact:true})).toHaveValue('400');
+ await expect(font.getByRole('heading',{name:'Fonts',exact:true})).toBeVisible();
+ await expect(font.getByRole('button',{name:'Remove weight 1',exact:true})).toBeDisabled();
+ await profileRow(page,'Text styles').getByRole('button',{name:'Add text style',exact:true}).click();
+ const style=profileRow(page,'Text styles 1');
+ await style.getByRole('textbox',{name:'Font family',exact:true}).fill('Inter');
+ await style.getByRole('textbox',{name:'Weight',exact:true}).fill('500');
+ await style.getByRole('spinbutton',{name:'Size (px)',exact:true}).fill('32');
+ for(const name of ['Social links','Company links']){
+   await profileRow(page,name).getByRole('button',{name:'Add link',exact:true}).click();
+   const link=profileRow(page,`${name} 1`);
+   await link.getByRole('textbox',{name:'Label',exact:true}).fill(name==='Social links'?'Social profile':'Company site');
+   await link.getByRole('textbox',{name:'URL',exact:true}).fill('https://example.org/about');
+ }
+ await input(page,'Hero image URL').fill('https://example.org/hero.png');await profile(page).getByRole('group',{name:'Design tokens · Corner radii in pixels',exact:true}).getByRole('button',{name:'Add radius',exact:true}).click();await profile(page).getByRole('spinbutton',{name:'Radius 1',exact:true}).fill('8');await profile(page).getByRole('group',{name:'Design tokens · Spacing in pixels',exact:true}).getByRole('button',{name:'Add spacing',exact:true}).click();await profile(page).getByRole('spinbutton',{name:'Spacing 1',exact:true}).fill('16');await profile(page).getByRole('group',{name:'Design tokens · Shadow tokens',exact:true}).getByRole('button',{name:'Add shadow token',exact:true}).click();await input(page,'Shadow token 1').fill('0 2px 8px rgba(0,0,0,0.1)');
  await test.step('Save the structured profile and verify the SDK payload', async () => {
    await save(page).click();
    await expect(profile(page).getByRole('status').filter({hasText:'Brand profile saved.'})).toBeVisible();
@@ -129,13 +153,13 @@ test('Brand structured profile fields save through the actual SDK and Core-shape
    await input(page,'Overview').fill('Unsaved after successful save');
    await expect(profile(page).getByRole('status').filter({hasText:'Unsaved profile edits.'})).toBeVisible();
    await expect(profile(page).getByRole('status').filter({hasText:'Brand profile saved.'})).toHaveCount(0);
-   const picker=colorPicker(page,'Colors 1 · Color');
-   await picker.getByRole('button',{name:/^Custom color/}).click();
+   const picker=colorPicker(page,'Colors 1');
+   await picker.getByRole('button',{name:/^Color #/}).click();
    await picker.getByRole('textbox',{name:'Hex color',exact:true}).fill('#654321');
    await profile(page).getByRole('button',{name:'Clear profile edits',exact:true}).click();
    await expect(input(page,'Overview')).toHaveValue('A saved structured profile.');
    await expect(picker.getByRole('textbox',{name:'Hex color',exact:true})).toHaveCount(0);
-   await expect(picker.getByRole('button',{name:'#123456',exact:true})).toBeVisible();
+   await expect(picker.getByRole('button',{name:'Color #123456',exact:true})).toBeVisible();
    await expect(save(page)).toHaveCount(0);
    await page.reload({waitUntil:'domcontentloaded'});
    await expect(input(page,'Company name')).toHaveValue('Structured fixture company',{timeout:15000});
@@ -145,11 +169,11 @@ test('Brand removing a color discards its open picker draft even when the next r
  const wire=await setup(context,page,w=>{
    w.profile.colors=[{role:'key',name:'Primary blue',hex:'#123456'},{role:'base',name:'Secondary blue',hex:'#123456'}];
  });
- const picker=colorPicker(page,'Colors 1 · Color');
- await picker.getByRole('button',{name:/^Custom color/}).click();
+ const picker=colorPicker(page,'Colors 1');
+ await picker.getByRole('button',{name:/^Color #/}).click();
  await picker.getByRole('textbox',{name:'Hex color',exact:true}).fill('#abcdef');
  await profile(page).getByRole('button',{name:'Remove color 1',exact:true}).click();
- await expect(input(page,'Colors 1 · Name')).toHaveValue('Secondary blue');
+ await expect(profileRow(page).getByRole('textbox',{name:'Name',exact:true})).toHaveValue('Secondary blue');
  await expect(picker.getByRole('textbox',{name:'Hex color',exact:true})).toHaveCount(0);
  await save(page).click();
  await expect(profile(page).getByRole('status').filter({hasText:'Brand profile saved.'})).toBeVisible();
@@ -159,20 +183,20 @@ test('Brand nested validation blocks invalid colors and numbers without dispatch
  const wire=await setup(context,page);
  const colors=profile(page).getByRole('group',{name:'Colors',exact:true});
  await colors.getByRole('button',{name:'Add color',exact:true}).click();
- await input(page,'Colors 1 · Name').fill('Brand blue');
- const picker=colorPicker(page,'Colors 1 · Color');
- await picker.getByRole('button',{name:/^Custom color/}).click();
+ await profileRow(page).getByRole('textbox',{name:'Name',exact:true}).fill('Brand blue');
+ const picker=colorPicker(page,'Colors 1');
+ await picker.getByRole('button',{name:/^Color #/}).click();
  const hex=picker.getByRole('textbox',{name:'Hex color',exact:true});
  await hex.fill('#abc');
  await picker.getByRole('button',{name:'Use color',exact:true}).click();
  await expect(hex).toHaveAttribute('aria-invalid','true');
- await expect(picker.getByRole('button',{name:'#000000',exact:true})).toBeVisible();
+ await expect(picker.getByRole('button',{name:'Color #000000',exact:true})).toBeVisible();
  expect(writes(wire)).toHaveLength(0);
  await hex.fill('#123456');
  await picker.getByRole('button',{name:'Use color',exact:true}).click();
  await expect(picker.getByRole('textbox',{name:'Hex color',exact:true})).toHaveCount(0);
  await profile(page).getByRole('group',{name:'Design tokens · Corner radii in pixels',exact:true}).getByRole('button',{name:'Add radius',exact:true}).click();
- await profile(page).getByRole('spinbutton',{name:'Design tokens · Corner radii in pixels 1',exact:true}).fill('257');
+ await profile(page).getByRole('spinbutton',{name:'Radius 1',exact:true}).fill('257');
  await expect(save(page)).toBeDisabled();
  expect(writes(wire)).toHaveLength(0);
 });
@@ -226,11 +250,81 @@ test('Brand a profile owner change clears both private forms before any write ca
  const wire=await setup(context,page);await input(page,'Overview').fill('Private former profile');await assets(page).getByRole('textbox',{name:'Icon URL',exact:true}).fill('https://example.org/private.svg');wire.owner='replacement-user';await save(page).click();await expect(input(page,'Overview')).toHaveCount(0);await expect(assets(page).getByRole('textbox',{name:'Icon URL',exact:true})).toHaveCount(0);expect(writes(wire)).toHaveLength(0);
 });
 test('Brand narrow RTL keeps repeatable fields, keyboard access and reduced-motion layout within the viewport',async({context,page},info)=>{
- await setup(context,page);await page.setViewportSize({width:390,height:844});await page.emulateMedia({reducedMotion:'reduce'});await page.evaluate(()=>document.documentElement.dir='rtl');await profile(page).getByRole('group',{name:'Colors',exact:true}).getByRole('button',{name:'Add color',exact:true}).click();await expect(profile(page).getByRole('group',{name:'Colors 1',exact:true})).toBeFocused();await page.keyboard.press('Tab');await expect(profile(page).getByRole('combobox',{name:'Colors 1 · Role',exact:true})).toBeFocused();await input(page,'Colors 1 · Name').fill('لون العلامة');await colorPicker(page,'Colors 1 · Color').getByRole('button',{name:/^Custom color/}).press('Enter');
- const picker=colorPicker(page,'Colors 1 · Color');
+ await setup(context,page);await page.setViewportSize({width:390,height:844});await page.emulateMedia({reducedMotion:'reduce'});await page.evaluate(()=>document.documentElement.dir='rtl');await profile(page).getByRole('group',{name:'Colors',exact:true}).getByRole('button',{name:'Add color',exact:true}).click();await expect(profile(page).getByRole('group',{name:'Colors 1',exact:true})).toBeFocused();await page.keyboard.press('Tab');await expect(profileRow(page).getByRole('combobox',{name:'Role',exact:true})).toBeFocused();await profileRow(page).getByRole('textbox',{name:'Name',exact:true}).fill('لون العلامة');await colorPicker(page,'Colors 1').getByRole('button',{name:/^Color #/}).press('Enter');
+ const picker=colorPicker(page,'Colors 1');
  await picker.getByRole('slider',{name:'Brightness',exact:true}).press('End');
  await picker.getByRole('slider',{name:'Saturation',exact:true}).press('End');
  await picker.getByRole('button',{name:'Use color',exact:true}).press('Enter');
- await expect(picker.getByRole('button',{name:'#ff0000',exact:true})).toBeVisible();
+ await expect(picker.getByRole('button',{name:'Color #ff0000',exact:true})).toBeVisible();
  await save(page).scrollIntoViewIfNeeded();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await page.screenshot({path:test.info().outputPath('brand-profile-narrow-rtl.png'),fullPage:true});
+});
+
+test('removing a brand image requires confirmation and preserves the profile draft',async({context,page})=>{
+ const wire=await setup(context,page,w=>{w.media=['logos/'+'a'.repeat(64)+'-mark.png']});
+ const company=input(page,'Company name');
+ await company.fill('Unsaved name');
+ const remove=page.getByRole('button',{name:'Remove mark.png'});
+ await remove.click();
+ const confirmation=page.getByRole('alertdialog',{name:'Remove image?'});
+ await expect(confirmation).toContainText('mark.png');
+ await confirmation.getByRole('button',{name:'Cancel',exact:true}).click();
+ await expect(remove).toBeFocused();
+ expect(wire.media).toHaveLength(1);
+ await remove.click();
+ await confirmation.getByRole('button',{name:'Remove',exact:true}).click();
+ await expect.poll(()=>wire.media).toEqual([]);
+ await expect(remove).toHaveCount(0);
+ await expect(company).toHaveValue('Unsaved name');
+});
+
+test('Brand palette controls align at desktop width and keep usable space on mobile',async({context,page})=>{
+ await setup(context,page,w=>{
+  w.profile.colors=[{role:'key',name:'Deep green',hex:'#123456',description:'Primary background'},{role:'base',name:'White',hex:'#ffffff'}];
+ });
+ const row=profileRow(page);
+ for(const width of [1360,390,320]){
+  await page.setViewportSize({width,height:850});
+  const name=row.getByRole('textbox',{name:'Name',exact:true});
+  const description=row.getByRole('textbox',{name:'Description',exact:true});
+  const swatch=row.getByRole('button',{name:'Color #123456',exact:true});
+  const role=row.getByRole('combobox');
+  await expect(swatch).toBeVisible();
+  await expect.poll(async()=>{
+   const [a,b,c,d]=await Promise.all([role,name,swatch,description].map(locator=>locator.evaluate(el=>{
+    const {left,right,top,width,height}=el.getBoundingClientRect();
+    return {left,right,top,width,center:top+height/2};
+   })));
+   return b!.width>100 && d!.width>=b!.width && (width===320 ? b!.top<c!.top && Math.abs(b!.left-c!.left)<2 : b!.right<c!.left && Math.abs(b!.center-c!.center)<3) &&
+    (width<500? a!.top<b!.top && Math.abs(a!.left-b!.left)<2:Math.abs(a!.center-b!.center)<3);
+  }).toBe(true);
+  const before=await swatch.boundingBox();
+  await swatch.click();
+  const editor=row.getByRole('slider',{name:'Hue'});
+  await expect(editor).toBeVisible();
+  expect((await editor.boundingBox())!.width).toBeGreaterThan(60);
+  expect((await swatch.boundingBox())!.x).toBeCloseTo(before!.x,0);
+  await editor.press('Escape');
+  await expect(editor).toHaveCount(0);
+ }
+});
+
+test('template upload remains readable on mobile and requires approval to reuse artwork', async ({ context, page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  await setup(context, page);
+  const file = page.locator('input[aria-label="Upload Reusable templates"]');
+  const chooser = page.locator('acorn-file-upload').filter({ has: file }).getByRole('button');
+  await expect(chooser).toBeVisible();
+  expect(await chooser.evaluate(button => {
+    const bounds = button.getBoundingClientRect();
+    const label = document.createRange();
+    label.selectNodeContents(button);
+    const text = label.getBoundingClientRect();
+    return text.left >= bounds.left && text.right <= bounds.right && bounds.right <= innerWidth &&
+      text.height <= parseFloat(getComputedStyle(button).lineHeight) + 1;
+  })).toBe(true);
+  await file.setInputFiles({ name: 'sample.pptx', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', buffer: Buffer.from('test') });
+  const dialog = page.getByRole('alertdialog');
+  await expect(dialog).toContainText('reuse slide content and embedded artwork');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toBeHidden();
 });

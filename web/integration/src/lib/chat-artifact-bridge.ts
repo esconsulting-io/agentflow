@@ -11,6 +11,7 @@ export interface ChatArtifactRendererContext {
   readonly headerActions?: HTMLElement;
   readonly loadFile?: ChatArtifact['loadFile'];
   readonly saveWorkItemDraft?: ChatArtifact['saveWorkItemDraft'];
+  readonly resolveFigure?: ChatArtifact['resolveFigure'];
   readonly saveInvitationDraft?: ChatArtifact['saveInvitationDraft'];
   readonly saveEmailDraft?: ChatArtifact['saveEmailDraft'];
   readonly reviewRendererDraft?: ChatArtifact['reviewRendererDraft'];
@@ -69,6 +70,7 @@ export function createArtifactBridge<T>(
           artifactState: source.artifactState },
         loadFile: source.loadFile,
         saveWorkItemDraft: canWrite ? source.saveWorkItemDraft : undefined,
+        resolveFigure: source.resolveFigure,
         saveInvitationDraft: canWrite ? source.saveInvitationDraft : undefined,
         saveEmailDraft: canWrite ? source.saveEmailDraft : undefined,
         reviewRendererDraft: canWrite ? source.reviewRendererDraft : undefined,
@@ -98,7 +100,9 @@ export function createArtifactBridge<T>(
         binding = record;
         bindings.set(key, record);
       } else binding.update(context);
-      return { ...fallback, body: { kind: 'prepared', actionPlacement: 'header', mount: binding.mount } };
+      // Reserving the header would suppress the built-in JSON download for these read-only tables.
+      const actionPlacement = slot !== undefined && (type === 'data_dictionary' || type === 'entity_brief') ? undefined : 'header';
+      return { ...fallback, body: { kind: 'prepared', actionPlacement, mount: binding.mount } };
     },
     dispose() {
       if (disposed) return;

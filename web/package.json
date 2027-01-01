@@ -54,6 +54,14 @@
     "@es-agentflow/acorn-ui-elements": "1.0.4",
     "@es-agentflow/acorn-ui-tokens": "1.0.4",
     "@es-agentflow/acorn-ui-vue": "1.0.4",
+    "@expo-google-fonts/noto-sans": "0.4.2",
+    "@expo-google-fonts/noto-sans-math": "0.4.2",
+    "@expo-google-fonts/noto-sans-symbols": "0.4.1",
+    "@expo-google-fonts/noto-sans-symbols-2": "0.4.1",
+    "@openpresentation/gallery": "0.40.0",
+    "@openpresentation/opf": "0.40.0",
+    "@openpresentation/opf-pptx": "0.40.0",
+    "@openpresentation/opf-render": "0.40.0",
     "dompurify": "3.5.1",
     "fflate": "0.8.3",
     "mammoth": "1.13.0",
@@ -107,6 +115,9 @@
       "ws@8": "8.23.2",
       "@es-agentflow/acorn-ui-react": "1.0.4",
       "@es-agentflow/acorn-ui-map-geography": "1.0.4"
+    },
+    "patchedDependencies": {
+      "@openpresentation/opf-pptx@0.40.0": "patches/@openpresentation__opf-pptx@0.40.0.patch"
     }
   }
 }

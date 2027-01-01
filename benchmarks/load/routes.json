@@ -11,6 +11,8 @@
     {"pattern": "^/api/v1/mcp-servers/[^/]+/oauth-flows", "reason": "OAuth connection flow, not a data read"}
   ],
   "provider_bound": [
+    "^/api/v1/brand-media$",
+    "^/api/v1/brand-fonts$",
     "^/api/v1/llm/config$",
     "^/api/v1/llm/config/model-options$",
     "^/api/v1/models$",
@@ -44,6 +46,7 @@
     {"pattern": "mention", "param": "mention_type_id", "fixture": "mention_type_id"}
   ],
   "query": {
+    "/api/v1/brand-fonts": {"family": "Arimo"},
     "/api/v1/conversations/search": {"q": "Load test"},
     "/api/v1/admin/usage/user-breakdown": {"user_id": "{user_id}"},
     "/api/v1/conversation-topics/analytics": {"start": "{month_ago}", "end": "{today}"},

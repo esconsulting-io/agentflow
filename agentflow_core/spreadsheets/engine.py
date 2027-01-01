@@ -78,6 +78,8 @@ async def prepare_spreadsheet(content: dict) -> dict:
         result = json.loads(stdout)
         if isinstance(result, dict) and isinstance(result.get("error"), str) and result["error"]:
             raise SpreadsheetCalculationError(result["error"])
+        if workbook.edit is not None and isinstance(result, dict):
+            workbook = WorkbookInput.model_validate(result.pop("workbook", None))
         snapshot = CalculationSnapshot.model_validate(result)
     except (json.JSONDecodeError, UnicodeDecodeError, ValidationError) as exc:
         raise SpreadsheetCalculationError("Calculation returned invalid results. Please retry.") from exc

@@ -1,4 +1,4 @@
-import {prepareCanvasFigures,prepareSavedDatasetArtifact,type SavedDatasetContent} from '@es-agentflow/acorn-ui-elements';
+import {type CanvasEmbed,prepareCanvasFigures,prepareSavedDatasetArtifact,type SavedDatasetContent} from '@es-agentflow/acorn-ui-elements';
 import {combinedChart,metrics} from './chat-visual-artifact.js';
 import type { IconSource } from '@es-agentflow/acorn-ui-core';
 import { checkStreamFrameSize } from './chat-wire/stream-size.js';
@@ -1104,20 +1104,11 @@ export function createSdkChatRepository(options:{responseFormat?:BaseAgentReques
      if(!row)throw Error('A referenced artifact is unavailable in this conversation.');
      const artifact=parseArtifact(row);
      const data=artifactRecord(artifact.content),kind=artifact.artifact_type;
-     const title=artifactText(data.title)??'';
-     if(kind==='generated_image'){
+     return savedFigure(ref,kind,data,async()=>{
       const download=chatArtifactDownload(ref,kind,data,(_,read)=>read(sdk,artifact));
       if(!download)throw Error('Image unavailable.');
-      return {kind:'image',title:title||'Generated image',file:await download(undefined,signal)};
-     }
-     if(kind==='kpi_card')return {kind:'kpis',title,data:metrics(data,title)};
-     const dataset=kind==='chart' && typeof data.kind==='string' ? data.kind+'_chart' : kind;
-     if(dataset && (kind==='chart'||kind==='table'||kind==='metric')){
-      const view=dataset==='combo_chart'?combinedChart(ref,data,title)
-       :isChatDatasetKind(dataset)?prepareSavedDatasetArtifact(ref,dataset,data as SavedDatasetContent):undefined;
-      if(view?.state==='ready'&&view.presentation)return {...view.presentation,title};
-     }
-     throw Error('This artifact cannot be displayed in an HTML canvas.');
+      return download(undefined,signal);
+     });
     });
    }
   };
@@ -1776,8 +1767,8 @@ export function createSdkChatRepository(options:{responseFormat?:BaseAgentReques
       active(signal);
       onWrite?.('save');
      }:undefined;
-   const saveDraft=(uploaded || type==='invitation_draft' || (type==='work_item_draft' && !value.state.created)) && value.updated_at && !value.state.sent && !value.state.discarded
-     ? async(changes:Record<string,unknown>,signal:AbortSignal,files?:EmailAttachmentEdit)=>{
+   const saveDraft=(type==='spreadsheet' || uploaded || type==='invitation_draft' || (type==='work_item_draft' && !value.state.created)) && value.updated_at && !value.state.sent && !value.state.discarded
+     ? async(changes:Record<string,unknown>,signal:AbortSignal,files?:EmailAttachmentEdit,confirm?:(revision:string,content?:unknown)=>void,expectedRevision?:string)=>{
       const connection=await client(signal);
       await ensureArtifactWriter(connection,conversationId,signal);
       const next:Record<string,unknown>=uploaded || type==='work_item_draft'?{...content,...changes}:changes;
@@ -1807,16 +1798,39 @@ export function createSdkChatRepository(options:{responseFormat?:BaseAgentReques
       }
       const accepted=parseArtifact((await updateArtifactContentApiV1ArtifactsArtifactIdContentPatch({
        client:connection,signal,throwOnError:true,path:{artifact_id:id},
-       body:{content:next,expectedUpdatedAt:value.updated_at},
+       body:{content:next,expectedUpdatedAt:expectedRevision??value.updated_at},
       })).data);
       active(signal);
       if(accepted.id!==id||accepted.artifact_type!==type||accepted.conversation_id!==conversationId)throw Error('Could not confirm the saved draft.');
+      if(accepted.updated_at)confirm?.(accepted.updated_at,accepted.content);
       onWrite?.('save');
      }:undefined;
    return{
     id:value.id,type,title:[artifactRecord(authoring?.custom_artifact_authoring).label,value.preview?.title,content.title,type==='saved_file'?content.name:undefined,spec?.label === type ? undefined : spec?.label].map(artifactText).find(title=>title?.trim()&&title!=='Artifact')??chatArtifactDefaultTitle(type),
     content:value.content,artifactState:value.state,
+    workbookRevision:type==='spreadsheet'?value.updated_at??undefined:undefined,
+    saveWorkbook:type==='spreadsheet'&&saveDraft?(changes,abort,confirm,revision)=>saveDraft(changes,abort,undefined,confirm,revision):undefined,
     saveWorkItemDraft:type==='work_item_draft'?saveDraft:undefined,
+    resolveFigure:type==='deck'?async(ref,signal)=>{
+     const snapshot=artifactRecord(artifactRecord(content.snapshots)[ref]);
+     const kind=artifactText(snapshot.type);
+     if(!kind)throw Error('Missing slide figure.');
+     const data=artifactRecord(snapshot.content);
+     return savedFigure(ref,kind,data,async()=>{
+      if(kind==='generated_image' && ref===data.image_file_id){
+       const response=await downloadUniversalAttachmentApiV1AttachmentsFileIdDownloadGet({
+        client:await client(signal,{allowCapabilityDenial:true}),signal,path:{file_id:ref},query:{artifact_id:id},parseAs:'blob',throwOnError:true,
+       });
+       return response.data;
+      }
+      const download=chatArtifactDownload(ref,kind,data,async (abort,read)=>{
+       const connection=await client(abort);
+       return read(connection,await ownedArtifact(connection,conversationId,ref,abort));
+      });
+      if(!download)throw Error('Image unavailable.');
+      return download(undefined,signal);
+     });
+    }:undefined,
     saveInvitationDraft:type==='invitation_draft'?saveDraft:undefined,
     saveEmailDraft:uploaded?saveDraft:undefined,
     reviewRendererDraft:authoring?.surface==='artifacts_settings' && adminClients.has(sdk) && !value.state.saved && !value.state.discarded
@@ -2339,4 +2353,17 @@ export function createSdkChatRepository(options:{responseFormat?:BaseAgentReques
    }
   },
  };
+}
+
+async function savedFigure(ref:string, kind:string, data:Record<string,unknown>, readImage:()=>Promise<Blob>):Promise<CanvasEmbed>{
+     const title=artifactText(data.title)??'';
+     if(kind==='generated_image')return {kind:'image',title:title||'Generated image',file:await readImage()};
+     if(kind==='kpi_card')return {kind:'kpis',title,data:metrics(data,title)};
+     const dataset=kind==='chart' && typeof data.kind==='string' ? data.kind+'_chart' : kind;
+     if(dataset && (kind==='chart'||kind==='table'||kind==='metric')){
+      const view=dataset==='combo_chart'?combinedChart(ref,data,title)
+       :isChatDatasetKind(dataset)?prepareSavedDatasetArtifact(ref,dataset,data as SavedDatasetContent):undefined;
+      if(view?.state==='ready'&&view.presentation)return {...view.presentation,title};
+     }
+     throw Error('This artifact cannot be displayed as a figure.');
 }

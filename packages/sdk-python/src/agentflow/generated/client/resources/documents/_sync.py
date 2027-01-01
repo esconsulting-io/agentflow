@@ -13,11 +13,11 @@ from uuid import UUID
 from agentflow.generated import models
 
 from ..._operations import (
-    OPERATION_304,
-    OPERATION_305,
-    OPERATION_306,
-    OPERATION_307,
     OPERATION_308,
+    OPERATION_309,
+    OPERATION_310,
+    OPERATION_311,
+    OPERATION_312,
 )
 from ..._runtime.client.client import ClientCore
 from ...options import UNSET, RequestOptions
@@ -68,7 +68,7 @@ class DocumentsResource:
         Call GET /api/v1/documents/attachment-citation-text.
         """
         return self._core.execute(
-            OPERATION_304,
+            OPERATION_308,
             (file_id, text_sha256, start_line, end_line),
             options=options,
             response_media_type=response_media_type,
@@ -89,7 +89,7 @@ class DocumentsResource:
         Call GET /api/v1/documents/citation-text.
         """
         return self._core.execute(
-            OPERATION_305,
+            OPERATION_309,
             (kb_id, document_id, text_sha256, start_line, end_line),
             options=options,
             response_media_type=response_media_type,
@@ -107,7 +107,7 @@ class DocumentsResource:
         Call GET /api/v1/documents/download.
         """
         return self._core.execute(
-            OPERATION_306,
+            OPERATION_310,
             (source, kb_id, document_id),
             options=options,
         ).data
@@ -125,7 +125,7 @@ class DocumentsResource:
         Call GET /api/v1/documents/slide-preview.
         """
         return self._core.execute(
-            OPERATION_307,
+            OPERATION_311,
             (source, file_id, kb_id, document_id),
             options=options,
         ).data
@@ -146,7 +146,7 @@ class DocumentsResource:
         Call GET /api/v1/documents/viewer.
         """
         return self._core.execute(
-            OPERATION_308,
+            OPERATION_312,
             (source, kb_id, document_id, file_id, agent_id, artifact_id),
             options=options,
             response_media_type=response_media_type,
@@ -177,7 +177,7 @@ class DocumentsWithResponse:
         Call GET /api/v1/documents/attachment-citation-text.
         """
         return self._core.execute(
-            OPERATION_304,
+            OPERATION_308,
             (file_id, text_sha256, start_line, end_line),
             options=options,
             response_media_type=response_media_type,
@@ -198,7 +198,7 @@ class DocumentsWithResponse:
         Call GET /api/v1/documents/citation-text.
         """
         return self._core.execute(
-            OPERATION_305,
+            OPERATION_309,
             (kb_id, document_id, text_sha256, start_line, end_line),
             options=options,
             response_media_type=response_media_type,
@@ -216,7 +216,7 @@ class DocumentsWithResponse:
         Call GET /api/v1/documents/download.
         """
         return self._core.execute(
-            OPERATION_306,
+            OPERATION_310,
             (source, kb_id, document_id),
             options=options,
         )
@@ -234,7 +234,7 @@ class DocumentsWithResponse:
         Call GET /api/v1/documents/slide-preview.
         """
         return self._core.execute(
-            OPERATION_307,
+            OPERATION_311,
             (source, file_id, kb_id, document_id),
             options=options,
         )
@@ -255,7 +255,7 @@ class DocumentsWithResponse:
         Call GET /api/v1/documents/viewer.
         """
         return self._core.execute(
-            OPERATION_308,
+            OPERATION_312,
             (source, kb_id, document_id, file_id, agent_id, artifact_id),
             options=options,
             response_media_type=response_media_type,
@@ -284,7 +284,7 @@ class DocumentsWithRawResponse:
         Call GET /api/v1/documents/attachment-citation-text.
         """
         return self._core.execute_raw(
-            OPERATION_304,
+            OPERATION_308,
             (file_id, text_sha256, start_line, end_line),
             options=options,
             response_media_type=response_media_type,
@@ -305,7 +305,7 @@ class DocumentsWithRawResponse:
         Call GET /api/v1/documents/citation-text.
         """
         return self._core.execute_raw(
-            OPERATION_305,
+            OPERATION_309,
             (kb_id, document_id, text_sha256, start_line, end_line),
             options=options,
             response_media_type=response_media_type,
@@ -323,7 +323,7 @@ class DocumentsWithRawResponse:
         Call GET /api/v1/documents/download.
         """
         return self._core.execute_raw(
-            OPERATION_306,
+            OPERATION_310,
             (source, kb_id, document_id),
             options=options,
         )
@@ -341,7 +341,7 @@ class DocumentsWithRawResponse:
         Call GET /api/v1/documents/slide-preview.
         """
         return self._core.execute_raw(
-            OPERATION_307,
+            OPERATION_311,
             (source, file_id, kb_id, document_id),
             options=options,
         )
@@ -362,7 +362,7 @@ class DocumentsWithRawResponse:
         Call GET /api/v1/documents/viewer.
         """
         return self._core.execute_raw(
-            OPERATION_308,
+            OPERATION_312,
             (source, kb_id, document_id, file_id, agent_id, artifact_id),
             options=options,
             response_media_type=response_media_type,
@@ -391,7 +391,7 @@ class DocumentsWithStreamingResponse:
         Call GET /api/v1/documents/attachment-citation-text.
         """
         return self._core.stream(
-            OPERATION_304,
+            OPERATION_308,
             (file_id, text_sha256, start_line, end_line),
             options=options,
             response_media_type=response_media_type,
@@ -412,7 +412,7 @@ class DocumentsWithStreamingResponse:
         Call GET /api/v1/documents/citation-text.
         """
         return self._core.stream(
-            OPERATION_305,
+            OPERATION_309,
             (kb_id, document_id, text_sha256, start_line, end_line),
             options=options,
             response_media_type=response_media_type,
@@ -430,7 +430,7 @@ class DocumentsWithStreamingResponse:
         Call GET /api/v1/documents/download.
         """
         return self._core.stream(
-            OPERATION_306,
+            OPERATION_310,
             (source, kb_id, document_id),
             options=options,
         )
@@ -448,7 +448,7 @@ class DocumentsWithStreamingResponse:
         Call GET /api/v1/documents/slide-preview.
         """
         return self._core.stream(
-            OPERATION_307,
+            OPERATION_311,
             (source, file_id, kb_id, document_id),
             options=options,
         )
@@ -469,7 +469,7 @@ class DocumentsWithStreamingResponse:
         Call GET /api/v1/documents/viewer.
         """
         return self._core.stream(
-            OPERATION_308,
+            OPERATION_312,
             (source, kb_id, document_id, file_id, agent_id, artifact_id),
             options=options,
             response_media_type=response_media_type,

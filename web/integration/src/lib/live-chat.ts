@@ -3,7 +3,7 @@ import {chatMessageQueue,maxQueuedChatMessages,queuedChatOrder,type QueuedChatMe
 import type {BackgroundSubAgentTaskProjection as BackgroundSubAgentTask} from '@es-agentflow/sdk';
 import {createChatInfoReader,type ChatDiagnostics,type ChatInfoAccess} from './chat-conversation-info.js';
 import {createChatStatusPicker,directWorkTransitionsMs,type ChatRefinementPhase,type ChatStatusPicker} from './chat-work-status.js';
-import type {SlackHistoryLoadHandler,SlackHistorySendHandler,ContentGroupPresentation,GenericArtifactValue,ChatWorkspacePromptChip,ConversationReference,PlanChangeDetail,PlanChangeHandler,PlanChangeResult,QuestionFormAnswer,QuestionFormQuestion,ReportChartReceipt,ReportFormat} from '@es-agentflow/acorn-ui-elements';
+import type {CanvasEmbed,SlackHistoryLoadHandler,SlackHistorySendHandler,ContentGroupPresentation,GenericArtifactValue,ChatWorkspacePromptChip,ConversationReference,PlanChangeDetail,PlanChangeHandler,PlanChangeResult,QuestionFormAnswer,QuestionFormQuestion,ReportChartReceipt,ReportFormat} from '@es-agentflow/acorn-ui-elements';
 import type {ChatApprovalReview} from './chat-approval-review.js';
 import type {ChatMediaAdapter} from './chat-native-artifact.js';
 import {inlineTrend} from './chat-visual-artifact.js';
@@ -56,7 +56,10 @@ export interface EmailAttachmentEdit {
 }
 export interface ChatArtifact {
  id:string;type:string;title:string;content:unknown;generating:boolean;renderSpec?:unknown;mdxSource?:string|null;
+ workbookRevision?:string;
+ saveWorkbook?:(changes:{title:string;sheets:Record<string,unknown>[];edit?:object},signal:AbortSignal,accepted?:(revision:string,content?:unknown)=>void,expectedRevision?:string)=>Promise<void>;
  saveWorkItemDraft?:(changes:{subject:string;details:string;dueDate:string;assignees:string;relatedRecord:string;priority:string},signal:AbortSignal)=>Promise<void>;
+ resolveFigure?:(ref:string,signal:AbortSignal)=>Promise<CanvasEmbed>;
  saveInvitationDraft?:(changes:{title:string;recipients:string;agenda:string;date:string;endDate:string;start:string;end:string;timeZone:string},signal:AbortSignal)=>Promise<void>;
  loadMessageThread?:SlackHistoryLoadHandler;
  sendMessageReply?:SlackHistorySendHandler;

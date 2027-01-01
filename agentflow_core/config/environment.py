@@ -135,6 +135,7 @@ OR_APP_NAME = EnvVar("OR_APP_NAME", "X-Title sent to OpenRouter.")
 
 TIKTOKEN_CACHE_DIR = EnvVar("TIKTOKEN_CACHE_DIR", "tiktoken encoding cache directory for parser workers.")
 DATA_GYM_CACHE_DIR = EnvVar("DATA_GYM_CACHE_DIR", "Legacy tiktoken cache directory (fallback).")
+AGENTFLOW_PRESENTATION_ENGINE = EnvVar("AGENTFLOW_PRESENTATION_ENGINE", "Installed OpenPresentation worker directory.")
 DYLD_FALLBACK_LIBRARY_PATH = EnvVar(
     "DYLD_FALLBACK_LIBRARY_PATH", "macOS native library search path for parser workers."
 )

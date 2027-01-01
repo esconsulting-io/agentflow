@@ -150,6 +150,8 @@ async def update_artifact(
             {"stream_status": "complete"},
             message_id,
             expected_content_hash=expected_content_hash,
+            # Only the deck preparer can replace conversation-scoped snapshots.
+            server_managed_write=current.artifact_type == "deck",
         )
     except ArtifactContentConflict as exc:
         raise ToolError(str(exc), tool_name="update_artifact", error_type="ArtifactContentChanged") from exc

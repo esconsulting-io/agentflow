@@ -9,15 +9,18 @@ so a later replacement at the same object key cannot reuse stale visuals.
 from __future__ import annotations
 
 import asyncio
+import base64
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 import hashlib
+import json
 from pathlib import Path
 import shutil
 import tempfile
 
 from agentflow_core.document_parsing.native_parser import run_native_binary_job, run_native_parser
 from agentflow_core.document_parsing.pdf_render import RENDER_WIDTH
+from agentflow_core.document_parsing.presentation_worker import run_presentation
 from agentflow_core.document_parsing.slide_archive import MAX_DECK_BYTES, MAX_DECK_SLIDES, SlideDeck, decoded_slide_deck
 from agentflow_core.document_parsing.slide_errors import SlidePreparationError
 from agentflow_core.knowledge.sources.pptx import read_powerpoint
@@ -69,7 +72,7 @@ async def load_slide_deck(tenant: str, original_key: str, original_sha256: str) 
     return await await_cancellation_safe(asyncio.to_thread(decoded_slide_deck, decoded))
 
 
-async def _convert(source: Path, directory: Path) -> Path:
+async def _convert(source: Path, directory: Path, *, include_hidden: bool = True) -> Path:
     executable = shutil.which("soffice")
     if executable is None:
         raise SlidePreparationError("PowerPoint visual processing is unavailable. Contact an administrator.")
@@ -92,7 +95,9 @@ async def _convert(source: Path, directory: Path) -> Path:
         "--nodefault",
         "--norestore",
         "--convert-to",
-        'pdf:impress_pdf_Export:{"ExportHiddenSlides":{"type":"boolean","value":"true"}}',
+        'pdf:impress_pdf_Export:{"ExportHiddenSlides":{"type":"boolean","value":"true"}}'
+        if include_hidden
+        else "pdf:impress_pdf_Export",
         "--outdir",
         str(directory),
         str(source),
@@ -107,6 +112,29 @@ async def _convert(source: Path, directory: Path) -> Path:
     if not output.is_file():
         raise SlidePreparationError("PowerPoint rendering failed")
     return output
+
+
+async def render_reference(payload: bytes, *, template: bool = False) -> tuple[bytes, dict]:
+    """Use the same isolated converter as knowledge sources, excluding hidden slides and notes."""
+    async with _render_capacity():
+        with tempfile.TemporaryDirectory(prefix="agentflow-reference-") as temp:
+            directory = Path(temp)
+            source = directory / "deck.pptx"
+            prepared = await run_native_binary_job("pptx_prepare", payload=payload, max_image_side=RENDER_WIDTH)
+            await asyncio.to_thread(source.write_bytes, prepared)
+            style = await run_native_parser("pptx", str(source), reference_style=True)
+            if template:
+                style["template"] = await run_presentation(
+                    json.dumps({"template": base64.b64encode(prepared).decode()}).encode()
+                )
+                if len(style["template"]["slides"]) != style["total"]:
+                    raise ValueError("Template contains unsupported slides")
+            pdf = await _convert(source, directory, include_hidden=False)
+            if pdf.stat().st_size > 16_000_000:
+                raise ValueError("Presentation preview exceeds 16 MB")
+            if await run_native_parser("pdf_info", str(pdf)) != style["total"]:
+                raise ValueError("Presentation preview page count mismatch")
+            return await asyncio.to_thread(pdf.read_bytes), style
 
 
 async def prepare_slide_deck(

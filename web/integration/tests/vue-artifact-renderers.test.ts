@@ -96,3 +96,20 @@ test('renderer failures stay in their panel and a corrected payload can render a
   expect(element.textContent).toBe('');
   expect(bridge.project('conversation', selection(), false, fallback, () => {})).toBe(fallback);
 });
+
+test('inline reference tables leave the standard download available without taking over draft actions', () => {
+  const render = () => h('p', 'Sales model');
+  const bridge = createVueArtifactRendererBridge(() => ({ data_dictionary: render, entity_brief: render, draft_agent: render }));
+  disposers.push(bridge.dispose);
+  const project = (type: string) => {
+    const ref = { id: 'brief', type, title: 'Preview', state: 'ready' as const };
+    const result = bridge.project('conversation', {
+      ref, status: 'ready', value: { ...ref, content: {}, generating: false },
+    }, false, fallback, () => {}, 'inline');
+    if (result?.status !== 'ready' || result.body.kind !== 'prepared') throw new Error('Missing prepared preview');
+    return result.body.actionPlacement;
+  };
+  expect(project('data_dictionary')).toBeUndefined();
+  expect(project('entity_brief')).toBeUndefined();
+  expect(project('draft_agent')).toBe('header');
+});

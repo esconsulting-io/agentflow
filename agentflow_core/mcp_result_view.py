@@ -47,6 +47,11 @@ def model_facing_mcp_result(value: dict[str, Any]) -> dict[str, Any]:
 
 def mcp_result_images(value: Any, *, tool_call_id: str, tool_name: str | None = None) -> list[dict[str, Any]]:
     """Carry pixels as transient message metadata, never in model-visible JSON text."""
+    if tool_name == "preview_presentation" and isinstance(value, dict):
+        return [
+            {"tool_call_id": tool_call_id, "data": data, "mimeType": "image/png", "retrieval_path": f"images[{i}]"}
+            for i, data in enumerate(value.get("images", []))
+        ]
     if tool_name == "read_mcp_resource" and isinstance(value, dict) and "contents" in value:
         return [
             {
