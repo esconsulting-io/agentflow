@@ -506,8 +506,13 @@ test('saved email keeps recipients, subject, message and attachments readable on
     await expect(page.getByText('Draft notes', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Close preview' }).click();
     const message = panel.getByRole('textbox', { name:'Message' });
-    await message.press('ControlOrMeta+a');
-    await message.press('ControlOrMeta+b');
+    await message.click();
+    await expect(message).toBeFocused();
+    await page.keyboard.press('ControlOrMeta+a');
+    await expect.poll(() => message.evaluate(node => node.ownerDocument.getSelection()?.toString())).toContain('Please review the attached proposal.');
+    await message.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await page.keyboard.press('ControlOrMeta+b');
+    await expect(message.locator('strong').last()).toHaveText('Please review the attached proposal.');
     await page.keyboard.type('Review this');
     await expect(message.locator('strong')).toHaveText('Review this');
     await action('Edit subject').click();

@@ -62,7 +62,7 @@ defineExpose({ hasChanges: () => dirty.value });
     <AcornBox inset="md">
       <AcornForm layout="horizontal" control-size="md" class="artifact-settings-form">
         <form :id="formId" ref="form" novalidate aria-label="Edit artifact settings" @submit.prevent="save">
-          <AcornStack gap="--acorn-space-lg">
+          <AcornStack gap="lg">
             <SettingsSection title="Workspace settings" variant="card" :heading-level="3">
               <AcornConfigurationForm :configuration="workspaceSettings" mode="edit" layout="sectioned"
                 @configuration-change="draft.available = $event.values.available === true" />

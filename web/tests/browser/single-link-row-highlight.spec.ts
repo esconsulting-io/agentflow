@@ -32,7 +32,7 @@ test('Explorer highlights the whole row and keeps focus identifiable on a select
   await expect(page.getByRole('heading', { name: 'Inviting a teammate', exact: true })).toBeVisible();
   await expect(link.locator('xpath=ancestor::tr[1]')).toHaveAttribute('aria-selected', 'true');
   await keyboardFocus(page, link);
-  await expectFocusFill(link);
+  await expectFocusFill(link, 'solid');
 });
 
 test('Experiments highlights a single-link row and shows keyboard focus on both controls in a row with a disclosure', async ({ page }) => {
@@ -44,7 +44,7 @@ test('Experiments highlights a single-link row and shows keyboard focus on both 
   const more = table.getByRole('button', { name: '+1 more candidates for Refund policy consistency' });
   for (const target of [link, more]) {
     await keyboardFocus(page, target);
-    await expectFocusFill(target);
+    await expectFocusFill(target, target === link ? 'solid' : 'none');
   }
 });
 
@@ -56,5 +56,5 @@ test('Agents highlights a single-link row and shows keyboard focus beside a swit
   const link = table.getByRole('link', { name: 'Appointment Scheduler', exact: true });
   await expect(table.getByRole('switch', { name: 'Available: Appointment Scheduler' })).toBeVisible();
   await keyboardFocus(page, link);
-  await expectFocusFill(link);
+  await expectFocusFill(link, 'solid');
 });

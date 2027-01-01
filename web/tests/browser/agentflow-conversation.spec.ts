@@ -39,7 +39,15 @@ test('a host can embed, continue and switch a saved conversation through the SDK
   const expectFocusedComposer = async () => {
     await expect(editor).toBeFocused();
     await expect(frame).toHaveCSS('background-color', 'rgb(255, 255, 255)');
-    await expect(editor).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    const focusFill = await editor.evaluate(node => {
+      const probe = document.createElement('span');
+      probe.style.backgroundColor = 'color-mix(in srgb, var(--acorn-fg) 10%, var(--acorn-bg-surface))';
+      node.parentElement!.append(probe);
+      const color = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return color;
+    });
+    await expect(editor).toHaveCSS('background-color', focusFill);
     await expect(frame).toHaveCSS('outline-style', 'none');
     await expect(editor).toHaveCSS('outline-style', 'none');
   };

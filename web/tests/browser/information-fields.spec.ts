@@ -68,8 +68,8 @@ test('Config fields use focus fills and gray dropdown interaction colors', async
   const model = agentModelPicker(page);
 
   for (const { theme, secondary, highlight, pressed } of [
-    { theme: 'light', secondary: 'rgb(115, 115, 115)', highlight: 'rgb(243, 244, 246)', pressed: 'rgb(229, 231, 235)' },
-    { theme: 'dark', secondary: 'rgb(161, 161, 166)', highlight: 'rgb(43, 43, 45)', pressed: 'rgb(32, 32, 33)' },
+    { theme: 'light', secondary: 'rgb(82, 88, 102)', highlight: 'rgba(0, 0, 0, 0.04)', pressed: 'rgba(0, 0, 0, 0.08)' },
+    { theme: 'dark', secondary: 'rgb(161, 161, 170)', highlight: 'rgba(255, 255, 255, 0.06)', pressed: 'rgba(255, 255, 255, 0.11)' },
   ]) {
     await page.locator('html').evaluate((node, value) => { node.dataset.theme = value; }, theme);
     await expect(help).toHaveCSS('color', secondary);

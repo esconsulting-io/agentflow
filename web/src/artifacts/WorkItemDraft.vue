@@ -94,7 +94,7 @@ async function save() {
           <div class="fields">
             <AcornInput><AcornFormField label="Assignees"><input v-model="editor.assignees" :disabled="busy" /></AcornFormField></AcornInput>
             <AcornDatePicker :inert="busy" :value="editor.dueDate ? [editor.dueDate] : []"
-              @acorn-date-picker-request="editor.dueDate = $event.detail.value[0] ?? ''">
+              @date-picker-request="editor.dueDate = $event.detail.value[0] ?? ''">
               <AcornInput><AcornFormField label="Due date"><input data-acorn-date-picker-input placeholder="YYYY-MM-DD" /></AcornFormField></AcornInput>
               <button type="button" data-acorn-date-picker-trigger aria-label="Choose due date"></button>
             </AcornDatePicker>

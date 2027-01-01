@@ -122,9 +122,9 @@ function requestDrawerClose(origin?: HTMLElement) {
       <div data-acorn-tabs-panels>
         <section data-acorn-tabs-panel="details">
           <DrawerRegion>
-            <AcornStack gap="--acorn-space-lg">
+            <AcornStack gap="lg">
               <AcornText size="md"><p>{{ record.description?.trim() || 'No description provided.' }}</p></AcornText>
-              <AcornStack gap="--acorn-space-md">
+              <AcornStack gap="md">
                 <AcornHeading size="sm"><h3>Artifact details</h3></AcornHeading>
                 <AcornInformationList layout="stacked" separators="none" value-width="full">
                   <dl>
@@ -166,19 +166,10 @@ function requestDrawerClose(origin?: HTMLElement) {
 </template>
 
 <style scoped>
-.artifact-drawer-tabset { --acorn-tabs-selected-background: transparent; }
 .artifact-drawer-tabset > .artifact-drawer-tabs {
-  padding-inline: var(--acorn-space-md);
+  padding-inline: var(--acorn-space-4);
   padding-block-end: 0;
-  border-block-end: 1px solid var(--acorn-app-border-color);
-}
-.artifact-drawer-tabs > [aria-selected="true"]::after {
-  content: '';
-  position: absolute;
-  inset-inline: 0;
-  inset-block-end: 0;
-  border-block-end: 2px solid var(--acorn-app-accent-color);
-  pointer-events: none;
+  border-block-end: 1px solid var(--acorn-border);
 }
 .artifact-preview-region { display: flex; }
 </style>

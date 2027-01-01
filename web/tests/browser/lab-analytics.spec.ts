@@ -186,7 +186,7 @@ test("local/lab.analytics.report.trend-inspection · hover snaps to the nearest 
   const bubble = chart.locator("[data-chart-inspection-tooltip]");
   await expect.poll(() => bubble.evaluate(node => {
     const reference = document.createElement("span");
-    reference.style.color = "var(--acorn-chart-tooltip-background)";
+    reference.style.color = "var(--acorn-bg-elevated)";
     node.append(reference);
     const expected = getComputedStyle(reference).color;
     reference.remove();
