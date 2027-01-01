@@ -1,6 +1,5 @@
 import base64
 import json
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -11,33 +10,23 @@ from agentflow_core.artifacts.authored_content import AuthoredArtifactContent
 from agentflow_core.artifacts.generation_errors import AuthoredArtifactValidationError
 from agentflow_core.bundled.tools.internal.preview_presentation import preview_presentation
 from agentflow_core.exceptions import ToolError
-from agentflow_core.streaming.artifact_parsers import parse_artifact_xml
 
 
-async def test_gallery_pairs_visual_references_with_retrievable_source():
-    from agentflow_core.bundled.artifacts.deck.content import render
-
+async def test_gallery_serves_visual_only_references_with_sample_and_consecutive_pages():
     runtime = SimpleNamespace(conversation=SimpleNamespace(conversation_id="pilot"))
     gallery = await preview_presentation(reference="gallery", runtime=runtime)
     sheets = dict(zip(gallery["references"], gallery["images"], strict=True))
-    assert set(sheets) == {"product", "field", "brief", "finance", "systems", "research"}
-    for key in ("field", "systems"):
-        source = await preview_presentation(reference=key, runtime=runtime)
-        proof = await render(source["example"], 1, view="overview")
-        assert [sheets[key]] == proof["images"]
-
-
-@pytest.mark.parametrize("name", ["product", "field", "brief", "finance", "systems", "research"])
-async def test_packaged_examples_render_and_publish(name):
-    doc = json.loads((Path("agentflow_core/bundled/skills/slides/examples") / f"{name}.json").read_text())
-    runtime = SimpleNamespace(conversation=SimpleNamespace(conversation_id="pilot"))
-    result = await preview_presentation(reference=name, runtime=runtime)
-    assert len(result["images"]) == len(doc["slides"])
-    for image in result["images"]:
-        assert base64.b64decode(image).startswith(b"\x89PNG")
-    draft = {"title": "Pilot", "document": doc}
-    source = parse_artifact_xml("deck", f"<deck>{json.dumps(draft)}</deck>")
-    assert (await AuthoredArtifactContent("pilot").prepare("deck", source))["document"] == doc
+    assert set(sheets) == {"annual-report", "atrium", "brand-guidelines", "keynote-minimal", "night", "runway"}
+    for key, sheet in sheets.items():
+        assert base64.b64decode(sheet).startswith(b"\x89PNG")
+        sample = await preview_presentation(reference=key, runtime=runtime)
+        assert set(sample) == {"total", "pages", "images"}
+        assert sample["pages"] == ([1, 5, 10, 14] if key == "night" else [1, 3, 4, 6])
+        assert len(set(sample["images"])) == 4
+        last = await preview_presentation(reference=key, start=sample["total"], runtime=runtime)
+        assert last["images"] == [sample["images"][-1]]
+    with pytest.raises(ToolError, match="Page outside presentation"):
+        await preview_presentation(reference="night", start=15, runtime=runtime)
 
 
 @pytest.mark.parametrize("src", ["file:///tmp/data", "https://example.com/img.png", "../logo.svg"])

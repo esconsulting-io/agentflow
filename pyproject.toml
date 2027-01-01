@@ -250,7 +250,7 @@ config = ["uvicorn_logging.json"]
     "local/memory_shorthand.json",
 ]
 "agentflow_core.bundled.eval_environments" = ["*/ENVIRONMENT.json"]
-"agentflow_core.bundled.artifacts" = ["**/*.md", "**/*.py", "**/VIEW.a2mdx", "**/EXAMPLE.json"]
+"agentflow_core.bundled.artifacts" = ["**/*.md", "**/*.py", "**/VIEW.a2mdx", "**/EXAMPLE.json", "deck/references/*.png", "deck/references/*/*.png"]
 "agentflow_core.bundled.knowledge_bases" = ["**/*.md", "**/*.txt", "**/*.yaml", "**/*.yml"]
 agentflow_core = [
     "artifacts/**/*.json",

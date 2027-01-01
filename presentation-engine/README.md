@@ -4,7 +4,7 @@ The AgentFlow Docker image installs this worker automatically. For a source chec
 
 The author sends the OpenPresentation document to preview_presentation and saves the inspected revision by preview_id. The author can patch that revision and render again. Request topic=index for native schema names and manuals. Request a manual name for its section keys, then a key for the section text. Node validates the document and renders up to four PNGs per preview. It receives JSON on stdin. Acorn draws slides from OPF in the browser and exports editable PPTX on demand. Conversation images and supported data figures resolve during preview and in the viewer. Images use file references scoped to the conversation.
 
-Keep the OPF, Gallery and renderer versions aligned with web/package.json. When updating fonts, update web/public/THIRD_PARTY_NOTICES.txt. Verify the packaged examples and saved-deck interactions from the repo root with
+Keep the OPF, Gallery and renderer versions aligned with web/package.json. When updating fonts, update web/public/THIRD_PARTY_NOTICES.txt. Verify the visual reference gallery and saved-deck interactions from the repo root with
 
     uv run pytest tests/unit/framework/test_presentation_artifact.py
     cd web && pnpm exec playwright test --config=playwright.local.config.ts chat-deck.spec.ts

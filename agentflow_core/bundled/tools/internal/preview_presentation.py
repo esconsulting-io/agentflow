@@ -2,7 +2,6 @@
 
 import base64
 from functools import cache
-import json
 from statistics import fmean
 from typing import Annotated, Any, Literal
 from xml.etree import ElementTree
@@ -19,12 +18,13 @@ from agentflow_core.bundled.artifacts.deck.content import read_preview, render, 
 from agentflow_core.context.tool_context import get_tenant_id
 from agentflow_core.core_paths import BUNDLED_ROOT
 from agentflow_core.document_parsing.native_parser import run_native_parser_bytes
-from agentflow_core.document_parsing.presentation_worker import ENGINE, run_presentation
+from agentflow_core.document_parsing.presentation_worker import ENGINE
 from agentflow_core.exceptions import ToolError
-from agentflow_core.first_party.brand.media import MAX_BYTES, reference_pages
+from agentflow_core.first_party.brand.media import MAX_BYTES, reference_page_numbers, reference_pages
 from agentflow_core.knowledge.sources.slide_deck import render_reference
 
-_EXAMPLES = {path.stem: path for path in sorted((BUNDLED_ROOT / "skills" / "slides" / "examples").glob("*.json"))}
+_GALLERY = BUNDLED_ROOT / "artifacts" / "deck" / "references"
+_CONTACT_SHEETS = {path.stem: path for path in sorted(_GALLERY.glob("*.png"))}
 
 
 def native_block(figure: dict[str, Any]) -> dict[str, Any]:
@@ -230,14 +230,18 @@ async def preview_presentation(
             if reference == "gallery":
                 if start is not None:
                     raise ValueError("Choose a reference from the gallery before selecting a page")
-                examples = {name: json.loads(path.read_text()) for name, path in _EXAMPLES.items()}
-                return await run_presentation(json.dumps({"examples": examples, "pictures": {}}).encode())
-            if reference in _EXAMPLES:
-                doc = json.loads(_EXAMPLES[reference].read_text())
-                start = 1 if start is None else start
-                if start > len(doc["slides"]):
-                    raise ValueError("Page outside example")
-                return {"example": doc, **await render(doc, start)}
+                return {
+                    "references": list(_CONTACT_SHEETS),
+                    "images": [base64.b64encode(path.read_bytes()).decode() for path in _CONTACT_SHEETS.values()],
+                }
+            if reference in _CONTACT_SHEETS:
+                slides = sorted((_GALLERY / reference).glob("*.png"))
+                pages = reference_page_numbers(len(slides), start)
+                return {
+                    "total": len(slides),
+                    "pages": pages,
+                    "images": [base64.b64encode(slides[i - 1].read_bytes()).decode() for i in pages],
+                }
             sample = await reference_pages(get_tenant_id(), reference, start)
             if patch is not None:
                 document = apply_artifact_content_patch(sample["example"], patch)

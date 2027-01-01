@@ -112,16 +112,17 @@ async def _presentation(tenant: str, source: str) -> dict:
     return json.loads(await get_s3_service(tenant).download_bytes(_PREFIX + source, max_bytes=48_000_000))
 
 
+def reference_page_numbers(total: int, start: int | None) -> list[int]:
+    if start is not None:
+        if not 1 <= start <= total:
+            raise ValueError("Page outside presentation")
+        return list(range(start, min(start + 4, total + 1)))
+    return sorted({1 + round(i * (total - 1) / 3) for i in range(4)})
+
+
 async def reference_pages(tenant: str, source: str, start: int | None) -> dict:
     record = await _presentation(tenant, source)
-    if start is not None and not 1 <= start <= record["total"]:
-        raise ValueError("Page outside presentation")
-    total = record["total"]
-    pages = (
-        sorted({1 + round(i * (total - 1) / 3) for i in range(4)})
-        if start is None
-        else list(range(start, min(start + 4, total + 1)))
-    )
+    pages = reference_page_numbers(record["total"], start)
     layouts = record.pop("layouts", None)
     if layouts:
         record["frames"] = {page: layouts[page - 1] for page in pages}

@@ -4,7 +4,7 @@ import { resolvePresentation, toPng } from '@openpresentation/opf-render';
 import { loadFonts } from '@openpresentation/opf-render/fonts-node';
 import { readFileSync } from 'node:fs';
 
-const { template, examples, document, start, topic, view, pictures, faces = [] } = JSON.parse(readFileSync(0, 'utf8'));
+const { template, document, start, topic, view, pictures, faces = [] } = JSON.parse(readFileSync(0, 'utf8'));
 const catalogs = [gallery];
 
 async function reference(name) {
@@ -197,15 +197,6 @@ async function render(document, start, view) {
 async function run() {
   if (template) return importTemplate();
   if (topic) return reference(topic);
-  if (examples) {
-    const images = [];
-    for (const doc of Object.values(examples)) {
-      const result = await render(doc, 1, 'overview');
-      if (result.error) return result;
-      images.push(...result.images);
-    }
-    return { references: Object.keys(examples), images };
-  }
   return render(document, start, view);
 }
 console.log(JSON.stringify(await run()));
