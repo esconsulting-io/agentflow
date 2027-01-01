@@ -23,6 +23,8 @@ tenant-access-sdk.spec.ts
 conversation-topics.spec.ts › SDK topic settings use published defaults when optional controls are omitted
 cost-sdk.spec.ts › sdk/cost.entry.ready — live Cost deep link survives callback
 evaluations-live.spec.ts › a scored candidate opens validation and creates a new agent ready to chat
+evaluations.spec.ts › chart points open a quick view and full candidate details at desktop and phone widths
+evaluations.spec.ts › answer review on a phone returns to the opening matrix cell
 files-mutations-sdk.spec.ts › Files closes the upload drawer after independently confirming a saved file
 guardrails-sdk.spec.ts › SDK Guardrails tenant entry edits, validates, independently confirms Save and stages defaults
 knowledge-bases-sdk.spec.ts › SDK knowledge-base catalog and content accept omitted optional response metadata

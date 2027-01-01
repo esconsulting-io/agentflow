@@ -199,6 +199,10 @@ function remove(record, detach = true) {
 
 function move(record, container, anchor) {
   if (record.first.parentNode !== container || record.last.nextSibling === anchor) return;
+  moveRange(record, container, anchor);
+}
+
+function moveRange(record, container, anchor) {
   let node = record.first;
   while (node) {
     const next = node.nextSibling;
@@ -257,7 +261,8 @@ function patch(container, old, view, anchor, parent, context) {
     }
     const to = type === Teleport && !props.disabled ? (typeof props.to === "string" ? document.querySelector(props.to) : props.to) : null;
     if (record.to !== to && old) for (const child of record.children) {
-      if (child.first === child.last) (to ?? container).insertBefore(child.first, to ? null : record.last);
+      // Slotted fragments must take both boundary nodes with them when the target changes.
+      moveRange(child, to ?? container, to ? null : record.last);
     }
     record.to = to;
     children(record, to ?? container, to ? null : record.last, parent, context);
