@@ -68,7 +68,7 @@
 
 .chat-content [data-acorn-message-images] [data-acorn-file-identity] {
   padding: var(--acorn-space-1) var(--acorn-space-2);
-  background: color-mix(in srgb, var(--acorn-contrast-dark) 50%, transparent);
+  background: var(--acorn-backdrop);
   color: var(--acorn-fg-inverse);
   font: inherit;
   font-weight: var(--acorn-weight-regular);

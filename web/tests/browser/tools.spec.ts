@@ -78,7 +78,7 @@ test("Tools renders grouped Acorn tabs beneath the page title and retains each t
   expect(tabStyles[0]!.borderWidth).toBe("0px");
   await test.step("TP01/tool.catalog.tab.tools.open/01", async () => {
     await expect(page.getByRole("table", { name: "Tools", exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Create", exact: true })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Create tool", exact: true })).toBeEnabled();
   });
   await page.getByRole("searchbox", { name: "Search tools", exact: true }).fill("  WEB  ");
   await test.step("TP01/tool.catalog.search.match/01", async () => {
