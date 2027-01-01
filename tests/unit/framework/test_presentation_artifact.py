@@ -365,3 +365,31 @@ async def test_template_keeps_editable_layout_and_only_visible_artwork(monkeypat
     assert Image.open(BytesIO(await media.read_upload("tenant", image_key))).getpixel((0, 0)) == (0, 0, 255)
     with pytest.raises(ValueError):
         await media.read_upload("tenant", image_key.replace("templates/", "presentations/"))
+
+
+async def test_programmatic_preview_only_uses_successful_results_in_the_active_conversation(monkeypatch):
+    from agentflow_core.bundled.tools.internal import preview_presentation as tool
+
+    runtime = SimpleNamespace(conversation=SimpleNamespace(conversation_id="here"))
+    document = {"slides": [{"id": "intro", "title": "Introduction"}]}
+    row = SimpleNamespace(
+        artifact_type="code_execution_result", state={}, content={"status": "success", "result": document}
+    )
+
+    async def read(self, conversation_id, artifact_ids):
+        return [row] if (conversation_id, artifact_ids) == ("here", ["art_local"]) else []
+
+    monkeypatch.setattr(tool.connection, "get_database", AsyncMock())
+    monkeypatch.setattr(tool.ArtifactReadStore, "get_artifacts_by_ids", read)
+    monkeypatch.setattr(tool, "save_preview", AsyncMock(return_value=None))
+    result = await preview_presentation(code_result_id="art_local", view="overview", runtime=runtime)
+    assert result["pages"] == ["intro"]
+    assert base64.b64decode(result["images"][0]).startswith(b"\x89PNG")
+    with pytest.raises(ToolError, match="in this conversation"):
+        await preview_presentation(code_result_id="art_elsewhere", runtime=runtime)
+    row.content["status"] = "error"
+    with pytest.raises(ToolError, match="successful"):
+        await preview_presentation(code_result_id="art_local", runtime=runtime)
+    row.content.update(status="success", result={"slides": []})
+    with pytest.raises(ToolError, match="1 to 60 slides"):
+        await preview_presentation(code_result_id="art_local", runtime=runtime)

@@ -12,11 +12,14 @@ from agentflow_core import ToolRuntimeContext, tool
 from agentflow_core.artifacts.authored_content import AuthoredArtifactContent, search_attachment_files
 from agentflow_core.artifacts.content_edits import ArtifactContentPatch, apply_artifact_content_patch
 from agentflow_core.artifacts.generation_errors import AuthoredArtifactValidationError
+from agentflow_core.artifacts.markers import ARTIFACT_ID_PATTERN
 from agentflow_core.attachment_policy import validate_attachment_file_id
 from agentflow_core.attachments.markdown_render import fetch_image_bytes_concurrent
 from agentflow_core.bundled.artifacts.deck.content import read_preview, render, save_preview
 from agentflow_core.context.tool_context import get_tenant_id
 from agentflow_core.core_paths import BUNDLED_ROOT
+from agentflow_core.database import connection
+from agentflow_core.database.artifact_read_store import ArtifactReadStore
 from agentflow_core.document_parsing.native_parser import run_native_parser_bytes
 from agentflow_core.document_parsing.presentation_worker import ENGINE
 from agentflow_core.exceptions import ToolError
@@ -187,6 +190,7 @@ async def inspect_picture(src: str, conversation: str) -> dict[str, Any]:
         "Omit start to sample a reference across the deck, or specify start for consecutive slides. "
         "Try topic=index for OPF, topic=Chart.highlight,ChartSeries for definitions or topic=images for files. "
         "Inspect a file with image_src=file:UUID. Use topic=icons or icon:NAME for Acorn vector shapes. "
+        "Pass code_result_id from execute_code when its result is an OPF document. "
         "Render four slides from document or preview_id, view=overview for a contact sheet or "
         "view=powerpoint for exported slides via LibreOffice. "
         "Patch a preview or selected template page before "
@@ -206,6 +210,7 @@ async def preview_presentation(
     start: Annotated[int, Field(ge=1, le=60)] | None = None,
     topic: Annotated[str, Field(min_length=1, max_length=100)] | None = None,
     preview_id: str | None = None,
+    code_result_id: Annotated[str, Field(pattern=ARTIFACT_ID_PATTERN.pattern)] | None = None,
     image_src: str | None = None,
     reference: str | None = None,
     view: Literal["slides", "overview", "powerpoint"] = "slides",
@@ -217,15 +222,20 @@ async def preview_presentation(
     try:
         if (
             not conversation
-            or sum(v is not None for v in (document, preview_id, topic, image_src, reference)) != 1
+            or sum(v is not None for v in (document, preview_id, code_result_id, topic, image_src, reference)) != 1
             or (
                 patch is not None
                 and preview_id is None
                 and not (reference and reference.startswith("templates/") and start)
             )
-            or (view == "overview" and (start is not None or (document is None and preview_id is None)))
+            or (
+                view == "overview"
+                and (start is not None or (document is None and preview_id is None and code_result_id is None))
+            )
         ):
-            raise ValueError("Choose document, preview_id with optional patch, image_src, reference, or topic.")
+            raise ValueError(
+                "Choose document, code_result_id, preview_id with optional patch, image_src, reference, or topic."
+            )
         if reference is not None:
             if reference == "gallery":
                 if start is not None:
@@ -273,6 +283,20 @@ async def preview_presentation(
             }
         if topic is not None:
             return await render({}, topic=topic)
+        if code_result_id is not None:
+            store = ArtifactReadStore(await connection.get_database())
+            rows = await store.get_artifacts_by_ids(conversation, [code_result_id])
+            if (
+                not rows
+                or rows[0].artifact_type != "code_execution_result"
+                or rows[0].state.get("discarded")
+                or rows[0].content.get("status") != "success"
+                or not isinstance(rows[0].content.get("result"), dict)
+            ):
+                raise ValueError(
+                    "Choose a successful execute_code result containing an OPF object in this conversation"
+                )
+            document = rows[0].content["result"]
         previous = None
         if preview_id is not None:
             previous = await read_preview(conversation, preview_id)
