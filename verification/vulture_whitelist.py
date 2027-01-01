@@ -8,6 +8,7 @@ from typing import Any
 _: Any = None
 
 DYNAMIC = (
+    _.website_images,  # Pydantic serializes this for visual-identity.md.j2 and presentation_images.
     _._is_absolute_iri,  # jsonschema calls it for the "iri" format (agentflow_core/model_requests/response_formats.py)
     _._is_iri_reference,  # jsonschema calls it for the "iri-reference" format, registered beside the one above
     _.converter,  # pydub reads AudioSegment.converter for podcast audio import and export

@@ -1610,6 +1610,14 @@ class BodyUploadBatchFileApiV1BatchesUploadPost(BaseModel):
     webhook_url: str | None = Field(None, title='Webhook Url')
 
 
+class BodyUploadBrandMediaApiV1BrandMediaKindPost(BaseModel):
+    file: str = Field(
+        ...,
+        json_schema_extra={'contentMediaType': 'application/octet-stream'},
+        title='File',
+    )
+
+
 class BodyUploadFileApiV1FilesPost(BaseModel):
     categories: str | None = Field(None, title='Categories')
     extraction_instructions: str | None = Field(None, title='Extraction Instructions')
@@ -3221,6 +3229,10 @@ class SpacingPxItem(RootModel[conint(ge=0, le=256)]):
     root: conint(ge=0, le=256)
 
 
+class WebsiteSample(RootModel[constr(min_length=1, max_length=600)]):
+    root: constr(min_length=1, max_length=600)
+
+
 class DesignTokens(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -3231,6 +3243,12 @@ class DesignTokens(BaseModel):
     )
     spacing_px: list[SpacingPxItem] | None = Field(
         None, max_length=12, title='Spacing Px'
+    )
+    website_images: list[BrandLink] | None = Field(
+        None, max_length=16, title='Website Images'
+    )
+    website_samples: list[WebsiteSample] | None = Field(
+        None, max_length=16, title='Website Samples'
     )
 
 
@@ -3964,6 +3982,13 @@ class ExecutionFrame(BaseModel):
         'refinement',
         'start',
     ] = Field(..., title='Type')
+
+
+class Face(BaseModel):
+    data: str = Field(..., title='Data')
+    family: str = Field(..., title='Family')
+    italic: bool = Field(..., title='Italic')
+    weight: int = Field(..., title='Weight')
 
 
 class FailedTurnRetryRequest(BaseModel):
@@ -14161,6 +14186,82 @@ ApiV1BatchesBatchIdStreamGetQueryPollIntervalParameter = TypeAliasType(
 
 class ApiV1BatchesBatchIdStreamGetResponse(RootModel[str]):
     root: str
+
+
+ApiV1BrandFontsGetQueryFamilyParameterItem = TypeAliasType(
+    "ApiV1BrandFontsGetQueryFamilyParameterItem",
+    Annotated[str, Field(min_length=1, max_length=120)],
+)
+
+
+ApiV1BrandFontsGetQueryFamilyParameter = TypeAliasType(
+    "ApiV1BrandFontsGetQueryFamilyParameter",
+    Annotated[
+        list[ApiV1BrandFontsGetQueryFamilyParameterItem],
+        Field(..., max_length=8, min_length=1, title='Family'),
+    ],
+)
+
+
+ApiV1BrandFontsGetQueryLimitParameter = TypeAliasType(
+    "ApiV1BrandFontsGetQueryLimitParameter",
+    Annotated[Annotated[int, Field(ge=1, le=8)], Field(..., title='Limit')],
+)
+
+
+class ApiV1BrandFontsGetResponse(RootModel[list[Face]]):
+    root: list[Face] = Field(
+        ..., title='Response Presentation Fonts Api V1 Brand Fonts Get'
+    )
+
+
+ApiV1BrandMediaGetQueryLimitParameter = TypeAliasType(
+    "ApiV1BrandMediaGetQueryLimitParameter",
+    Annotated[Annotated[int, Field(ge=1, le=1000)], Field(..., title='Limit')],
+)
+
+
+class ApiV1BrandMediaGetResponse(RootModel[list[str]]):
+    root: list[str] = Field(
+        ..., title='Response List Brand Media Api V1 Brand Media Get'
+    )
+
+
+class ApiV1BrandMediaKindPostPathKindParameter(StrEnum):
+    logos = 'logos'
+    photography = 'photography'
+    illustrations = 'illustrations'
+    backgrounds = 'backgrounds'
+    fonts = 'fonts'
+    presentations = 'presentations'
+    templates = 'templates'
+
+
+class ApiV1BrandMediaKindPostResponse(RootModel[str]):
+    root: str = Field(
+        ..., title='Response Upload Brand Media Api V1 Brand Media  Kind  Post'
+    )
+
+
+class ApiV1BrandMediaKindNameDeletePathKindParameter(StrEnum):
+    logos = 'logos'
+    photography = 'photography'
+    illustrations = 'illustrations'
+    backgrounds = 'backgrounds'
+    fonts = 'fonts'
+    presentations = 'presentations'
+    templates = 'templates'
+
+
+ApiV1BrandMediaKindNameDeletePathNameParameter = TypeAliasType(
+    "ApiV1BrandMediaKindNameDeletePathNameParameter",
+    Annotated[
+        Annotated[
+            str, Field(pattern=r'^[a-f0-9]{64}-[\w .-]{1,80}\.(png|jpeg|ttf|pptx)$')
+        ],
+        Field(..., title='Name'),
+    ],
+)
 
 
 ApiV1CancelBackgroundTaskTaskIdPostPathTaskIdParameter = TypeAliasType(

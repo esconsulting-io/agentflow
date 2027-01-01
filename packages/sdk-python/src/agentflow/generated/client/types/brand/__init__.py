@@ -4,15 +4,23 @@
 """The types of the brand operations."""
 
 from ._operations import (
+    DeleteBrandMediaApiV1BrandMediaKindNameDeleteResponse,
     GetBrandProfileEndpointApiV1BrandProfileGetResponse,
+    ListBrandMediaApiV1BrandMediaGetResponse,
+    PresentationFontsApiV1BrandFontsGetResponse,
     PutBrandProfileEndpointApiV1BrandProfilePutResponse,
     RegenerateBrandProfileEndpointApiV1BrandProfileRegeneratePostResponse,
     ResetBrandProfileEndpointApiV1BrandProfileResetPostResponse,
+    UploadBrandMediaApiV1BrandMediaKindPostResponse,
 )
 
 __all__ = [
+    'DeleteBrandMediaApiV1BrandMediaKindNameDeleteResponse',
     'GetBrandProfileEndpointApiV1BrandProfileGetResponse',
+    'ListBrandMediaApiV1BrandMediaGetResponse',
+    'PresentationFontsApiV1BrandFontsGetResponse',
     'PutBrandProfileEndpointApiV1BrandProfilePutResponse',
     'RegenerateBrandProfileEndpointApiV1BrandProfileRegeneratePostResponse',
     'ResetBrandProfileEndpointApiV1BrandProfileResetPostResponse',
+    'UploadBrandMediaApiV1BrandMediaKindPostResponse',
 ]

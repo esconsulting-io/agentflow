@@ -9,7 +9,7 @@ from contextlib import AbstractContextManager
 from functools import cached_property
 from typing import Literal
 
-from ..._operations import OPERATION_485, OPERATION_526
+from ..._operations import OPERATION_489, OPERATION_530
 from ..._runtime.client.client import ClientCore
 from ...options import UNSET, RequestOptions
 from ...responses import RawResponse, Response
@@ -56,7 +56,7 @@ class AccessResource:
         Call GET /api/v1/scopes.
         """
         return self._core.execute(
-            OPERATION_485,
+            OPERATION_489,
             (parent_type, parent_id, x_agentflow_tenant, snc_tenant),
             options=options,
             response_media_type=response_media_type,
@@ -74,7 +74,7 @@ class AccessResource:
         Call GET /api/v1/tenants.
         """
         return self._core.execute(
-            OPERATION_526,
+            OPERATION_530,
             (cursor, limit),
             options=options,
             response_media_type=response_media_type,
@@ -103,7 +103,7 @@ class AccessWithResponse:
         Call GET /api/v1/scopes.
         """
         return self._core.execute(
-            OPERATION_485,
+            OPERATION_489,
             (parent_type, parent_id, x_agentflow_tenant, snc_tenant),
             options=options,
             response_media_type=response_media_type,
@@ -121,7 +121,7 @@ class AccessWithResponse:
         Call GET /api/v1/tenants.
         """
         return self._core.execute(
-            OPERATION_526,
+            OPERATION_530,
             (cursor, limit),
             options=options,
             response_media_type=response_media_type,
@@ -150,7 +150,7 @@ class AccessWithRawResponse:
         Call GET /api/v1/scopes.
         """
         return self._core.execute_raw(
-            OPERATION_485,
+            OPERATION_489,
             (parent_type, parent_id, x_agentflow_tenant, snc_tenant),
             options=options,
             response_media_type=response_media_type,
@@ -168,7 +168,7 @@ class AccessWithRawResponse:
         Call GET /api/v1/tenants.
         """
         return self._core.execute_raw(
-            OPERATION_526,
+            OPERATION_530,
             (cursor, limit),
             options=options,
             response_media_type=response_media_type,
@@ -197,7 +197,7 @@ class AccessWithStreamingResponse:
         Call GET /api/v1/scopes.
         """
         return self._core.stream(
-            OPERATION_485,
+            OPERATION_489,
             (parent_type, parent_id, x_agentflow_tenant, snc_tenant),
             options=options,
             response_media_type=response_media_type,
@@ -215,7 +215,7 @@ class AccessWithStreamingResponse:
         Call GET /api/v1/tenants.
         """
         return self._core.stream(
-            OPERATION_526,
+            OPERATION_530,
             (cursor, limit),
             options=options,
             response_media_type=response_media_type,

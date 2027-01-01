@@ -13,10 +13,6 @@ from typing import Literal
 from agentflow.generated import models
 
 from ..._operations import (
-    OPERATION_252,
-    OPERATION_253,
-    OPERATION_254,
-    OPERATION_255,
     OPERATION_256,
     OPERATION_257,
     OPERATION_258,
@@ -51,13 +47,17 @@ from ..._operations import (
     OPERATION_287,
     OPERATION_288,
     OPERATION_289,
+    OPERATION_290,
     OPERATION_291,
     OPERATION_292,
     OPERATION_293,
-    OPERATION_294,
     OPERATION_295,
     OPERATION_296,
     OPERATION_297,
+    OPERATION_298,
+    OPERATION_299,
+    OPERATION_300,
+    OPERATION_301,
 )
 from ..._runtime.client.client import ClientCore
 from ...options import UNSET, RequestOptions
@@ -170,7 +170,7 @@ class ConversationsResource:
         Call GET /api/v1/conversations.
         """
         return self._core.execute(
-            OPERATION_252,
+            OPERATION_256,
             (
                 limit,
                 cursor,
@@ -209,7 +209,7 @@ class ConversationsResource:
         Call POST /api/v1/conversations.
         """
         return self._core.execute(
-            OPERATION_253,
+            OPERATION_257,
             (),
             body=body,
             media_type=media_type,
@@ -239,7 +239,7 @@ class ConversationsResource:
         Call GET /api/v1/conversations/counts.
         """
         return self._core.execute(
-            OPERATION_254,
+            OPERATION_258,
             (
                 agent_id,
                 scope,
@@ -269,7 +269,7 @@ class ConversationsResource:
         Call GET /api/v1/conversations/search.
         """
         return self._core.execute(
-            OPERATION_255,
+            OPERATION_259,
             (q, limit, exclude_origin_type),
             options=options,
             response_media_type=response_media_type,
@@ -285,7 +285,7 @@ class ConversationsResource:
         Call GET /api/v1/conversations/titles.
         """
         return self._core.execute(
-            OPERATION_256,
+            OPERATION_260,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -301,7 +301,7 @@ class ConversationsResource:
         Call DELETE /api/v1/conversations/{conversation_id}.
         """
         return self._core.execute(
-            OPERATION_257,
+            OPERATION_261,
             (conversation_id,),
             options=options,
         ).data
@@ -320,7 +320,7 @@ class ConversationsResource:
         Call GET /api/v1/conversations/{conversation_id}.
         """
         return self._core.execute(
-            OPERATION_258,
+            OPERATION_262,
             (conversation_id, scope),
             options=options,
             response_media_type=response_media_type,
@@ -339,7 +339,7 @@ class ConversationsResource:
         Call PATCH /api/v1/conversations/{conversation_id}.
         """
         return self._core.execute(
-            OPERATION_259,
+            OPERATION_263,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -363,7 +363,7 @@ class ConversationsResource:
         Call GET /api/v1/conversations/{conversation_id}/artifacts.
         """
         return self._core.execute(
-            OPERATION_260,
+            OPERATION_264,
             (conversation_id, scope, limit),
             options=options,
             response_media_type=response_media_type,
@@ -382,7 +382,7 @@ class ConversationsResource:
         Call POST /api/v1/conversations/{conversation_id}/attention/dismiss.
         """
         return self._core.execute(
-            OPERATION_261,
+            OPERATION_265,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -402,7 +402,7 @@ class ConversationsResource:
         Call GET /api/v1/conversations/{conversation_id}/cached-results/{cache_id}.
         """
         return self._core.execute(
-            OPERATION_262,
+            OPERATION_266,
             (conversation_id, cache_id),
             options=options,
             response_media_type=response_media_type,
@@ -420,7 +420,7 @@ class ConversationsResource:
         Call GET /api/v1/conversations/{conversation_id}/cached-results/{cache_id}/items.
         """
         return self._core.execute(
-            OPERATION_263,
+            OPERATION_267,
             (conversation_id, cache_id),
             options=options,
             response_media_type=response_media_type,
@@ -439,7 +439,7 @@ class ConversationsResource:
         Call GET /api/v1/conversations/{conversation_id}/calls/{call_id}/request-snapshot.
         """
         return self._core.execute(
-            OPERATION_264,
+            OPERATION_268,
             (conversation_id, call_id, usage_event_key),
             options=options,
             response_media_type=response_media_type,
@@ -456,7 +456,7 @@ class ConversationsResource:
         Call GET /api/v1/conversations/{conversation_id}/changes/stream.
         """
         return self._core.execute(
-            OPERATION_265,
+            OPERATION_269,
             (conversation_id,),
             options=options,
             response_media_type=response_media_type,
@@ -475,7 +475,7 @@ class ConversationsResource:
         Call POST /api/v1/conversations/{conversation_id}/compare/select.
         """
         return self._core.execute(
-            OPERATION_266,
+            OPERATION_270,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -495,7 +495,7 @@ class ConversationsResource:
         Call GET /api/v1/conversations/{conversation_id}/context-usage/{call_id}.
         """
         return self._core.execute(
-            OPERATION_267,
+            OPERATION_271,
             (conversation_id, call_id),
             options=options,
             response_media_type=response_media_type,
@@ -515,7 +515,7 @@ class ConversationsResource:
         Call GET /api/v1/conversations/{conversation_id}/datasets/{cache_id}.
         """
         return self._core.execute(
-            OPERATION_268,
+            OPERATION_272,
             (conversation_id, cache_id),
             options=options,
             response_media_type=response_media_type,
@@ -532,7 +532,7 @@ class ConversationsResource:
         Call GET /api/v1/conversations/{conversation_id}/goal.
         """
         return self._core.execute(
-            OPERATION_269,
+            OPERATION_273,
             (conversation_id,),
             options=options,
             response_media_type=response_media_type,
@@ -551,7 +551,7 @@ class ConversationsResource:
         Call PATCH /api/v1/conversations/{conversation_id}/goal.
         """
         return self._core.execute(
-            OPERATION_270,
+            OPERATION_274,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -573,7 +573,7 @@ class ConversationsResource:
         Call POST /api/v1/conversations/{conversation_id}/goal.
         """
         return self._core.execute(
-            OPERATION_271,
+            OPERATION_275,
             (conversation_id, X_AgentFlow_Eval_Environment),
             body=body,
             media_type=media_type,
@@ -596,7 +596,7 @@ class ConversationsResource:
         Call POST /api/v1/conversations/{conversation_id}/goal/archive.
         """
         return self._core.execute(
-            OPERATION_272,
+            OPERATION_276,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -619,7 +619,7 @@ class ConversationsResource:
         Call POST /api/v1/conversations/{conversation_id}/goal/cancel.
         """
         return self._core.execute(
-            OPERATION_273,
+            OPERATION_277,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -640,7 +640,7 @@ class ConversationsResource:
         Call POST /api/v1/conversations/{conversation_id}/goal/check-now.
         """
         return self._core.execute(
-            OPERATION_274,
+            OPERATION_278,
             (conversation_id,),
             options=options,
             response_media_type=response_media_type,
@@ -659,7 +659,7 @@ class ConversationsResource:
         Call GET /api/v1/conversations/{conversation_id}/goal/events.
         """
         return self._core.execute(
-            OPERATION_275,
+            OPERATION_279,
             (conversation_id, before_sequence, limit),
             options=options,
             response_media_type=response_media_type,
@@ -680,7 +680,7 @@ class ConversationsResource:
         Call POST /api/v1/conversations/{conversation_id}/goal/pause.
         """
         return self._core.execute(
-            OPERATION_276,
+            OPERATION_280,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -703,7 +703,7 @@ class ConversationsResource:
         Call POST /api/v1/conversations/{conversation_id}/goal/reopen.
         """
         return self._core.execute(
-            OPERATION_277,
+            OPERATION_281,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -726,7 +726,7 @@ class ConversationsResource:
         Call POST /api/v1/conversations/{conversation_id}/goal/resume.
         """
         return self._core.execute(
-            OPERATION_278,
+            OPERATION_282,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -745,7 +745,7 @@ class ConversationsResource:
         Call GET /api/v1/conversations/{conversation_id}/grants.
         """
         return self._core.execute(
-            OPERATION_279,
+            OPERATION_283,
             (conversation_id,),
             options=options,
             response_media_type=response_media_type,
@@ -764,7 +764,7 @@ class ConversationsResource:
         Call PUT /api/v1/conversations/{conversation_id}/grants.
         """
         return self._core.execute(
-            OPERATION_280,
+            OPERATION_284,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -783,7 +783,7 @@ class ConversationsResource:
         Call DELETE /api/v1/conversations/{conversation_id}/grants/{grant_id}.
         """
         return self._core.execute(
-            OPERATION_281,
+            OPERATION_285,
             (conversation_id, grant_id),
             options=options,
         ).data
@@ -802,7 +802,7 @@ class ConversationsResource:
         Call GET /api/v1/conversations/{conversation_id}/info.
         """
         return self._core.execute(
-            OPERATION_282,
+            OPERATION_286,
             (conversation_id, scope),
             options=options,
             response_media_type=response_media_type,
@@ -819,7 +819,7 @@ class ConversationsResource:
         Call GET /api/v1/conversations/{conversation_id}/llm-format.
         """
         return self._core.execute(
-            OPERATION_283,
+            OPERATION_287,
             (conversation_id,),
             options=options,
             response_media_type=response_media_type,
@@ -836,7 +836,7 @@ class ConversationsResource:
         Call POST /api/v1/conversations/{conversation_id}/mark-read.
         """
         return self._core.execute(
-            OPERATION_284,
+            OPERATION_288,
             (conversation_id,),
             options=options,
             response_media_type=response_media_type,
@@ -866,7 +866,7 @@ class ConversationsResource:
         Call GET /api/v1/conversations/{conversation_id}/markers.
         """
         return self._core.execute(
-            OPERATION_285,
+            OPERATION_289,
             (conversation_id, kind, state, limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -884,7 +884,7 @@ class ConversationsResource:
         Call POST /api/v1/conversations/{conversation_id}/markers/{marker_id}/resolve.
         """
         return self._core.execute(
-            OPERATION_286,
+            OPERATION_290,
             (conversation_id, marker_id),
             options=options,
             response_media_type=response_media_type,
@@ -904,7 +904,7 @@ class ConversationsResource:
         Call GET /api/v1/conversations/{conversation_id}/messages.
         """
         return self._core.execute(
-            OPERATION_287,
+            OPERATION_291,
             (conversation_id, limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -923,7 +923,7 @@ class ConversationsResource:
         Call POST /api/v1/conversations/{conversation_id}/messages.
         """
         return self._core.execute(
-            OPERATION_288,
+            OPERATION_292,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -942,7 +942,7 @@ class ConversationsResource:
         Call DELETE /api/v1/conversations/{conversation_id}/parts/{part_id}.
         """
         return self._core.execute(
-            OPERATION_289,
+            OPERATION_293,
             (conversation_id, part_id),
             options=options,
         ).data
@@ -965,7 +965,7 @@ class ConversationsResource:
         Call PATCH /api/v1/conversations/{conversation_id}/parts/{part_id}/feedback.
         """
         return self._core.execute(
-            OPERATION_291,
+            OPERATION_295,
             (conversation_id, part_id, scope),
             body=body,
             media_type=media_type,
@@ -992,7 +992,7 @@ class ConversationsResource:
         Call GET /api/v1/conversations/{conversation_id}/runs.
         """
         return self._core.execute(
-            OPERATION_292,
+            OPERATION_296,
             (conversation_id, status, limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -1010,7 +1010,7 @@ class ConversationsResource:
         Call GET /api/v1/conversations/{conversation_id}/runs/{run_id}.
         """
         return self._core.execute(
-            OPERATION_293,
+            OPERATION_297,
             (conversation_id, run_id),
             options=options,
             response_media_type=response_media_type,
@@ -1030,7 +1030,7 @@ class ConversationsResource:
         Call GET /api/v1/conversations/{conversation_id}/runs/{run_id}/events.
         """
         return self._core.execute(
-            OPERATION_294,
+            OPERATION_298,
             (conversation_id, run_id, after, Last_Event_ID),
             options=options,
             response_media_type=response_media_type,
@@ -1051,7 +1051,7 @@ class ConversationsResource:
         Call GET /api/v1/conversations/{conversation_id}/stream.
         """
         return self._core.execute(
-            OPERATION_295,
+            OPERATION_299,
             (conversation_id, poll_interval, cursor, watch_goal, Last_Event_ID),
             options=options,
             response_media_type=response_media_type,
@@ -1072,7 +1072,7 @@ class ConversationsResource:
         Call GET /api/v1/conversations/{conversation_id}/timeline.
         """
         return self._core.execute(
-            OPERATION_296,
+            OPERATION_300,
             (conversation_id, scope),
             options=options,
             response_media_type=response_media_type,
@@ -1089,7 +1089,7 @@ class ConversationsResource:
         Call GET /api/v1/conversations/{conversation_id}/trace.
         """
         return self._core.execute(
-            OPERATION_297,
+            OPERATION_301,
             (conversation_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1140,7 +1140,7 @@ class ConversationsWithResponse:
         Call GET /api/v1/conversations.
         """
         return self._core.execute(
-            OPERATION_252,
+            OPERATION_256,
             (
                 limit,
                 cursor,
@@ -1179,7 +1179,7 @@ class ConversationsWithResponse:
         Call POST /api/v1/conversations.
         """
         return self._core.execute(
-            OPERATION_253,
+            OPERATION_257,
             (),
             body=body,
             media_type=media_type,
@@ -1209,7 +1209,7 @@ class ConversationsWithResponse:
         Call GET /api/v1/conversations/counts.
         """
         return self._core.execute(
-            OPERATION_254,
+            OPERATION_258,
             (
                 agent_id,
                 scope,
@@ -1239,7 +1239,7 @@ class ConversationsWithResponse:
         Call GET /api/v1/conversations/search.
         """
         return self._core.execute(
-            OPERATION_255,
+            OPERATION_259,
             (q, limit, exclude_origin_type),
             options=options,
             response_media_type=response_media_type,
@@ -1255,7 +1255,7 @@ class ConversationsWithResponse:
         Call GET /api/v1/conversations/titles.
         """
         return self._core.execute(
-            OPERATION_256,
+            OPERATION_260,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -1271,7 +1271,7 @@ class ConversationsWithResponse:
         Call DELETE /api/v1/conversations/{conversation_id}.
         """
         return self._core.execute(
-            OPERATION_257,
+            OPERATION_261,
             (conversation_id,),
             options=options,
         )
@@ -1290,7 +1290,7 @@ class ConversationsWithResponse:
         Call GET /api/v1/conversations/{conversation_id}.
         """
         return self._core.execute(
-            OPERATION_258,
+            OPERATION_262,
             (conversation_id, scope),
             options=options,
             response_media_type=response_media_type,
@@ -1309,7 +1309,7 @@ class ConversationsWithResponse:
         Call PATCH /api/v1/conversations/{conversation_id}.
         """
         return self._core.execute(
-            OPERATION_259,
+            OPERATION_263,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -1335,7 +1335,7 @@ class ConversationsWithResponse:
         Call GET /api/v1/conversations/{conversation_id}/artifacts.
         """
         return self._core.execute(
-            OPERATION_260,
+            OPERATION_264,
             (conversation_id, scope, limit),
             options=options,
             response_media_type=response_media_type,
@@ -1356,7 +1356,7 @@ class ConversationsWithResponse:
         Call POST /api/v1/conversations/{conversation_id}/attention/dismiss.
         """
         return self._core.execute(
-            OPERATION_261,
+            OPERATION_265,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -1378,7 +1378,7 @@ class ConversationsWithResponse:
         Call GET /api/v1/conversations/{conversation_id}/cached-results/{cache_id}.
         """
         return self._core.execute(
-            OPERATION_262,
+            OPERATION_266,
             (conversation_id, cache_id),
             options=options,
             response_media_type=response_media_type,
@@ -1398,7 +1398,7 @@ class ConversationsWithResponse:
         Call GET /api/v1/conversations/{conversation_id}/cached-results/{cache_id}/items.
         """
         return self._core.execute(
-            OPERATION_263,
+            OPERATION_267,
             (conversation_id, cache_id),
             options=options,
             response_media_type=response_media_type,
@@ -1419,7 +1419,7 @@ class ConversationsWithResponse:
         Call GET /api/v1/conversations/{conversation_id}/calls/{call_id}/request-snapshot.
         """
         return self._core.execute(
-            OPERATION_264,
+            OPERATION_268,
             (conversation_id, call_id, usage_event_key),
             options=options,
             response_media_type=response_media_type,
@@ -1438,7 +1438,7 @@ class ConversationsWithResponse:
         Call GET /api/v1/conversations/{conversation_id}/changes/stream.
         """
         return self._core.execute(
-            OPERATION_265,
+            OPERATION_269,
             (conversation_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1459,7 +1459,7 @@ class ConversationsWithResponse:
         Call POST /api/v1/conversations/{conversation_id}/compare/select.
         """
         return self._core.execute(
-            OPERATION_266,
+            OPERATION_270,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -1481,7 +1481,7 @@ class ConversationsWithResponse:
         Call GET /api/v1/conversations/{conversation_id}/context-usage/{call_id}.
         """
         return self._core.execute(
-            OPERATION_267,
+            OPERATION_271,
             (conversation_id, call_id),
             options=options,
             response_media_type=response_media_type,
@@ -1501,7 +1501,7 @@ class ConversationsWithResponse:
         Call GET /api/v1/conversations/{conversation_id}/datasets/{cache_id}.
         """
         return self._core.execute(
-            OPERATION_268,
+            OPERATION_272,
             (conversation_id, cache_id),
             options=options,
             response_media_type=response_media_type,
@@ -1520,7 +1520,7 @@ class ConversationsWithResponse:
         Call GET /api/v1/conversations/{conversation_id}/goal.
         """
         return self._core.execute(
-            OPERATION_269,
+            OPERATION_273,
             (conversation_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1541,7 +1541,7 @@ class ConversationsWithResponse:
         Call PATCH /api/v1/conversations/{conversation_id}/goal.
         """
         return self._core.execute(
-            OPERATION_270,
+            OPERATION_274,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -1565,7 +1565,7 @@ class ConversationsWithResponse:
         Call POST /api/v1/conversations/{conversation_id}/goal.
         """
         return self._core.execute(
-            OPERATION_271,
+            OPERATION_275,
             (conversation_id, X_AgentFlow_Eval_Environment),
             body=body,
             media_type=media_type,
@@ -1590,7 +1590,7 @@ class ConversationsWithResponse:
         Call POST /api/v1/conversations/{conversation_id}/goal/archive.
         """
         return self._core.execute(
-            OPERATION_272,
+            OPERATION_276,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -1615,7 +1615,7 @@ class ConversationsWithResponse:
         Call POST /api/v1/conversations/{conversation_id}/goal/cancel.
         """
         return self._core.execute(
-            OPERATION_273,
+            OPERATION_277,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -1636,7 +1636,7 @@ class ConversationsWithResponse:
         Call POST /api/v1/conversations/{conversation_id}/goal/check-now.
         """
         return self._core.execute(
-            OPERATION_274,
+            OPERATION_278,
             (conversation_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1657,7 +1657,7 @@ class ConversationsWithResponse:
         Call GET /api/v1/conversations/{conversation_id}/goal/events.
         """
         return self._core.execute(
-            OPERATION_275,
+            OPERATION_279,
             (conversation_id, before_sequence, limit),
             options=options,
             response_media_type=response_media_type,
@@ -1680,7 +1680,7 @@ class ConversationsWithResponse:
         Call POST /api/v1/conversations/{conversation_id}/goal/pause.
         """
         return self._core.execute(
-            OPERATION_276,
+            OPERATION_280,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -1705,7 +1705,7 @@ class ConversationsWithResponse:
         Call POST /api/v1/conversations/{conversation_id}/goal/reopen.
         """
         return self._core.execute(
-            OPERATION_277,
+            OPERATION_281,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -1730,7 +1730,7 @@ class ConversationsWithResponse:
         Call POST /api/v1/conversations/{conversation_id}/goal/resume.
         """
         return self._core.execute(
-            OPERATION_278,
+            OPERATION_282,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -1751,7 +1751,7 @@ class ConversationsWithResponse:
         Call GET /api/v1/conversations/{conversation_id}/grants.
         """
         return self._core.execute(
-            OPERATION_279,
+            OPERATION_283,
             (conversation_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1772,7 +1772,7 @@ class ConversationsWithResponse:
         Call PUT /api/v1/conversations/{conversation_id}/grants.
         """
         return self._core.execute(
-            OPERATION_280,
+            OPERATION_284,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -1793,7 +1793,7 @@ class ConversationsWithResponse:
         Call DELETE /api/v1/conversations/{conversation_id}/grants/{grant_id}.
         """
         return self._core.execute(
-            OPERATION_281,
+            OPERATION_285,
             (conversation_id, grant_id),
             options=options,
         )
@@ -1814,7 +1814,7 @@ class ConversationsWithResponse:
         Call GET /api/v1/conversations/{conversation_id}/info.
         """
         return self._core.execute(
-            OPERATION_282,
+            OPERATION_286,
             (conversation_id, scope),
             options=options,
             response_media_type=response_media_type,
@@ -1833,7 +1833,7 @@ class ConversationsWithResponse:
         Call GET /api/v1/conversations/{conversation_id}/llm-format.
         """
         return self._core.execute(
-            OPERATION_283,
+            OPERATION_287,
             (conversation_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1852,7 +1852,7 @@ class ConversationsWithResponse:
         Call POST /api/v1/conversations/{conversation_id}/mark-read.
         """
         return self._core.execute(
-            OPERATION_284,
+            OPERATION_288,
             (conversation_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1884,7 +1884,7 @@ class ConversationsWithResponse:
         Call GET /api/v1/conversations/{conversation_id}/markers.
         """
         return self._core.execute(
-            OPERATION_285,
+            OPERATION_289,
             (conversation_id, kind, state, limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -1904,7 +1904,7 @@ class ConversationsWithResponse:
         Call POST /api/v1/conversations/{conversation_id}/markers/{marker_id}/resolve.
         """
         return self._core.execute(
-            OPERATION_286,
+            OPERATION_290,
             (conversation_id, marker_id),
             options=options,
             response_media_type=response_media_type,
@@ -1926,7 +1926,7 @@ class ConversationsWithResponse:
         Call GET /api/v1/conversations/{conversation_id}/messages.
         """
         return self._core.execute(
-            OPERATION_287,
+            OPERATION_291,
             (conversation_id, limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -1947,7 +1947,7 @@ class ConversationsWithResponse:
         Call POST /api/v1/conversations/{conversation_id}/messages.
         """
         return self._core.execute(
-            OPERATION_288,
+            OPERATION_292,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -1968,7 +1968,7 @@ class ConversationsWithResponse:
         Call DELETE /api/v1/conversations/{conversation_id}/parts/{part_id}.
         """
         return self._core.execute(
-            OPERATION_289,
+            OPERATION_293,
             (conversation_id, part_id),
             options=options,
         )
@@ -1993,7 +1993,7 @@ class ConversationsWithResponse:
         Call PATCH /api/v1/conversations/{conversation_id}/parts/{part_id}/feedback.
         """
         return self._core.execute(
-            OPERATION_291,
+            OPERATION_295,
             (conversation_id, part_id, scope),
             body=body,
             media_type=media_type,
@@ -2020,7 +2020,7 @@ class ConversationsWithResponse:
         Call GET /api/v1/conversations/{conversation_id}/runs.
         """
         return self._core.execute(
-            OPERATION_292,
+            OPERATION_296,
             (conversation_id, status, limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -2040,7 +2040,7 @@ class ConversationsWithResponse:
         Call GET /api/v1/conversations/{conversation_id}/runs/{run_id}.
         """
         return self._core.execute(
-            OPERATION_293,
+            OPERATION_297,
             (conversation_id, run_id),
             options=options,
             response_media_type=response_media_type,
@@ -2062,7 +2062,7 @@ class ConversationsWithResponse:
         Call GET /api/v1/conversations/{conversation_id}/runs/{run_id}/events.
         """
         return self._core.execute(
-            OPERATION_294,
+            OPERATION_298,
             (conversation_id, run_id, after, Last_Event_ID),
             options=options,
             response_media_type=response_media_type,
@@ -2085,7 +2085,7 @@ class ConversationsWithResponse:
         Call GET /api/v1/conversations/{conversation_id}/stream.
         """
         return self._core.execute(
-            OPERATION_295,
+            OPERATION_299,
             (conversation_id, poll_interval, cursor, watch_goal, Last_Event_ID),
             options=options,
             response_media_type=response_media_type,
@@ -2108,7 +2108,7 @@ class ConversationsWithResponse:
         Call GET /api/v1/conversations/{conversation_id}/timeline.
         """
         return self._core.execute(
-            OPERATION_296,
+            OPERATION_300,
             (conversation_id, scope),
             options=options,
             response_media_type=response_media_type,
@@ -2127,7 +2127,7 @@ class ConversationsWithResponse:
         Call GET /api/v1/conversations/{conversation_id}/trace.
         """
         return self._core.execute(
-            OPERATION_297,
+            OPERATION_301,
             (conversation_id,),
             options=options,
             response_media_type=response_media_type,
@@ -2178,7 +2178,7 @@ class ConversationsWithRawResponse:
         Call GET /api/v1/conversations.
         """
         return self._core.execute_raw(
-            OPERATION_252,
+            OPERATION_256,
             (
                 limit,
                 cursor,
@@ -2217,7 +2217,7 @@ class ConversationsWithRawResponse:
         Call POST /api/v1/conversations.
         """
         return self._core.execute_raw(
-            OPERATION_253,
+            OPERATION_257,
             (),
             body=body,
             media_type=media_type,
@@ -2247,7 +2247,7 @@ class ConversationsWithRawResponse:
         Call GET /api/v1/conversations/counts.
         """
         return self._core.execute_raw(
-            OPERATION_254,
+            OPERATION_258,
             (
                 agent_id,
                 scope,
@@ -2277,7 +2277,7 @@ class ConversationsWithRawResponse:
         Call GET /api/v1/conversations/search.
         """
         return self._core.execute_raw(
-            OPERATION_255,
+            OPERATION_259,
             (q, limit, exclude_origin_type),
             options=options,
             response_media_type=response_media_type,
@@ -2293,7 +2293,7 @@ class ConversationsWithRawResponse:
         Call GET /api/v1/conversations/titles.
         """
         return self._core.execute_raw(
-            OPERATION_256,
+            OPERATION_260,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -2309,7 +2309,7 @@ class ConversationsWithRawResponse:
         Call DELETE /api/v1/conversations/{conversation_id}.
         """
         return self._core.execute_raw(
-            OPERATION_257,
+            OPERATION_261,
             (conversation_id,),
             options=options,
         )
@@ -2328,7 +2328,7 @@ class ConversationsWithRawResponse:
         Call GET /api/v1/conversations/{conversation_id}.
         """
         return self._core.execute_raw(
-            OPERATION_258,
+            OPERATION_262,
             (conversation_id, scope),
             options=options,
             response_media_type=response_media_type,
@@ -2347,7 +2347,7 @@ class ConversationsWithRawResponse:
         Call PATCH /api/v1/conversations/{conversation_id}.
         """
         return self._core.execute_raw(
-            OPERATION_259,
+            OPERATION_263,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -2371,7 +2371,7 @@ class ConversationsWithRawResponse:
         Call GET /api/v1/conversations/{conversation_id}/artifacts.
         """
         return self._core.execute_raw(
-            OPERATION_260,
+            OPERATION_264,
             (conversation_id, scope, limit),
             options=options,
             response_media_type=response_media_type,
@@ -2390,7 +2390,7 @@ class ConversationsWithRawResponse:
         Call POST /api/v1/conversations/{conversation_id}/attention/dismiss.
         """
         return self._core.execute_raw(
-            OPERATION_261,
+            OPERATION_265,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -2410,7 +2410,7 @@ class ConversationsWithRawResponse:
         Call GET /api/v1/conversations/{conversation_id}/cached-results/{cache_id}.
         """
         return self._core.execute_raw(
-            OPERATION_262,
+            OPERATION_266,
             (conversation_id, cache_id),
             options=options,
             response_media_type=response_media_type,
@@ -2428,7 +2428,7 @@ class ConversationsWithRawResponse:
         Call GET /api/v1/conversations/{conversation_id}/cached-results/{cache_id}/items.
         """
         return self._core.execute_raw(
-            OPERATION_263,
+            OPERATION_267,
             (conversation_id, cache_id),
             options=options,
             response_media_type=response_media_type,
@@ -2447,7 +2447,7 @@ class ConversationsWithRawResponse:
         Call GET /api/v1/conversations/{conversation_id}/calls/{call_id}/request-snapshot.
         """
         return self._core.execute_raw(
-            OPERATION_264,
+            OPERATION_268,
             (conversation_id, call_id, usage_event_key),
             options=options,
             response_media_type=response_media_type,
@@ -2464,7 +2464,7 @@ class ConversationsWithRawResponse:
         Call GET /api/v1/conversations/{conversation_id}/changes/stream.
         """
         return self._core.execute_raw(
-            OPERATION_265,
+            OPERATION_269,
             (conversation_id,),
             options=options,
             response_media_type=response_media_type,
@@ -2483,7 +2483,7 @@ class ConversationsWithRawResponse:
         Call POST /api/v1/conversations/{conversation_id}/compare/select.
         """
         return self._core.execute_raw(
-            OPERATION_266,
+            OPERATION_270,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -2503,7 +2503,7 @@ class ConversationsWithRawResponse:
         Call GET /api/v1/conversations/{conversation_id}/context-usage/{call_id}.
         """
         return self._core.execute_raw(
-            OPERATION_267,
+            OPERATION_271,
             (conversation_id, call_id),
             options=options,
             response_media_type=response_media_type,
@@ -2521,7 +2521,7 @@ class ConversationsWithRawResponse:
         Call GET /api/v1/conversations/{conversation_id}/datasets/{cache_id}.
         """
         return self._core.execute_raw(
-            OPERATION_268,
+            OPERATION_272,
             (conversation_id, cache_id),
             options=options,
             response_media_type=response_media_type,
@@ -2538,7 +2538,7 @@ class ConversationsWithRawResponse:
         Call GET /api/v1/conversations/{conversation_id}/goal.
         """
         return self._core.execute_raw(
-            OPERATION_269,
+            OPERATION_273,
             (conversation_id,),
             options=options,
             response_media_type=response_media_type,
@@ -2557,7 +2557,7 @@ class ConversationsWithRawResponse:
         Call PATCH /api/v1/conversations/{conversation_id}/goal.
         """
         return self._core.execute_raw(
-            OPERATION_270,
+            OPERATION_274,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -2579,7 +2579,7 @@ class ConversationsWithRawResponse:
         Call POST /api/v1/conversations/{conversation_id}/goal.
         """
         return self._core.execute_raw(
-            OPERATION_271,
+            OPERATION_275,
             (conversation_id, X_AgentFlow_Eval_Environment),
             body=body,
             media_type=media_type,
@@ -2602,7 +2602,7 @@ class ConversationsWithRawResponse:
         Call POST /api/v1/conversations/{conversation_id}/goal/archive.
         """
         return self._core.execute_raw(
-            OPERATION_272,
+            OPERATION_276,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -2625,7 +2625,7 @@ class ConversationsWithRawResponse:
         Call POST /api/v1/conversations/{conversation_id}/goal/cancel.
         """
         return self._core.execute_raw(
-            OPERATION_273,
+            OPERATION_277,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -2644,7 +2644,7 @@ class ConversationsWithRawResponse:
         Call POST /api/v1/conversations/{conversation_id}/goal/check-now.
         """
         return self._core.execute_raw(
-            OPERATION_274,
+            OPERATION_278,
             (conversation_id,),
             options=options,
             response_media_type=response_media_type,
@@ -2663,7 +2663,7 @@ class ConversationsWithRawResponse:
         Call GET /api/v1/conversations/{conversation_id}/goal/events.
         """
         return self._core.execute_raw(
-            OPERATION_275,
+            OPERATION_279,
             (conversation_id, before_sequence, limit),
             options=options,
             response_media_type=response_media_type,
@@ -2684,7 +2684,7 @@ class ConversationsWithRawResponse:
         Call POST /api/v1/conversations/{conversation_id}/goal/pause.
         """
         return self._core.execute_raw(
-            OPERATION_276,
+            OPERATION_280,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -2707,7 +2707,7 @@ class ConversationsWithRawResponse:
         Call POST /api/v1/conversations/{conversation_id}/goal/reopen.
         """
         return self._core.execute_raw(
-            OPERATION_277,
+            OPERATION_281,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -2730,7 +2730,7 @@ class ConversationsWithRawResponse:
         Call POST /api/v1/conversations/{conversation_id}/goal/resume.
         """
         return self._core.execute_raw(
-            OPERATION_278,
+            OPERATION_282,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -2749,7 +2749,7 @@ class ConversationsWithRawResponse:
         Call GET /api/v1/conversations/{conversation_id}/grants.
         """
         return self._core.execute_raw(
-            OPERATION_279,
+            OPERATION_283,
             (conversation_id,),
             options=options,
             response_media_type=response_media_type,
@@ -2768,7 +2768,7 @@ class ConversationsWithRawResponse:
         Call PUT /api/v1/conversations/{conversation_id}/grants.
         """
         return self._core.execute_raw(
-            OPERATION_280,
+            OPERATION_284,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -2787,7 +2787,7 @@ class ConversationsWithRawResponse:
         Call DELETE /api/v1/conversations/{conversation_id}/grants/{grant_id}.
         """
         return self._core.execute_raw(
-            OPERATION_281,
+            OPERATION_285,
             (conversation_id, grant_id),
             options=options,
         )
@@ -2806,7 +2806,7 @@ class ConversationsWithRawResponse:
         Call GET /api/v1/conversations/{conversation_id}/info.
         """
         return self._core.execute_raw(
-            OPERATION_282,
+            OPERATION_286,
             (conversation_id, scope),
             options=options,
             response_media_type=response_media_type,
@@ -2823,7 +2823,7 @@ class ConversationsWithRawResponse:
         Call GET /api/v1/conversations/{conversation_id}/llm-format.
         """
         return self._core.execute_raw(
-            OPERATION_283,
+            OPERATION_287,
             (conversation_id,),
             options=options,
             response_media_type=response_media_type,
@@ -2840,7 +2840,7 @@ class ConversationsWithRawResponse:
         Call POST /api/v1/conversations/{conversation_id}/mark-read.
         """
         return self._core.execute_raw(
-            OPERATION_284,
+            OPERATION_288,
             (conversation_id,),
             options=options,
             response_media_type=response_media_type,
@@ -2870,7 +2870,7 @@ class ConversationsWithRawResponse:
         Call GET /api/v1/conversations/{conversation_id}/markers.
         """
         return self._core.execute_raw(
-            OPERATION_285,
+            OPERATION_289,
             (conversation_id, kind, state, limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -2888,7 +2888,7 @@ class ConversationsWithRawResponse:
         Call POST /api/v1/conversations/{conversation_id}/markers/{marker_id}/resolve.
         """
         return self._core.execute_raw(
-            OPERATION_286,
+            OPERATION_290,
             (conversation_id, marker_id),
             options=options,
             response_media_type=response_media_type,
@@ -2908,7 +2908,7 @@ class ConversationsWithRawResponse:
         Call GET /api/v1/conversations/{conversation_id}/messages.
         """
         return self._core.execute_raw(
-            OPERATION_287,
+            OPERATION_291,
             (conversation_id, limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -2927,7 +2927,7 @@ class ConversationsWithRawResponse:
         Call POST /api/v1/conversations/{conversation_id}/messages.
         """
         return self._core.execute_raw(
-            OPERATION_288,
+            OPERATION_292,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -2946,7 +2946,7 @@ class ConversationsWithRawResponse:
         Call DELETE /api/v1/conversations/{conversation_id}/parts/{part_id}.
         """
         return self._core.execute_raw(
-            OPERATION_289,
+            OPERATION_293,
             (conversation_id, part_id),
             options=options,
         )
@@ -2969,7 +2969,7 @@ class ConversationsWithRawResponse:
         Call PATCH /api/v1/conversations/{conversation_id}/parts/{part_id}/feedback.
         """
         return self._core.execute_raw(
-            OPERATION_291,
+            OPERATION_295,
             (conversation_id, part_id, scope),
             body=body,
             media_type=media_type,
@@ -2996,7 +2996,7 @@ class ConversationsWithRawResponse:
         Call GET /api/v1/conversations/{conversation_id}/runs.
         """
         return self._core.execute_raw(
-            OPERATION_292,
+            OPERATION_296,
             (conversation_id, status, limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -3014,7 +3014,7 @@ class ConversationsWithRawResponse:
         Call GET /api/v1/conversations/{conversation_id}/runs/{run_id}.
         """
         return self._core.execute_raw(
-            OPERATION_293,
+            OPERATION_297,
             (conversation_id, run_id),
             options=options,
             response_media_type=response_media_type,
@@ -3034,7 +3034,7 @@ class ConversationsWithRawResponse:
         Call GET /api/v1/conversations/{conversation_id}/runs/{run_id}/events.
         """
         return self._core.execute_raw(
-            OPERATION_294,
+            OPERATION_298,
             (conversation_id, run_id, after, Last_Event_ID),
             options=options,
             response_media_type=response_media_type,
@@ -3055,7 +3055,7 @@ class ConversationsWithRawResponse:
         Call GET /api/v1/conversations/{conversation_id}/stream.
         """
         return self._core.execute_raw(
-            OPERATION_295,
+            OPERATION_299,
             (conversation_id, poll_interval, cursor, watch_goal, Last_Event_ID),
             options=options,
             response_media_type=response_media_type,
@@ -3076,7 +3076,7 @@ class ConversationsWithRawResponse:
         Call GET /api/v1/conversations/{conversation_id}/timeline.
         """
         return self._core.execute_raw(
-            OPERATION_296,
+            OPERATION_300,
             (conversation_id, scope),
             options=options,
             response_media_type=response_media_type,
@@ -3093,7 +3093,7 @@ class ConversationsWithRawResponse:
         Call GET /api/v1/conversations/{conversation_id}/trace.
         """
         return self._core.execute_raw(
-            OPERATION_297,
+            OPERATION_301,
             (conversation_id,),
             options=options,
             response_media_type=response_media_type,
@@ -3144,7 +3144,7 @@ class ConversationsWithStreamingResponse:
         Call GET /api/v1/conversations.
         """
         return self._core.stream(
-            OPERATION_252,
+            OPERATION_256,
             (
                 limit,
                 cursor,
@@ -3183,7 +3183,7 @@ class ConversationsWithStreamingResponse:
         Call POST /api/v1/conversations.
         """
         return self._core.stream(
-            OPERATION_253,
+            OPERATION_257,
             (),
             body=body,
             media_type=media_type,
@@ -3213,7 +3213,7 @@ class ConversationsWithStreamingResponse:
         Call GET /api/v1/conversations/counts.
         """
         return self._core.stream(
-            OPERATION_254,
+            OPERATION_258,
             (
                 agent_id,
                 scope,
@@ -3243,7 +3243,7 @@ class ConversationsWithStreamingResponse:
         Call GET /api/v1/conversations/search.
         """
         return self._core.stream(
-            OPERATION_255,
+            OPERATION_259,
             (q, limit, exclude_origin_type),
             options=options,
             response_media_type=response_media_type,
@@ -3259,7 +3259,7 @@ class ConversationsWithStreamingResponse:
         Call GET /api/v1/conversations/titles.
         """
         return self._core.stream(
-            OPERATION_256,
+            OPERATION_260,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -3275,7 +3275,7 @@ class ConversationsWithStreamingResponse:
         Call DELETE /api/v1/conversations/{conversation_id}.
         """
         return self._core.stream(
-            OPERATION_257,
+            OPERATION_261,
             (conversation_id,),
             options=options,
         )
@@ -3294,7 +3294,7 @@ class ConversationsWithStreamingResponse:
         Call GET /api/v1/conversations/{conversation_id}.
         """
         return self._core.stream(
-            OPERATION_258,
+            OPERATION_262,
             (conversation_id, scope),
             options=options,
             response_media_type=response_media_type,
@@ -3313,7 +3313,7 @@ class ConversationsWithStreamingResponse:
         Call PATCH /api/v1/conversations/{conversation_id}.
         """
         return self._core.stream(
-            OPERATION_259,
+            OPERATION_263,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -3337,7 +3337,7 @@ class ConversationsWithStreamingResponse:
         Call GET /api/v1/conversations/{conversation_id}/artifacts.
         """
         return self._core.stream(
-            OPERATION_260,
+            OPERATION_264,
             (conversation_id, scope, limit),
             options=options,
             response_media_type=response_media_type,
@@ -3356,7 +3356,7 @@ class ConversationsWithStreamingResponse:
         Call POST /api/v1/conversations/{conversation_id}/attention/dismiss.
         """
         return self._core.stream(
-            OPERATION_261,
+            OPERATION_265,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -3376,7 +3376,7 @@ class ConversationsWithStreamingResponse:
         Call GET /api/v1/conversations/{conversation_id}/cached-results/{cache_id}.
         """
         return self._core.stream(
-            OPERATION_262,
+            OPERATION_266,
             (conversation_id, cache_id),
             options=options,
             response_media_type=response_media_type,
@@ -3394,7 +3394,7 @@ class ConversationsWithStreamingResponse:
         Call GET /api/v1/conversations/{conversation_id}/cached-results/{cache_id}/items.
         """
         return self._core.stream(
-            OPERATION_263,
+            OPERATION_267,
             (conversation_id, cache_id),
             options=options,
             response_media_type=response_media_type,
@@ -3413,7 +3413,7 @@ class ConversationsWithStreamingResponse:
         Call GET /api/v1/conversations/{conversation_id}/calls/{call_id}/request-snapshot.
         """
         return self._core.stream(
-            OPERATION_264,
+            OPERATION_268,
             (conversation_id, call_id, usage_event_key),
             options=options,
             response_media_type=response_media_type,
@@ -3430,7 +3430,7 @@ class ConversationsWithStreamingResponse:
         Call GET /api/v1/conversations/{conversation_id}/changes/stream.
         """
         return self._core.stream(
-            OPERATION_265,
+            OPERATION_269,
             (conversation_id,),
             options=options,
             response_media_type=response_media_type,
@@ -3449,7 +3449,7 @@ class ConversationsWithStreamingResponse:
         Call POST /api/v1/conversations/{conversation_id}/compare/select.
         """
         return self._core.stream(
-            OPERATION_266,
+            OPERATION_270,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -3469,7 +3469,7 @@ class ConversationsWithStreamingResponse:
         Call GET /api/v1/conversations/{conversation_id}/context-usage/{call_id}.
         """
         return self._core.stream(
-            OPERATION_267,
+            OPERATION_271,
             (conversation_id, call_id),
             options=options,
             response_media_type=response_media_type,
@@ -3487,7 +3487,7 @@ class ConversationsWithStreamingResponse:
         Call GET /api/v1/conversations/{conversation_id}/datasets/{cache_id}.
         """
         return self._core.stream(
-            OPERATION_268,
+            OPERATION_272,
             (conversation_id, cache_id),
             options=options,
             response_media_type=response_media_type,
@@ -3504,7 +3504,7 @@ class ConversationsWithStreamingResponse:
         Call GET /api/v1/conversations/{conversation_id}/goal.
         """
         return self._core.stream(
-            OPERATION_269,
+            OPERATION_273,
             (conversation_id,),
             options=options,
             response_media_type=response_media_type,
@@ -3523,7 +3523,7 @@ class ConversationsWithStreamingResponse:
         Call PATCH /api/v1/conversations/{conversation_id}/goal.
         """
         return self._core.stream(
-            OPERATION_270,
+            OPERATION_274,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -3545,7 +3545,7 @@ class ConversationsWithStreamingResponse:
         Call POST /api/v1/conversations/{conversation_id}/goal.
         """
         return self._core.stream(
-            OPERATION_271,
+            OPERATION_275,
             (conversation_id, X_AgentFlow_Eval_Environment),
             body=body,
             media_type=media_type,
@@ -3568,7 +3568,7 @@ class ConversationsWithStreamingResponse:
         Call POST /api/v1/conversations/{conversation_id}/goal/archive.
         """
         return self._core.stream(
-            OPERATION_272,
+            OPERATION_276,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -3591,7 +3591,7 @@ class ConversationsWithStreamingResponse:
         Call POST /api/v1/conversations/{conversation_id}/goal/cancel.
         """
         return self._core.stream(
-            OPERATION_273,
+            OPERATION_277,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -3610,7 +3610,7 @@ class ConversationsWithStreamingResponse:
         Call POST /api/v1/conversations/{conversation_id}/goal/check-now.
         """
         return self._core.stream(
-            OPERATION_274,
+            OPERATION_278,
             (conversation_id,),
             options=options,
             response_media_type=response_media_type,
@@ -3629,7 +3629,7 @@ class ConversationsWithStreamingResponse:
         Call GET /api/v1/conversations/{conversation_id}/goal/events.
         """
         return self._core.stream(
-            OPERATION_275,
+            OPERATION_279,
             (conversation_id, before_sequence, limit),
             options=options,
             response_media_type=response_media_type,
@@ -3650,7 +3650,7 @@ class ConversationsWithStreamingResponse:
         Call POST /api/v1/conversations/{conversation_id}/goal/pause.
         """
         return self._core.stream(
-            OPERATION_276,
+            OPERATION_280,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -3673,7 +3673,7 @@ class ConversationsWithStreamingResponse:
         Call POST /api/v1/conversations/{conversation_id}/goal/reopen.
         """
         return self._core.stream(
-            OPERATION_277,
+            OPERATION_281,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -3696,7 +3696,7 @@ class ConversationsWithStreamingResponse:
         Call POST /api/v1/conversations/{conversation_id}/goal/resume.
         """
         return self._core.stream(
-            OPERATION_278,
+            OPERATION_282,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -3715,7 +3715,7 @@ class ConversationsWithStreamingResponse:
         Call GET /api/v1/conversations/{conversation_id}/grants.
         """
         return self._core.stream(
-            OPERATION_279,
+            OPERATION_283,
             (conversation_id,),
             options=options,
             response_media_type=response_media_type,
@@ -3734,7 +3734,7 @@ class ConversationsWithStreamingResponse:
         Call PUT /api/v1/conversations/{conversation_id}/grants.
         """
         return self._core.stream(
-            OPERATION_280,
+            OPERATION_284,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -3753,7 +3753,7 @@ class ConversationsWithStreamingResponse:
         Call DELETE /api/v1/conversations/{conversation_id}/grants/{grant_id}.
         """
         return self._core.stream(
-            OPERATION_281,
+            OPERATION_285,
             (conversation_id, grant_id),
             options=options,
         )
@@ -3772,7 +3772,7 @@ class ConversationsWithStreamingResponse:
         Call GET /api/v1/conversations/{conversation_id}/info.
         """
         return self._core.stream(
-            OPERATION_282,
+            OPERATION_286,
             (conversation_id, scope),
             options=options,
             response_media_type=response_media_type,
@@ -3789,7 +3789,7 @@ class ConversationsWithStreamingResponse:
         Call GET /api/v1/conversations/{conversation_id}/llm-format.
         """
         return self._core.stream(
-            OPERATION_283,
+            OPERATION_287,
             (conversation_id,),
             options=options,
             response_media_type=response_media_type,
@@ -3806,7 +3806,7 @@ class ConversationsWithStreamingResponse:
         Call POST /api/v1/conversations/{conversation_id}/mark-read.
         """
         return self._core.stream(
-            OPERATION_284,
+            OPERATION_288,
             (conversation_id,),
             options=options,
             response_media_type=response_media_type,
@@ -3836,7 +3836,7 @@ class ConversationsWithStreamingResponse:
         Call GET /api/v1/conversations/{conversation_id}/markers.
         """
         return self._core.stream(
-            OPERATION_285,
+            OPERATION_289,
             (conversation_id, kind, state, limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -3854,7 +3854,7 @@ class ConversationsWithStreamingResponse:
         Call POST /api/v1/conversations/{conversation_id}/markers/{marker_id}/resolve.
         """
         return self._core.stream(
-            OPERATION_286,
+            OPERATION_290,
             (conversation_id, marker_id),
             options=options,
             response_media_type=response_media_type,
@@ -3874,7 +3874,7 @@ class ConversationsWithStreamingResponse:
         Call GET /api/v1/conversations/{conversation_id}/messages.
         """
         return self._core.stream(
-            OPERATION_287,
+            OPERATION_291,
             (conversation_id, limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -3893,7 +3893,7 @@ class ConversationsWithStreamingResponse:
         Call POST /api/v1/conversations/{conversation_id}/messages.
         """
         return self._core.stream(
-            OPERATION_288,
+            OPERATION_292,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -3912,7 +3912,7 @@ class ConversationsWithStreamingResponse:
         Call DELETE /api/v1/conversations/{conversation_id}/parts/{part_id}.
         """
         return self._core.stream(
-            OPERATION_289,
+            OPERATION_293,
             (conversation_id, part_id),
             options=options,
         )
@@ -3935,7 +3935,7 @@ class ConversationsWithStreamingResponse:
         Call PATCH /api/v1/conversations/{conversation_id}/parts/{part_id}/feedback.
         """
         return self._core.stream(
-            OPERATION_291,
+            OPERATION_295,
             (conversation_id, part_id, scope),
             body=body,
             media_type=media_type,
@@ -3962,7 +3962,7 @@ class ConversationsWithStreamingResponse:
         Call GET /api/v1/conversations/{conversation_id}/runs.
         """
         return self._core.stream(
-            OPERATION_292,
+            OPERATION_296,
             (conversation_id, status, limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -3980,7 +3980,7 @@ class ConversationsWithStreamingResponse:
         Call GET /api/v1/conversations/{conversation_id}/runs/{run_id}.
         """
         return self._core.stream(
-            OPERATION_293,
+            OPERATION_297,
             (conversation_id, run_id),
             options=options,
             response_media_type=response_media_type,
@@ -4000,7 +4000,7 @@ class ConversationsWithStreamingResponse:
         Call GET /api/v1/conversations/{conversation_id}/runs/{run_id}/events.
         """
         return self._core.stream(
-            OPERATION_294,
+            OPERATION_298,
             (conversation_id, run_id, after, Last_Event_ID),
             options=options,
             response_media_type=response_media_type,
@@ -4021,7 +4021,7 @@ class ConversationsWithStreamingResponse:
         Call GET /api/v1/conversations/{conversation_id}/stream.
         """
         return self._core.stream(
-            OPERATION_295,
+            OPERATION_299,
             (conversation_id, poll_interval, cursor, watch_goal, Last_Event_ID),
             options=options,
             response_media_type=response_media_type,
@@ -4042,7 +4042,7 @@ class ConversationsWithStreamingResponse:
         Call GET /api/v1/conversations/{conversation_id}/timeline.
         """
         return self._core.stream(
-            OPERATION_296,
+            OPERATION_300,
             (conversation_id, scope),
             options=options,
             response_media_type=response_media_type,
@@ -4059,7 +4059,7 @@ class ConversationsWithStreamingResponse:
         Call GET /api/v1/conversations/{conversation_id}/trace.
         """
         return self._core.stream(
-            OPERATION_297,
+            OPERATION_301,
             (conversation_id,),
             options=options,
             response_media_type=response_media_type,

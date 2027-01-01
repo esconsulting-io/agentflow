@@ -937,6 +937,11 @@ ci_step = "./.github/actions/test-environment"
 [[setup]]
 workflow = "ci.yml"
 ci_job = "test-unit"
+ci_step = "Install the OpenPresentation preview engine"
+
+[[setup]]
+workflow = "ci.yml"
+ci_job = "test-unit"
 ci_step = "./.github/actions/install-gitleaks"
 
 [[setup]]

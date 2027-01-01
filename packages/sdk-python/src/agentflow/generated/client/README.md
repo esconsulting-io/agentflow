@@ -3339,6 +3339,61 @@ def stream_batch_status_api_v1_batches__batch_id__stream_get(
 ) -> StreamBatchStatusApiV1BatchesBatchIdStreamGetResponse: ...
 ```
 
+### `client.brand.presentation_fonts_api_v1_brand_fonts_get`
+
+`GET /api/v1/brand-fonts`, operation reference `/paths/~1api~1v1~1brand-fonts/get`
+
+```python
+def presentation_fonts_api_v1_brand_fonts_get(
+    *,
+    family: list[str],
+    limit: int = 8,
+    response_media_type: Literal['application/json'] | None = None,
+    options: RequestOptions | None = None,
+) -> PresentationFontsApiV1BrandFontsGetResponse: ...
+```
+
+### `client.brand.list_brand_media_api_v1_brand_media_get`
+
+`GET /api/v1/brand-media`, operation reference `/paths/~1api~1v1~1brand-media/get`
+
+```python
+def list_brand_media_api_v1_brand_media_get(
+    *,
+    limit: int = 1000,
+    response_media_type: Literal['application/json'] | None = None,
+    options: RequestOptions | None = None,
+) -> ListBrandMediaApiV1BrandMediaGetResponse: ...
+```
+
+### `client.brand.upload_brand_media_api_v1_brand_media__kind__post`
+
+`POST /api/v1/brand-media/{kind}`, operation reference `/paths/~1api~1v1~1brand-media~1{kind}/post`, request body as `body=` only (`multipart/form-data`)
+
+```python
+def upload_brand_media_api_v1_brand_media__kind__post(
+    *,
+    kind: models.ApiV1BrandMediaKindPostPathKindParameter,
+    body: MultipartBody[JSONValue],
+    media_type: Literal['multipart/form-data'] | None = None,
+    response_media_type: Literal['application/json'] | None = None,
+    options: RequestOptions | None = None,
+) -> UploadBrandMediaApiV1BrandMediaKindPostResponse: ...
+```
+
+### `client.brand.delete_brand_media_api_v1_brand_media__kind___name__delete`
+
+`DELETE /api/v1/brand-media/{kind}/{name}`, operation reference `/paths/~1api~1v1~1brand-media~1{kind}~1{name}/delete`
+
+```python
+def delete_brand_media_api_v1_brand_media__kind___name__delete(
+    *,
+    kind: models.ApiV1BrandMediaKindNameDeletePathKindParameter,
+    name: str,
+    options: RequestOptions | None = None,
+) -> DeleteBrandMediaApiV1BrandMediaKindNameDeleteResponse: ...
+```
+
 ### `client.brand.get_brand_profile_endpoint_api_v1_brand_profile_get`
 
 `GET /api/v1/brand-profile`, operation reference `/paths/~1api~1v1~1brand-profile/get`
@@ -11630,6 +11685,66 @@ credentials fail before sending. `auth_challenge_less_401` is the explicit gener
     "operation": "batches.stream_batch_status_api_v1_batches__batch_id__stream_get",
     "method": "GET",
     "path": "/api/v1/batches/{batch_id}/stream",
+    "retry_safety": "method_default",
+    "idempotency": null,
+    "retry_after_ms_header": null,
+    "should_retry_header": null,
+    "security": [
+      {
+        "HTTPBearer": []
+      }
+    ],
+    "auth_challenge_less_401": false
+  },
+  {
+    "operation": "brand.presentation_fonts_api_v1_brand_fonts_get",
+    "method": "GET",
+    "path": "/api/v1/brand-fonts",
+    "retry_safety": "method_default",
+    "idempotency": null,
+    "retry_after_ms_header": null,
+    "should_retry_header": null,
+    "security": [
+      {
+        "HTTPBearer": []
+      }
+    ],
+    "auth_challenge_less_401": false
+  },
+  {
+    "operation": "brand.list_brand_media_api_v1_brand_media_get",
+    "method": "GET",
+    "path": "/api/v1/brand-media",
+    "retry_safety": "method_default",
+    "idempotency": null,
+    "retry_after_ms_header": null,
+    "should_retry_header": null,
+    "security": [
+      {
+        "HTTPBearer": []
+      }
+    ],
+    "auth_challenge_less_401": false
+  },
+  {
+    "operation": "brand.upload_brand_media_api_v1_brand_media__kind__post",
+    "method": "POST",
+    "path": "/api/v1/brand-media/{kind}",
+    "retry_safety": "method_default",
+    "idempotency": null,
+    "retry_after_ms_header": null,
+    "should_retry_header": null,
+    "security": [
+      {
+        "HTTPBearer": []
+      }
+    ],
+    "auth_challenge_less_401": false
+  },
+  {
+    "operation": "brand.delete_brand_media_api_v1_brand_media__kind___name__delete",
+    "method": "DELETE",
+    "path": "/api/v1/brand-media/{kind}/{name}",
     "retry_safety": "method_default",
     "idempotency": null,
     "retry_after_ms_header": null,

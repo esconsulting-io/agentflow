@@ -6309,6 +6309,16 @@ export type BodyUploadBatchFileApiV1BatchesUploadPost = {
 };
 
 /**
+ * Body_upload_brand_media_api_v1_brand_media__kind__post
+ */
+export type BodyUploadBrandMediaApiV1BrandMediaKindPost = {
+    /**
+     * File
+     */
+    file: Blob | File;
+};
+
+/**
  * Body_upload_file_api_v1_files_post
  */
 export type BodyUploadFileApiV1FilesPost = {
@@ -11340,6 +11350,14 @@ export type DesignTokens = {
      * Spacing Px
      */
     spacing_px?: Array<number>;
+    /**
+     * Website Images
+     */
+    website_images?: Array<BrandLink>;
+    /**
+     * Website Samples
+     */
+    website_samples?: Array<string>;
 };
 
 /**
@@ -13836,6 +13854,28 @@ export type ExecutionFrame = {
      */
     type: 'start' | 'delta' | 'end' | 'error' | 'approval_required' | 'approval_approved' | 'approval_denied' | 'approval_timeout' | 'approval_cancelled' | 'approval_escalated' | 'approval_pending' | 'integration_action' | 'question_required' | 'question_answered' | 'question_timeout' | 'refinement';
     [key: string]: unknown;
+};
+
+/**
+ * Face
+ */
+export type Face = {
+    /**
+     * Data
+     */
+    data: string;
+    /**
+     * Family
+     */
+    family: string;
+    /**
+     * Italic
+     */
+    italic: boolean;
+    /**
+     * Weight
+     */
+    weight: number;
 };
 
 /**
@@ -41845,6 +41885,140 @@ export type StreamBatchStatusApiV1BatchesBatchIdStreamGetResponses = {
 };
 
 export type StreamBatchStatusApiV1BatchesBatchIdStreamGetResponse = StreamBatchStatusApiV1BatchesBatchIdStreamGetResponses[keyof StreamBatchStatusApiV1BatchesBatchIdStreamGetResponses];
+
+export type PresentationFontsApiV1BrandFontsGetData = {
+    body?: never;
+    path?: never;
+    query: {
+        /**
+         * Family
+         */
+        family: Array<string>;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/v1/brand-fonts';
+};
+
+export type PresentationFontsApiV1BrandFontsGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: ApiErrorBody;
+};
+
+export type PresentationFontsApiV1BrandFontsGetError = PresentationFontsApiV1BrandFontsGetErrors[keyof PresentationFontsApiV1BrandFontsGetErrors];
+
+export type PresentationFontsApiV1BrandFontsGetResponses = {
+    /**
+     * Response Presentation Fonts Api V1 Brand Fonts Get
+     *
+     * Successful Response
+     */
+    200: Array<Face>;
+};
+
+export type PresentationFontsApiV1BrandFontsGetResponse = PresentationFontsApiV1BrandFontsGetResponses[keyof PresentationFontsApiV1BrandFontsGetResponses];
+
+export type ListBrandMediaApiV1BrandMediaGetData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/v1/brand-media';
+};
+
+export type ListBrandMediaApiV1BrandMediaGetErrors = {
+    /**
+     * Validation Error
+     */
+    422: ApiErrorBody;
+};
+
+export type ListBrandMediaApiV1BrandMediaGetError = ListBrandMediaApiV1BrandMediaGetErrors[keyof ListBrandMediaApiV1BrandMediaGetErrors];
+
+export type ListBrandMediaApiV1BrandMediaGetResponses = {
+    /**
+     * Response List Brand Media Api V1 Brand Media Get
+     *
+     * Successful Response
+     */
+    200: Array<string>;
+};
+
+export type ListBrandMediaApiV1BrandMediaGetResponse = ListBrandMediaApiV1BrandMediaGetResponses[keyof ListBrandMediaApiV1BrandMediaGetResponses];
+
+export type UploadBrandMediaApiV1BrandMediaKindPostData = {
+    body: BodyUploadBrandMediaApiV1BrandMediaKindPost;
+    path: {
+        /**
+         * Kind
+         */
+        kind: 'logos' | 'photography' | 'illustrations' | 'backgrounds' | 'fonts' | 'presentations' | 'templates';
+    };
+    query?: never;
+    url: '/api/v1/brand-media/{kind}';
+};
+
+export type UploadBrandMediaApiV1BrandMediaKindPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: ApiErrorBody;
+};
+
+export type UploadBrandMediaApiV1BrandMediaKindPostError = UploadBrandMediaApiV1BrandMediaKindPostErrors[keyof UploadBrandMediaApiV1BrandMediaKindPostErrors];
+
+export type UploadBrandMediaApiV1BrandMediaKindPostResponses = {
+    /**
+     * Response Upload Brand Media Api V1 Brand Media  Kind  Post
+     *
+     * Successful Response
+     */
+    201: string;
+};
+
+export type UploadBrandMediaApiV1BrandMediaKindPostResponse = UploadBrandMediaApiV1BrandMediaKindPostResponses[keyof UploadBrandMediaApiV1BrandMediaKindPostResponses];
+
+export type DeleteBrandMediaApiV1BrandMediaKindNameDeleteData = {
+    body?: never;
+    path: {
+        /**
+         * Kind
+         */
+        kind: 'logos' | 'photography' | 'illustrations' | 'backgrounds' | 'fonts' | 'presentations' | 'templates';
+        /**
+         * Name
+         */
+        name: string;
+    };
+    query?: never;
+    url: '/api/v1/brand-media/{kind}/{name}';
+};
+
+export type DeleteBrandMediaApiV1BrandMediaKindNameDeleteErrors = {
+    /**
+     * Validation Error
+     */
+    422: ApiErrorBody;
+};
+
+export type DeleteBrandMediaApiV1BrandMediaKindNameDeleteError = DeleteBrandMediaApiV1BrandMediaKindNameDeleteErrors[keyof DeleteBrandMediaApiV1BrandMediaKindNameDeleteErrors];
+
+export type DeleteBrandMediaApiV1BrandMediaKindNameDeleteResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type DeleteBrandMediaApiV1BrandMediaKindNameDeleteResponse = DeleteBrandMediaApiV1BrandMediaKindNameDeleteResponses[keyof DeleteBrandMediaApiV1BrandMediaKindNameDeleteResponses];
 
 export type GetBrandProfileEndpointApiV1BrandProfileGetData = {
     body?: never;

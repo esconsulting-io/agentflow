@@ -11,7 +11,7 @@ from typing import Literal
 
 from agentflow.generated import models
 
-from ..._operations import OPERATION_301, OPERATION_302, OPERATION_303
+from ..._operations import OPERATION_305, OPERATION_306, OPERATION_307
 from ..._runtime.client.client import AsyncClientCore
 from ...options import RequestOptions
 from ...responses import AsyncRawResponse, Response
@@ -58,7 +58,7 @@ class AsyncDelegationEventsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_301,
+                OPERATION_305,
                 (),
                 body=body,
                 media_type=media_type,
@@ -80,7 +80,7 @@ class AsyncDelegationEventsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_302,
+                OPERATION_306,
                 (),
                 body=body,
                 media_type=media_type,
@@ -102,7 +102,7 @@ class AsyncDelegationEventsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_303,
+                OPERATION_307,
                 (),
                 body=body,
                 media_type=media_type,
@@ -132,7 +132,7 @@ class AsyncDelegationEventsWithResponse:
         Call POST /api/v1/delegation-events/cancel.
         """
         return await self._core.execute(
-            OPERATION_301,
+            OPERATION_305,
             (),
             body=body,
             media_type=media_type,
@@ -152,7 +152,7 @@ class AsyncDelegationEventsWithResponse:
         Call POST /api/v1/delegation-events/deliver.
         """
         return await self._core.execute(
-            OPERATION_302,
+            OPERATION_306,
             (),
             body=body,
             media_type=media_type,
@@ -172,7 +172,7 @@ class AsyncDelegationEventsWithResponse:
         Call POST /api/v1/delegation-events/inspect.
         """
         return await self._core.execute(
-            OPERATION_303,
+            OPERATION_307,
             (),
             body=body,
             media_type=media_type,
@@ -201,7 +201,7 @@ class AsyncDelegationEventsWithRawResponse:
         Call POST /api/v1/delegation-events/cancel.
         """
         return await self._core.execute_raw(
-            OPERATION_301,
+            OPERATION_305,
             (),
             body=body,
             media_type=media_type,
@@ -221,7 +221,7 @@ class AsyncDelegationEventsWithRawResponse:
         Call POST /api/v1/delegation-events/deliver.
         """
         return await self._core.execute_raw(
-            OPERATION_302,
+            OPERATION_306,
             (),
             body=body,
             media_type=media_type,
@@ -241,7 +241,7 @@ class AsyncDelegationEventsWithRawResponse:
         Call POST /api/v1/delegation-events/inspect.
         """
         return await self._core.execute_raw(
-            OPERATION_303,
+            OPERATION_307,
             (),
             body=body,
             media_type=media_type,
@@ -270,7 +270,7 @@ class AsyncDelegationEventsWithStreamingResponse:
         Call POST /api/v1/delegation-events/cancel.
         """
         return self._core.stream(
-            OPERATION_301,
+            OPERATION_305,
             (),
             body=body,
             media_type=media_type,
@@ -290,7 +290,7 @@ class AsyncDelegationEventsWithStreamingResponse:
         Call POST /api/v1/delegation-events/deliver.
         """
         return self._core.stream(
-            OPERATION_302,
+            OPERATION_306,
             (),
             body=body,
             media_type=media_type,
@@ -310,7 +310,7 @@ class AsyncDelegationEventsWithStreamingResponse:
         Call POST /api/v1/delegation-events/inspect.
         """
         return self._core.stream(
-            OPERATION_303,
+            OPERATION_307,
             (),
             body=body,
             media_type=media_type,
