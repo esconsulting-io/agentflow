@@ -575,7 +575,7 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
 .candidate-details-body { min-block-size: 0; min-inline-size: 0; block-size: 100%; inline-size: 100%; overflow: auto; }
 .answer-review-body { display: flex; flex-direction: column; flex: 1; min-block-size: 0; min-inline-size: 0; }
 .evaluation-results-page { min-block-size: 0; block-size: 100%; overflow: auto; }
-.result-line { display: flex; flex-wrap: wrap; gap: var(--acorn-space-sm); align-items: center; }
+.result-line { display: flex; flex-wrap: wrap; gap: var(--acorn-space-2); align-items: center; }
 @media (max-width: 600px) {
   .run-title-actions { max-inline-size: 60vw; }
 }

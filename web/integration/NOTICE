@@ -1,0 +1,8 @@
+Acorn AI UI
+Copyright 2026 ES Consulting
+
+The conversation integration originated in Acorn AI UI and was adapted for AgentFlow Workspace.
+This package is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This package bundles third-party software that keeps its own license; see THIRD_PARTY_NOTICES.txt.
+Optional map geography data is distributed separately in @es-agentflow/acorn-ui-map-geography.

@@ -13,7 +13,7 @@ async function preview(page:Page){
 async function collapsed(group:Locator,text:string|RegExp){
  await expect(group).toBeVisible();await expect(group).not.toHaveAttribute('open');
  await expect(group).toHaveAttribute('variant','section');await expect(group).toHaveAttribute('summary-width','full');
- await expect(group).toHaveAttribute('indicator-placement','trailing');await expect(group).toHaveAttribute('content-gap','--acorn-space-sm');
+ await expect(group).toHaveAttribute('indicator-placement','trailing');await expect(group).toHaveAttribute('content-gap','--acorn-space-2');
  await expect(group.locator(':scope > [slot="trailing"]')).toContainText(text);
  expect(await group.evaluate(e=>getComputedStyle(e.shadowRoot!.querySelector('summary')!).padding)).toBe('16px');
 }
@@ -222,7 +222,7 @@ test('settings/knowledge-base options use compact disclosures and retain nested 
  async function compactCollapsed(group:Locator,text:string){
   await expect(group).toBeVisible();await expect(group).not.toHaveAttribute('open');
   await expect(group).toHaveAttribute('size','sm');await expect(group).toHaveAttribute('content-alignment','edge');
-  await expect(group).toHaveAttribute('content-gap','--acorn-space-sm');
+  await expect(group).toHaveAttribute('content-gap','--acorn-space-2');
   await expect(group.locator(':scope > [slot="trailing"]')).toContainText(text);
  }
  const appearance=panel.locator('acorn-disclosure[label="Appearance settings"]'),advanced=panel.locator('acorn-disclosure[label="Ingestion and indexing settings"]');

@@ -59,5 +59,5 @@ const tokenBreakdown = computed(() => {
 </template>
 
 <style scoped>
-.evaluation-candidate-errors { margin: 0; padding-inline-start: var(--acorn-space-md); }
+.evaluation-candidate-errors { margin: 0; padding-inline-start: var(--acorn-space-4); }
 </style>

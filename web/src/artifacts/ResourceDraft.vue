@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { GuardrailDefinition, KnowledgeBaseDefinition } from './renderers';
 import DraftHeader from './DraftHeader.vue';
-import type { ChatArtifactRendererContext, ChatRepository } from '@es-agentflow/acorn-ui-agentflow';
+import type { ChatArtifactRendererContext, ChatRepository } from '../../integration/dist/index.js';
 import { computed, nextTick, ref, watch } from 'vue';
 import {
   AcornBadge, AcornButton, AcornLoadingIndicator, AcornForm, AcornSelect, AcornFormField, AcornInlineAlert,
@@ -168,7 +168,7 @@ function save() {
       :status="status" :editable="editable" :busy="busy" :editing="mode === 'edit'"
       @edit="changeMode('edit')" @cancel="changeMode('review')" @save="form?.requestSubmit()"
       @create="submit({kind:'create'})" @discard="submit({kind:'discard'})" />
-    <AcornInlineAlert v-if="error" tone="critical" announcement="assertive"><div data-acorn-inline-alert-message><p>{{ error }}</p></div></AcornInlineAlert>
+    <AcornInlineAlert v-if="error" tone="danger" announcement="assertive"><div data-acorn-inline-alert-message><p>{{ error }}</p></div></AcornInlineAlert>
     <AcornForm v-if="editable && mode === 'edit'" layout="vertical" control-size="md">
       <form ref="form" @submit.prevent="save">
         <AcornStack>
@@ -207,14 +207,14 @@ function save() {
       <AcornHeading v-if="name !== title" size="lg"><h3>{{ name }}</h3></AcornHeading>
       <AcornText v-if="definition.description" tone="secondary"><p>{{ definition.description }}</p></AcornText>
       <template v-if="knowledgeBase">
-        <AcornStack v-if="source?.type === 'website'" gap="--acorn-space-sm">
+        <AcornStack v-if="source?.type === 'website'" gap="sm">
           <AcornHeading size="md"><h3>Website</h3></AcornHeading>
           <AcornButton v-if="validWebsite(source.url)" variant="link" size="sm">
             <a :href="source.url" target="_blank" rel="noopener noreferrer">{{ source.url.replace(/^https:\/\//i, '') }}</a>
           </AcornButton>
           <AcornText v-else><p>Edit the draft to add a valid HTTP or HTTPS address without credentials.</p></AcornText>
         </AcornStack>
-        <AcornStack v-else gap="--acorn-space-sm">
+        <AcornStack v-else gap="sm">
           <AcornHeading size="md"><h3>Source files</h3></AcornHeading>
           <AcornLoadingIndicator v-if="!sourceFiles.length" aria-label="Loading source files" />
           <AcornText v-for="(file, index) in sourceFiles" :key="index"><p>{{ file ?? 'File unavailable. Reopen the draft to retry.' }}</p></AcornText>
@@ -225,7 +225,7 @@ function save() {
               <div><dt>Page limit</dt><dd>{{ source.max_crawl_pages }}</dd></div>
               <div><dt>Crawl depth</dt><dd>{{ source.max_crawl_depth }}</dd></div>
             </template>
-            <div v-if="knowledgeBase.tags.length"><dt>Tags</dt><dd><AcornStack direction="inline" gap="--acorn-space-xs">
+            <div v-if="knowledgeBase.tags.length"><dt>Tags</dt><dd><AcornStack direction="inline" gap="xs">
               <AcornBadge v-for="(tag, i) in knowledgeBase.tags" :key="i" size="sm" overflow="wrap">{{ tag }}</AcornBadge>
             </AcornStack></dd></div>
           </dl>
@@ -257,11 +257,11 @@ function save() {
           <AcornHeading size="md"><h3>Replacement message</h3></AcornHeading>
           <AcornText><p class="instructions">{{ guardrail.replacement_message }}</p></AcornText>
         </AcornStack>
-        <AcornDisclosure open label="Policy" content-gap="--acorn-space-sm" content-alignment="edge" size="sm">
+        <AcornDisclosure open label="Policy" content-gap="--acorn-space-2" content-alignment="edge" size="sm">
           <AcornText><p class="instructions">{{ guardrail.policy }}</p></AcornText>
         </AcornDisclosure>
       </template>
-      <AcornDisclosure v-else-if="agent" label="Full definition"  content-gap="--acorn-space-sm" content-alignment="edge" size="sm">
+      <AcornDisclosure v-else-if="agent" label="Full definition"  content-gap="--acorn-space-2" content-alignment="edge" size="sm">
         <AcornCodeViewer :content="JSON.stringify(definition, null, 2)" language="json" label="Agent definition" wrap :line-numbers="false" />
       </AcornDisclosure>
     </template>
@@ -271,6 +271,6 @@ function save() {
 <style scoped>
 .limits > * { flex: 1 1 8rem; }
 .resource-draft { overflow-wrap: anywhere; }
-.section { --acorn-stack-gap: var(--acorn-space-sm); }
+.section { --acorn-stack-gap: var(--acorn-space-2); }
 .instructions { white-space: pre-wrap; }
 </style>

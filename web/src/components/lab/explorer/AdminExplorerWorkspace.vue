@@ -491,7 +491,7 @@ holdStartupWhile(() => access.value === "loading" || (access.value === "ready" &
       <main class="lab-main" aria-label="Explorer">
         <AgentLabLayout active-page="explorer" main-content-scroll="none" :menu-open="menuOpen" :link="path => retainScope(path, route.search)"
           @navigate="navigateLink" @open-navigation="$emit('open-navigation', $event)">
-            <AcornMainContent ref="catalog" class="explorer-catalog" variant="constrained" :data-composition-type="routedViews.explorer.type">
+            <AcornMainContent ref="catalog" class="explorer-catalog" width="constrained" :data-composition-type="routedViews.explorer.type">
               <AcornCollection id="explorer-title" ref="collectionElement" :value="collection"
                 @collection-query-request="changeQuery" @collection-clear-request="clearFilters"
                 @collection-filter-change-request="requestFilters" @collection-action-request="resultAction"

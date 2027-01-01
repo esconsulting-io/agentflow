@@ -38,6 +38,6 @@ async function remove(id: string) {
   </AcornStack></section>
 </template>
 <style scoped>
-.mention-choice-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--acorn-space-sm); }
-.mention-choice-actions { display: flex; flex-wrap: wrap; gap: var(--acorn-space-xs); }
+.mention-choice-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--acorn-space-2); }
+.mention-choice-actions { display: flex; flex-wrap: wrap; gap: var(--acorn-space-1); }
 </style>

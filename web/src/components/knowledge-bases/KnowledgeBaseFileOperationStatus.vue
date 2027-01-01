@@ -23,4 +23,4 @@ const entries=computed(()=>{
   </article>
  </AcornStack></section></AcornBox>
 </template>
-<style scoped>.kb-file-operation{display:flex;align-items:center;flex-wrap:wrap;gap:var(--acorn-space-sm)}.kb-file-operation p{overflow-wrap:anywhere}</style>
+<style scoped>.kb-file-operation{display:flex;align-items:center;flex-wrap:wrap;gap:var(--acorn-space-2)}.kb-file-operation p{overflow-wrap:anywhere}</style>

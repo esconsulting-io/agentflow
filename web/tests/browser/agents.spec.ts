@@ -110,29 +110,41 @@ test("work-area variants own collection and resource headers", async ({ page }) 
   await expect(page.locator('.agents-main acorn-surface-header:visible')).toHaveCount(1);
   await expect(page.getByRole('heading', { name: 'Agent Settings', exact: true })).toBeVisible();
 });
-test("shared gray navigation hover retains the current page's filled selection", async ({ page }) => {
+test("shared navigation hover retains the current page's filled selection", async ({ page }) => {
   await ready(page);
   await page.getByRole('button', { name: 'Expand navigation', exact: true }).click();
   const primary = page.getByRole('navigation', { name: 'Product areas', exact: true });
   const section = page.getByRole('navigation', { name: 'Area pages', exact: true });
+  const palette = await primary.evaluate(node => {
+    const color = (name: string) => {
+      const sample = document.createElement('span');
+      sample.style.backgroundColor = 'var(--acorn-' + name + ')';
+      node.append(sample);
+      const value = getComputedStyle(sample).backgroundColor;
+      sample.remove();
+      return value;
+    };
+    return { muted: color('fg-muted'), hover: color('state-hover'), text: color('fg'), selected: color('state-selected'), border: color('border') };
+  });
+  expect(palette.selected).not.toEqual(palette.hover);
   for (const nav of [primary, section]) {
     const current = nav.locator('li a[aria-current="page"]').first();
     const other = nav.locator('li a:not([aria-current="page"])').first();
     await page.mouse.move(1300, 800);
-    await expect(other).toHaveCSS('color', 'rgb(112, 112, 112)');
+    await expect(other).toHaveCSS('color', palette.muted);
     await other.hover();
-    await expect(other).toHaveCSS('background-color', 'rgb(243, 243, 243)');
-    await expect(other).toHaveCSS('color', 'rgb(22, 22, 22)');
+    await expect(other).toHaveCSS('background-color', palette.hover);
+    await expect(other).toHaveCSS('color', palette.text);
     await current.hover();
-    await expect(current).toHaveCSS('background-color', 'rgb(255, 255, 255)');
-    await expect(current).toHaveCSS('border-color', 'rgb(218, 218, 218)');
-    await expect(current).toHaveCSS('color', 'rgb(22, 22, 22)');
+    await expect(current).toHaveCSS('background-color', palette.selected);
+    await expect(current).toHaveCSS('border-color', palette.border);
+    await expect(current).toHaveCSS('color', palette.text);
     await expect(current).toHaveCSS('font-weight', '500');
     await current.press('Tab');await page.keyboard.press('Shift+Tab');
     await expect(current).toBeFocused();
     await expect(current).toHaveCSS('text-decoration-line', 'none');
-    await expect(current).not.toHaveCSS('background-color', 'rgb(255, 255, 255)');
-    await expect(current).toHaveCSS('border-color', 'rgb(218, 218, 218)');
+    await expect(current).not.toHaveCSS('background-color', palette.selected);
+    await expect(current).toHaveCSS('border-color', palette.border);
     await expect(current).toHaveCSS('font-weight', '500');
   }
 });
@@ -309,10 +321,17 @@ test("agent rows show the shared clickable treatment without changing switch beh
   const header = page.getByRole("columnheader", { name: "Description", exact: true }),sort = header.getByRole("button");
   await expect(sort).toHaveCSS("padding", "0px");
   expect(await sort.evaluate(node => getComputedStyle(node).color)).toBe(await header.evaluate(node => getComputedStyle(node).color));
-  const secondary = await header.evaluate(node => { const probe=document.createElement('span');probe.style.color='var(--acorn-app-secondary-foreground)';node.append(probe);const color=getComputedStyle(probe).color;probe.remove();return color; });
+  const secondary = await header.evaluate(node => { const probe=document.createElement('span');probe.style.color='var(--acorn-fg-muted)';node.append(probe);const color=getComputedStyle(probe).color;probe.remove();return color; });
   await expect(header).toHaveCSS("color", secondary);
   expect(await identity.evaluate(node => getComputedStyle(node).color)).not.toBe(await header.evaluate(node => getComputedStyle(node).color));
-  expect(await header.evaluate(node => getComputedStyle(node).backgroundColor)).toBe(await page.getByRole("table", { name: "Agents", exact: true }).evaluate(node => getComputedStyle(node).backgroundColor));
+  expect(await header.evaluate(node => getComputedStyle(node).backgroundColor)).toBe(await header.evaluate(node => {
+    const sample = document.createElement("span");
+    sample.style.backgroundColor = "var(--acorn-bg-subtle)";
+    node.append(sample);
+    const color = getComputedStyle(sample).backgroundColor;
+    sample.remove();
+    return color;
+  }));
   await page.mouse.move(0, 0);
   const restingHeader = await sort.evaluate(node => getComputedStyle(node).color);
   await sort.hover({ position: { x: 2, y: 2 } });expect(await sort.evaluate(node => getComputedStyle(node).color)).not.toBe(restingHeader);
@@ -366,7 +385,7 @@ test("local/config.agents.breadcrumb and heading retain their Acorn type scales"
     return { link: values(linkText), heading: values(heading) };
   });
   expect(metrics.link).toEqual({ fontSize: "14px", lineHeight: "20px" });
-  expect(metrics.heading).toEqual({ fontSize: "13px", lineHeight: "18px" });
+  expect(metrics.heading).toEqual({ fontSize: "14px", lineHeight: "20px" });
   await page.setViewportSize({ width: 320, height: 568 });
   await expect(breadcrumb.getByText("Agents", { exact: true })).toBeVisible();
   await expect(page.locator("#agents-page-heading")).toBeVisible();

@@ -63,7 +63,7 @@ watchEffect(onCleanup => {
 <template>
   <section aria-label="Artifact example" :data-preview-chrome="type.display_mode === 'inline' ? 'content' : 'panel'">
     <AcornText v-if="!sample && data == null" size="sm"><p>No example content is registered for this artifact type.</p></AcornText>
-    <AcornInlineAlert v-else-if="validation" tone="critical" announcement="assertive">
+    <AcornInlineAlert v-else-if="validation" tone="danger" announcement="assertive">
       <div data-acorn-inline-alert-message><p>{{ validation }}</p></div>
     </AcornInlineAlert>
     <AcornReportCard v-else-if="chartCardTitle" variant="chart">

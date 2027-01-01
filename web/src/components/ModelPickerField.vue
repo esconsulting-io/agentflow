@@ -69,7 +69,7 @@ function choose(event: CustomEvent<ModelPickerChangeRequestDetail>) {
 
 <style scoped>
 .picker-description {
-  margin-block-start: var(--acorn-space-xs);
+  margin-block-start: var(--acorn-space-1);
   overflow-wrap: anywhere;
 }
 </style>

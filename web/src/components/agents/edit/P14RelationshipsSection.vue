@@ -187,7 +187,7 @@ watch(() => workspace.cancelNotice.value, async notice => {
           <!-- Undo is a parent write, so it is offered only where parents can be changed: in Edit. -->
           <AcornButton v-if="canChange && state.notice.undo" variant="secondary" size="sm"><button type="button" data-p14-undo :disabled="state.pending" @click="act(() => undo(detail.id))">Undo</button></AcornButton>
         </div>
-        <AcornInlineAlert v-else-if="failed && !state.pending" :key="`${failed.kind}:${failed.text}`" :tone="failed.kind === 'unconfirmed' ? 'warning' : 'critical'" announcement="assertive">
+        <AcornInlineAlert v-else-if="failed && !state.pending" :key="`${failed.kind}:${failed.text}`" :tone="failed.kind === 'unconfirmed' ? 'warning' : 'danger'" announcement="assertive">
           <div data-acorn-inline-alert-message><p>{{ failed.text }}</p></div>
           <div v-if="permitted && (failed.kind === 'unconfirmed' || failed.kind === 'unread' || (failed.retry && editable))" data-acorn-inline-alert-actions><AcornButton variant="secondary" size="sm">
             <button v-if="failed.kind === 'unconfirmed'" type="button" :disabled="failed.busy" @click="act(() => read(detail.id))">Check saved parent agents</button>
@@ -204,5 +204,5 @@ watch(() => workspace.cancelNotice.value, async notice => {
 
 <style scoped>
 /* Arrangement only: a message is one row (mark, text, action) that wraps on a narrow page, and wraps on a narrow page. */
-.p14-note { display: flex; flex-wrap: wrap; align-items: center; gap: var(--acorn-space-sm); min-inline-size: 0; }
+.p14-note { display: flex; flex-wrap: wrap; align-items: center; gap: var(--acorn-space-2); min-inline-size: 0; }
 </style>

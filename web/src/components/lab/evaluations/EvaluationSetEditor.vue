@@ -724,14 +724,14 @@ async function accept() {
   <AcornContentSection v-if="saveNotice" body-surface="plain">
     <AcornText size="sm" role="status"><p>{{ saveNotice }}</p></AcornText>
   </AcornContentSection>
-  <AcornInlineAlert v-if="set && error" tone="critical" announcement="polite">
+  <AcornInlineAlert v-if="set && error" tone="danger" announcement="polite">
     <div data-acorn-inline-alert-message><p>{{ error }}</p></div>
   </AcornInlineAlert>
   <EvaluationQuestionCollection v-if="set" ref="questionCollection" :questions="value.questions"
     :environment="value.eval_environment" :editable="editable && !set.questions[0]?.turns[0]?.reviewed_turn_count" :disabled="fieldsLocked"
     @open="openQuestion" @add="addQuestion" @add-follow-up="addFollowUp" @import="openImport">
     <template v-if="!set.questions[0]?.turns[0]?.reviewed_turn_count" #settings>
-      <AcornStack gap="--acorn-space-sm" role="group" aria-label="Evaluation environment settings">
+      <AcornStack gap="sm" role="group" aria-label="Evaluation environment settings">
         <AcornForm v-if="editable" layout="vertical" control-size="md">
           <form :id="formId" @submit.prevent="save">
             <EvaluationEnvironmentPicker v-model="environment" label="Question set environment"
@@ -772,7 +772,7 @@ async function accept() {
                 :readonly="!editable || !!recovery" :disabled="busy">
             </AcornFormField></AcornInput>
           </Teleport>
-          <AcornStack v-if="editable && catalogCreation" gap="--acorn-space-sm" role="group" aria-label="Evaluation environment settings">
+          <AcornStack v-if="editable && catalogCreation" gap="sm" role="group" aria-label="Evaluation environment settings">
             <AcornCheckbox v-if="value.questions.length > 1 && !value.questions.some(item => item.turns[0]?.review_split)">
               <label><input v-model="reserveForTesting" type="checkbox" :disabled="fieldsLocked">Set aside {{ holdoutCount }} random {{ holdoutCount === 1 ? 'question' : 'questions' }} for independent testing</label>
             </AcornCheckbox>
@@ -799,7 +799,7 @@ async function accept() {
           ref="questionCollection" :questions="value.questions" :environment="value.eval_environment"
           :editable="editable" :disabled="fieldsLocked || uploading" :first-question-action="catalogCreation" :heading-size="catalogCreation ? 'md' : undefined"
           draft @open="(index, _, opener) => openDraftQuestion(index, opener)" @add="openDraftQuestion(null, $event)" />
-        <AcornInlineAlert v-if="initialDraft && (error || generatedDraftError)" tone="critical">
+        <AcornInlineAlert v-if="initialDraft && (error || generatedDraftError)" tone="danger">
           <div data-acorn-inline-alert-message><p>{{ error || generatedDraftError }}</p></div>
         </AcornInlineAlert>
         <AcornText v-else-if="error" size="sm" role="alert"><p>{{ error }}</p></AcornText>
@@ -819,7 +819,7 @@ async function accept() {
       <AcornForm v-if="draftEdit" layout="vertical" control-size="md">
         <form :id="draftQuestionFormId" @submit.prevent="applyDraftQuestion">
           <AcornStack>
-            <AcornStack v-for="(turn, index) in draftEdit.question.turns" :key="index" gap="--acorn-space-sm">
+            <AcornStack v-for="(turn, index) in draftEdit.question.turns" :key="index" gap="sm">
               <AcornTextArea>
                 <AcornFormField :label="index === 0 ? 'Question' : `Follow-up ${index}`" :error-message="draftTurnLengthError(turn.question)">
                   <textarea v-model="turn.question" rows="3" required :readonly="!editable || fieldsLocked"
@@ -836,7 +836,7 @@ async function accept() {
                 <button type="button" @click="draftEdit.question.turns.splice(index, 1)">Remove follow-up {{ index }}</button>
               </AcornButton>
             </AcornStack>
-            <AcornDisclosure v-if="catalogCreation" label="Question settings" content-gap="--acorn-space-md">
+            <AcornDisclosure v-if="catalogCreation" label="Question settings" content-gap="--acorn-space-4">
               <EvaluationEnvironmentPicker :model-value="draftEdit.question.eval_environment ?? ''" label="Question environment"
                 :choices="environmentChoices(draftEdit.question.eval_environment, value.eval_environment ? 'Use question set environment' : 'No environment')"
                 :disabled="fieldsLocked" :loading="environmentLoading" :failed="environmentError" :retry="loadEnvironments"
@@ -845,7 +845,7 @@ async function accept() {
                 :editable="editable" :busy="fieldsLocked" :agent-id="agentId" @update="draftEdit.question = $event"
                 @invalid="draftMockPending = $event" />
             </AcornDisclosure>
-            <AcornInlineAlert v-if="draftToolConflict" tone="critical">
+            <AcornInlineAlert v-if="draftToolConflict" tone="danger">
               <div data-acorn-inline-alert-message><p>Required and forbidden tool names must be distinct. Check the tool expectations for this question.</p></div>
             </AcornInlineAlert>
             <div v-if="editable && !fieldsLocked" class="eval-actions">
@@ -877,7 +877,7 @@ async function accept() {
     </AcornStack>
   </Teleport>
   <Teleport v-if="set && actionsTarget" :to="actionsTarget">
-    <AcornStack direction="inline" gap="--acorn-space-sm">
+    <AcornStack direction="inline" gap="sm">
       <AcornMenu label="Question set actions" placement="bottom-end" @menu-select="selectRecordAction">
         <AcornButton variant="secondary" size="sm">
           <button ref="actionsButton" type="button" data-acorn-menu-trigger aria-label="More actions" :aria-description="deleteDisabledReason">
@@ -983,5 +983,5 @@ async function accept() {
   max-inline-size: min(100%, 9.375rem);
 }
 
-.eval-actions { display: flex; flex-wrap: wrap; gap: var(--acorn-space-sm); }
+.eval-actions { display: flex; flex-wrap: wrap; gap: var(--acorn-space-2); }
 </style>

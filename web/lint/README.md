@@ -1,6 +1,6 @@
 # Acorn design lint
 
-The app pins `@es-agentflow/acorn-ui-lint` at the same published **0.87.36** release as the runtime packages and enables its complete recommended ESLint and Stylelint configurations. This includes `acorn/supporting-copy-has-an-anchor` and `acorn/metadata-matches-header-scope`. The shared package owns its rule implementation and rule fixtures. The app keeps its stricter geometry, palette, interaction-state, inline-style and icon policies in the two root configs.
+The app pins `@es-agentflow/acorn-ui-lint` at the same published release as the runtime packages. Standalone uses the strict ESLint and Stylelint presets, including `acorn/supporting-copy-has-an-anchor` and `acorn/metadata-matches-header-scope`. It adds geometry, palette, interaction, inline style and icon policies in the root configs. The Workspace integration shares the strict ESLint preset. Its embedded components own their own styling, including sent attachments. The library runs Acorn's recommended Stylelint rules through `integration/stylelint.config.mjs`.
 
 Install the lint package using the [app setup steps](../README.md#run-locally). The [lint package record](../docs/workflows/acorn-lint-candidate.json) records its release revision and registry integrity.
 

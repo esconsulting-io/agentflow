@@ -165,6 +165,6 @@ defineExpose({ focusHeading: () => heading.value?.focus({ preventScroll: true })
 .kb-recovery-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--acorn-space-sm);
+  gap: var(--acorn-space-2);
 }
 </style>

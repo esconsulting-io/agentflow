@@ -71,6 +71,6 @@ const unavailableRows = computed<ModelAccessTableRow[]>(() => props.state.unsupp
  display: grid;
  grid-template-columns: minmax(0, 1fr) auto;
  align-items: center;
- gap: var(--acorn-space-md);
+ gap: var(--acorn-space-4);
 }
 </style>

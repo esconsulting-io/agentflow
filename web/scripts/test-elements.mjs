@@ -3,10 +3,9 @@ import { createRequire } from "node:module";
 import { cp, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { build, preview } from "vite";
 import { chromium, expect } from "@playwright/test";
-import { agentFlowConversationAssets } from "@es-agentflow/acorn-ui-agentflow/vite";
 import { checkParity } from "./test-element-parity.mjs";
 
 const web = fileURLToPath(new URL("..", import.meta.url));
@@ -35,6 +34,8 @@ try {
   `);
   await cp(join(web, ".npmrc"), join(root, ".npmrc"));
   const dependencies = { ...pkg.peerDependencies, [pkg.name]: "file:" + file };
+  for (const name of Object.keys(pkg.peerDependenciesMeta)) delete dependencies[name];
+  const geography = "@es-agentflow/acorn-ui-map-geography";
   for (const framework of ["react", "react-dom", "vue"]) {
     expect(pkg.peerDependencies).not.toHaveProperty(framework);
     expect(pkg.dependencies).not.toHaveProperty(framework);
@@ -52,9 +53,37 @@ try {
   async function run(host, entry) {
     console.log("Testing " + host);
     await writeFile(join(root, "index.html"), html.replace("/main.ts", "/" + entry));
+    const bindings = host === "Vanilla" ? "" :
+      `export { AgentFlowConversation } from "@es-agentflow/workspace/${host.toLowerCase()}/conversation";`;
+    await writeFile(join(root, "conversation.ts"), `
+      export { createSdkChatRepository, type ChatRepository } from "@es-agentflow/workspace/conversation";
+      ${bindings}
+    `);
     execFileSync(join(web, "node_modules/.bin/tsc"), ["--noEmit", "--strict", "--target", "ES2022", "--module", "esnext",
       "--moduleResolution", "bundler", "--jsx", "react-jsx", "--allowJs", "--skipLibCheck",
-      "--noUncheckedSideEffectImports", "false", entry], { cwd: root, stdio: "inherit" });
+      "--noUncheckedSideEffectImports", "false", entry, "conversation.ts"], { cwd: root, stdio: "inherit" });
+    const plugin = join(root, host + "-assets.mjs");
+    await writeFile(plugin, 'export { agentFlowConversationAssets } from "@es-agentflow/workspace/vite";');
+    const { agentFlowConversationAssets } = await import(pathToFileURL(plugin).href);
+    const view = host === "Vanilla" ? "" : `
+      import { AgentFlowConversation } from "@es-agentflow/workspace/${host.toLowerCase()}/conversation";
+      assert.ok(AgentFlowConversation);
+    `;
+    execFileSync(process.execPath, ["--input-type=module", "-e", `
+      import assert from "node:assert/strict";
+      import { createSdkChatRepository } from "@es-agentflow/workspace/conversation";
+      import { createRequire } from "node:module";
+      assert.equal(typeof createSdkChatRepository, "function");
+      const fromWorkspace = createRequire(import.meta.resolve("@es-agentflow/workspace/package.json"));
+      const fromHost = createRequire(import.meta.url);
+      for (const peer of ["@es-agentflow/sdk", "@es-agentflow/acorn-ui-core/package.json",
+        "@es-agentflow/acorn-ui-elements/package.json", "@es-agentflow/acorn-ui-tokens/package.json"]) {
+        assert.equal(fromWorkspace.resolve(peer), fromHost.resolve(peer));
+      }
+      fromWorkspace.resolve("@es-agentflow/workspace/conversation/styles.css");
+      fromWorkspace.resolve("@es-agentflow/workspace/map-geography-manifest.json");
+      ${view}
+    `], { cwd: root, stdio: "inherit" });
     const config = { root, configFile: false, logLevel: "error", plugins: [agentFlowConversationAssets(), {
       name: "check-host-isolation",
       generateBundle() {
@@ -64,6 +93,9 @@ try {
       },
     }] };
     await build(config);
+    const assets = await readdir(join(root, "dist"));
+    expect(assets).toContain("acorn-pdf");
+    expect(assets.includes("map-geography")).toBe(Boolean(dependencies[geography]));
     server = await preview({ ...config, preview: { host: "127.0.0.1", port: 0 } });
     if (host === "Vanilla") await checkParity(browser, server.resolvedUrls.local[0]);
     if (!process.argv.includes("--parity-only")) await checkHost(server.resolvedUrls.local[0], host);
@@ -81,15 +113,17 @@ try {
       expect(packages.filter(path => path.startsWith(name.replace("/", "+") + "@"))).toEqual([]);
     }
   }
-  await absent(["react", "react-dom", "vue", "@vue/runtime-dom", "@vue/runtime-core", "@es-agentflow/acorn-ui-vue"]);
+  await absent(["react", "react-dom", "vue", "@vue/runtime-dom", "@vue/runtime-core", "@es-agentflow/acorn-ui-vue", "@es-agentflow/acorn-ui-react", geography]);
   await run("Vanilla", "test-host.js");
   if (!process.argv.includes("--parity-only")) {
-    const react = ["react", "react-dom", "@types/react", "@types/react-dom"];
+    const react = ["@es-agentflow/acorn-ui-react", "react", "react-dom", "@types/react", "@types/react-dom"];
     for (const name of react) dependencies[name] = app.devDependencies[name];
     await install();
     await absent(["vue", "@vue/runtime-dom", "@vue/runtime-core", "@es-agentflow/acorn-ui-vue"]);
     await run("React", "react-main.ts");
     for (const name of react) delete dependencies[name];
+    dependencies["@es-agentflow/acorn-ui-vue"] = app.dependencies["@es-agentflow/acorn-ui-vue"];
+    if (app.dependencies[geography]) dependencies[geography] = app.dependencies[geography];
     dependencies.vue = app.dependencies.vue;
     await install();
     await absent(["react", "react-dom"]);

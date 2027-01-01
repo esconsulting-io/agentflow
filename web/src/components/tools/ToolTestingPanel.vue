@@ -136,7 +136,7 @@ defineExpose({ busy, focusHeading: () => testHeading.value?.focus({ preventScrol
   <AcornPanel :label="`Test ${props.tool.name}`" dismiss-action="close" dismiss-label="Close tool test" dismiss-icon-only @panel-dismiss-request="!busy && emit('close')">
     <AcornHeading slot="header" size="sm"><h3 ref="testHeading" tabindex="-1">Test {{ props.tool.name }}</h3></AcornHeading>
     <AcornBox inset="md">
-      <AcornStack gap="--acorn-space-lg">
+      <AcornStack gap="lg">
         <AcornContentSection>
           <AcornHeading slot="heading" size="sm"><h4>Agent Used for Test</h4></AcornHeading>
           <AcornBadge v-if="target" data-agent-identity>{{ agentName }}</AcornBadge>
@@ -153,9 +153,9 @@ defineExpose({ busy, focusHeading: () => testHeading.value?.focus({ preventScrol
                 </div>
                 <div data-acorn-tabs-panels class="tool-input-panels">
                   <section data-acorn-tabs-panel="fields">
-                    <AcornStack gap="--acorn-space-sm">
+                    <AcornStack gap="sm">
                       <AcornInlineAlert v-if="unsyncedJson" tone="info"><div data-acorn-inline-alert-message><p>The JSON tab has edits that are not reflected in these fields.</p></div></AcornInlineAlert>
-                      <AcornInlineAlert v-if="inputLoadError" tone="critical" announcement="assertive"><div data-acorn-inline-alert-message role="alert"><p>{{ inputLoadError }}</p></div></AcornInlineAlert>
+                      <AcornInlineAlert v-if="inputLoadError" tone="danger" announcement="assertive"><div data-acorn-inline-alert-message role="alert"><p>{{ inputLoadError }}</p></div></AcornInlineAlert>
                       <template v-else-if="inputsLoading"><AcornLoadingIndicator aria-hidden="true" /><AcornText size="sm" role="status"><p>Loading tool inputs…</p></AcornText></template>
                       <fieldset v-else-if="inputsReady && fields.length" class="tool-test-fields" :disabled="locked" aria-label="Tool test arguments">
                         <AcornConfigurationForm :configuration="configuration" mode="edit" layout="wide" :field-errors="fieldErrors" @configuration-change="change" />
@@ -179,7 +179,7 @@ defineExpose({ busy, focusHeading: () => testHeading.value?.focus({ preventScrol
         <AcornContentSection>
           <AcornHeading slot="heading" size="sm"><h4>Result</h4></AcornHeading>
           <AcornInlineAlert v-if="outcomeUnknown" tone="warning" announcement="assertive"><div data-acorn-inline-alert-message><p>The tool execution outcome remains unknown. No execution receipt is available to verify it. This run can’t be retried.</p></div></AcornInlineAlert>
-          <AcornInlineAlert v-else-if="error" tone="critical" announcement="assertive">
+          <AcornInlineAlert v-else-if="error" tone="danger" announcement="assertive">
             <div data-acorn-inline-alert-message><p>The tool failed to run: {{ error }} Your inputs are still available.</p></div>
             <div data-acorn-inline-alert-actions><AcornButton variant="secondary" size="sm"><button ref="retryButton" type="submit" form="tool-test-form" :disabled="!canRun">Run test again</button></AcornButton></div>
           </AcornInlineAlert>
@@ -199,6 +199,6 @@ defineExpose({ busy, focusHeading: () => testHeading.value?.focus({ preventScrol
 </template>
 
 <style scoped>
-.tool-input-panels { padding-block-start: var(--acorn-space-sm); }
+.tool-input-panels { padding-block-start: var(--acorn-space-2); }
 .tool-test-fields { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
 </style>

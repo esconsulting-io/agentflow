@@ -91,7 +91,7 @@ defineExpose({requestWorkspaceLeave,requiresLeaveGuard:footerVisible,contextBloc
 holdStartupWhile(() => state.value.phase === "loading");
 </script>
 <template>
- <SettingsFormPage variant="constrained" :page="{ title, headingId }">
+ <SettingsFormPage width="constrained" :page="{ title, headingId }">
   <ConfigurationForm class="settings-field-layout" label="About You" autocomplete="off"
     :loading="state.phase === 'loading' ? 'Loading your personal context…' : undefined" :error="state.message">
    <AcornContentSection v-if="state.baseline" body-surface="framed">

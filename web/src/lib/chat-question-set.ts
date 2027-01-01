@@ -1,2 +1,2 @@
-export { questionSetArtifactType, questionSetRequest, questionSetPrompt, questionSetLinkKey, questionSetCreateKey, readQuestionSetSaveReceipt, questionSetDigest, findRecoveredQuestionSet, projectQuestionSetDraft } from '@es-agentflow/acorn-ui-agentflow/conversation';
-export type { QuestionSetChatLink, ChatQuestionSetContext, QuestionSetSaveReceipt } from '@es-agentflow/acorn-ui-agentflow/conversation';
+export { questionSetArtifactType, questionSetRequest, questionSetPrompt, questionSetLinkKey, questionSetCreateKey, readQuestionSetSaveReceipt, questionSetDigest, findRecoveredQuestionSet, projectQuestionSetDraft } from '../../integration/dist/conversation.js';
+export type { QuestionSetChatLink, ChatQuestionSetContext, QuestionSetSaveReceipt } from '../../integration/dist/conversation.js';

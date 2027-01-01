@@ -827,7 +827,7 @@ test("p17/a delete in flight is a status with a spinner on its button; a refusal
   held.release();
   // Refused: critical, and the spinner is gone.
   await expect(alert(page)).toContainText("Couldn’t delete SDK Specialist.");
-  await expect(section(page).locator("acorn-inline-alert[tone=critical]")).toHaveCount(1);
+  await expect(section(page).locator("acorn-inline-alert[tone=danger]")).toHaveCount(1);
   await expect(section(page).locator("acorn-inline-alert[tone=warning]")).toHaveCount(0);
   await expect(section(page).locator("acorn-button[loading]")).toHaveCount(0);
   await expect(section(page).getByRole("status")).toHaveCount(0);
@@ -837,7 +837,7 @@ test("p17/a delete in flight is a status with a spinner on its button; a refusal
   await confirmDelete(page);
   await expect(alert(page)).toContainText("Couldn’t confirm that SDK Specialist was deleted.");
   await expect(section(page).locator("acorn-inline-alert[tone=warning]")).toHaveCount(1);
-  await expect(section(page).locator("acorn-inline-alert[tone=critical]")).toHaveCount(0);
+  await expect(section(page).locator("acorn-inline-alert[tone=danger]")).toHaveCount(0);
   const read = second.hold(agentsRead);
   await checkButton(page).click();
   await read.held;
@@ -845,7 +845,7 @@ test("p17/a delete in flight is a status with a spinner on its button; a refusal
   read.release();
   // Still listed: said as critical, since the delete did not happen.
   await expect(alert(page)).toHaveText("SDK Specialist wasn’t deleted. It is still listed in AgentFlow.");
-  await expect(section(page).locator("acorn-inline-alert[tone=critical]")).toHaveCount(1);
+  await expect(section(page).locator("acorn-inline-alert[tone=danger]")).toHaveCount(1);
 });
 
 test("p17/an agent with no parent is deleted at its own address, and a refusal there names the tenant admin", async ({ page, context }) => {

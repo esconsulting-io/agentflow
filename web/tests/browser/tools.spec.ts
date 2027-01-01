@@ -59,9 +59,9 @@ test("Tools renders grouped Acorn tabs beneath the page title and retains each t
     return {
       tabStyles: tabs.map(tab => ({ color: getComputedStyle(tab).color, borderWidth: getComputedStyle(tab).borderBottomWidth })),
       selectedColor: tokenColor("--acorn-tabs-selected-foreground"),
-      idleColor: tokenColor("--acorn-app-foreground"),
+      idleColor: tokenColor("--acorn-fg"),
       groupColor: group.backgroundColor,
-      mutedColor: tokenColor("--acorn-app-muted-background"),
+      mutedColor: tokenColor("--acorn-bg-muted"),
     };
   });
   expect(groupColor).toBe(mutedColor);

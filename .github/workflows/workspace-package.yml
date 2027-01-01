@@ -80,6 +80,7 @@ jobs:
           JS
       - run: pnpm test
       - run: pnpm build:elements
+      - run: pnpm test:integration && pnpm exec playwright test --config integration/playwright.config.mjs
       - name: Pack once and test the actual distribution
         id: pack
         run: |
@@ -185,7 +186,7 @@ jobs:
           tar -xOf "$archive" package/package.json | jq '{
             name: "workspace-registry-check",
             private: true,
-            dependencies: (.peerDependencies + {(.name): .version})
+            dependencies: ((.peerDependencies | del(."@es-agentflow/acorn-ui-vue", ."@es-agentflow/acorn-ui-react", ."@es-agentflow/acorn-ui-map-geography")) + {(.name): .version})
           }' > consumer/package.json
           (
             cd consumer

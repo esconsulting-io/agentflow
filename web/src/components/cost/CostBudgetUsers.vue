@@ -25,7 +25,7 @@ function close(){if(!busy.value)open.value=false;}
  <AcornContentSection v-if="show" body-surface="framed" role="region" aria-label="Current month’s budgets by user" :aria-busy="status==='loading'"><AcornBox><AcornStack>
   <AcornHeading size="sm"><h2 ref="heading" tabindex="-1">Current month’s budgets by user</h2></AcornHeading>
   <LoadingStatus v-if="status==='loading'&&!rows.length" message="Loading monthly user budgets…" />
-  <AcornInlineAlert v-else-if="status==='error'" tone="critical" announcement="assertive" actions-layout="inline">
+  <AcornInlineAlert v-else-if="status==='error'" tone="danger" announcement="assertive" actions-layout="inline">
    <div data-acorn-inline-alert-message><AcornText size="sm"><p>Couldn’t load monthly user budgets.</p></AcornText></div>
    <div data-acorn-inline-alert-actions><AcornButton variant="secondary" size="sm"><button type="button" @click="emit('retry-user-budgets')">Retry monthly user budgets</button></AcornButton></div>
   </AcornInlineAlert>

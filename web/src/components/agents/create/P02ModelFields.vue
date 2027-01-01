@@ -67,7 +67,7 @@ const savedLabel = computed(() => {
     <AcornInlineAlert v-if="editing && noneCanRun" tone="warning">
       <div data-acorn-inline-alert-message><p>No model can run in this workspace yet, so model and reasoning changes can’t be saved. Ask a workspace admin to enable a model.</p></div>
     </AcornInlineAlert>
-    <AcornInlineAlert v-if="editing && store.status === 'error'" tone="critical" announcement="assertive">
+    <AcornInlineAlert v-if="editing && store.status === 'error'" tone="danger" announcement="assertive">
       <div data-acorn-inline-alert-message><p>Models couldn’t be loaded. The current model is kept.</p></div>
       <div data-acorn-inline-alert-actions><AcornButton variant="secondary" size="sm"><button type="button" :disabled="disabled" @click="load">Retry loading models</button></AcornButton></div>
     </AcornInlineAlert>

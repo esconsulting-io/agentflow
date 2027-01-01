@@ -228,7 +228,7 @@ if (props.region === "overlays") {
                       <input id="p03-schema-name" type="text" autocomplete="off" spellcheck="false" :aria-invalid="errors?.name ? 'true' : undefined" :value="editor.name" @input="editor.name = ($event.target as HTMLInputElement).value;edited()">
                     </AcornFormField></AcornInput>
 
-                    <AcornButtonGroup treatment="spaced" size="sm" gap="xs">
+                    <AcornButtonGroup variant="spaced" size="sm" gap="xs">
                       <AcornButton v-if="editor.view === 'fields'" variant="secondary" size="sm"><button type="button" :disabled="jsonReason !== null" :aria-describedby="jsonReason ? 'p03-json-reason' : undefined" @click="viewJson">View as JSON</button></AcornButton>
                       <AcornButton v-else variant="secondary" size="sm"><button type="button" @click="backToBuilder">Back to field builder</button></AcornButton>
                       <AcornButton v-if="editor.view !== 'json'" variant="secondary" size="sm"><button type="button" :disabled="jsonReason !== null" :aria-describedby="jsonReason ? 'p03-json-reason' : undefined" @click="askEditJson">Edit JSON</button></AcornButton>
@@ -246,7 +246,7 @@ if (props.region === "overlays") {
                     </AcornFormField></AcornTextArea>
                   </template>
 
-                  <div v-if="store.alert && errors && needsSummary(errors)" ref="alertElement"><AcornInlineAlert tone="critical" announcement="assertive"><div data-acorn-inline-alert-message><AcornText size="sm"><p>{{ errors.summary }}</p></AcornText></div></AcornInlineAlert></div>
+                  <div v-if="store.alert && errors && needsSummary(errors)" ref="alertElement"><AcornInlineAlert tone="danger" announcement="assertive"><div data-acorn-inline-alert-message><AcornText size="sm"><p>{{ errors.summary }}</p></AcornText></div></AcornInlineAlert></div>
                 </AcornStack>
               </form>
             </AcornForm>

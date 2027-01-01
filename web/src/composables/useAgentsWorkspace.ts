@@ -185,7 +185,7 @@ export function useAgentsWorkspace(source: () => AgentsRepository, options: { se
   /** Sections the current save message is about. It is shown there, not on unrelated sections. */
   const saveErrorSections = ref<readonly string[]>([]);
   // A partial save is a warning (something was saved); every other failed save is critical.
-  const saveErrorTone = ref<"critical" | "warning">("critical");
+  const saveErrorTone = ref<"danger" | "warning">("danger");
   // The control a refused save names, when the form that refused it can say (P02's Config fields): the alert offers to go there.
   const saveErrorTarget = ref<{ label: string; selector: string; section: "config" | "instructions" | null } | null>(null);
   /**
@@ -513,7 +513,7 @@ export function useAgentsWorkspace(source: () => AgentsRepository, options: { se
     const textUntouched = !instructionsDirty.value && !session.anyDirty(domainSlices.instructions);
     // Every Save starts by taking down what the last one said, whether or not it gets as far as a request.
     saveAttempt.value++;nameRefusal.value = false;saveErrorIsConflict.value = false;saveErrorFromDialog.value = false;
-    configRefused = false;unsentDomains = [];cancelNotice.value = null;savedNotice.value = null;saveErrorTone.value = "critical";saveErrorTarget.value = null;saveError.value = null;saveErrorSlices.value = null;leaveNotice.value = null;saveErrorUnconfirmed.value = false;failedSave = null;
+    configRefused = false;unsentDomains = [];cancelNotice.value = null;savedNotice.value = null;saveErrorTone.value = "danger";saveErrorTarget.value = null;saveError.value = null;saveErrorSlices.value = null;leaveNotice.value = null;saveErrorUnconfirmed.value = false;failedSave = null;
     if (section !== "instructions" && configDirty.value) {
       configError.value = validateAgentConfig(draftConfig.value);
       if (configError.value) {
@@ -551,7 +551,7 @@ export function useAgentsWorkspace(source: () => AgentsRepository, options: { se
         failedSave = outcome.status === "partial" && instructionsConflict(outcome.error) ? { outcome, due, target: null } : null;
         saveError.value = saveOutcomeMessage(outcome, session.label, { due: settling && outcome.status === "unconfirmed" ? undefined : due, section: acting });
         saveErrorSlices.value = outcome.error instanceof WriteNotSentError ? outcome.error.slices : null;
-        saveErrorTone.value = outcome.status === "partial" ? "warning" : "critical";
+        saveErrorTone.value = outcome.status === "partial" ? "warning" : "danger";
         // A step refused after an earlier one was saved can name its control too (the instructions conflict's Reload).
         const target = outcome.status === "rejected" || outcome.status === "partial" && outcome.cause === "rejected" ? (outcome.error as { target?: { label?: unknown; selector?: unknown; section?: unknown } } | null)?.target : null;
         saveErrorTarget.value = target && typeof target.label === "string" && typeof target.selector === "string" ? { label: target.label, selector: target.selector, section: target.section === "config" || target.section === "instructions" ? target.section : null } : null;

@@ -1,5 +1,5 @@
 import { h } from "vue";
-import type { ChatArtifactRenderers } from "@es-agentflow/acorn-ui-agentflow";
+import type { ChatArtifactRenderers } from "../../integration/dist/index.js";
 import type { ArtifactRenderers } from "./runtime";
 
 export function screenRenderers(registry?: ArtifactRenderers): ChatArtifactRenderers | undefined {

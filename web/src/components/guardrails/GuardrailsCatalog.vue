@@ -79,7 +79,7 @@ defineExpose({focusCollection});
  </template>
  <template #state="{kind,message,requestRetry}"><AcornStack>
  <CollectionLoadingState v-if="kind==='loading'" :message="message" />
- <AcornInlineAlert v-else-if="kind==='error'" tone="critical" announcement="assertive">
+ <AcornInlineAlert v-else-if="kind==='error'" tone="danger" announcement="assertive">
   <div data-acorn-inline-alert-message><p>{{ message }}</p></div>
   <div data-acorn-inline-alert-actions>
    <AcornButton variant="secondary" size="sm"><button type="button" @click="requestRetry()">Retry loading guardrails</button></AcornButton>
@@ -91,6 +91,6 @@ defineExpose({focusCollection});
  </AcornCollection>
 </template>
 
-<style scoped>.guardrail-availability-cell{display:flex;flex-direction:column;gap:var(--acorn-space-sm)}.guardrail-availability-controls{display:flex;align-items:center;gap:var(--acorn-space-sm);white-space:nowrap}
-.guardrail-model-cell{display:grid;justify-items:start;gap:var(--acorn-space-xs);min-inline-size:0}
+<style scoped>.guardrail-availability-cell{display:flex;flex-direction:column;gap:var(--acorn-space-2)}.guardrail-availability-controls{display:flex;align-items:center;gap:var(--acorn-space-2);white-space:nowrap}
+.guardrail-model-cell{display:grid;justify-items:start;gap:var(--acorn-space-1);min-inline-size:0}
 </style>

@@ -180,7 +180,7 @@ watch(()=>props.validationAttempt,async()=>{
   <CreateFormSections>
    <AcornContentSection>
     <AcornHeading slot="heading" size="lg"><h3>Source</h3></AcornHeading>
-    <AcornStack gap="--acorn-space-md">
+    <AcornStack gap="md">
      <AcornRadioGroup appearance="tiles" orientation="horizontal">
       <fieldset data-acorn-fieldset :disabled="busy||blocked">
        <legend class="sr-only">Source</legend>
@@ -208,7 +208,7 @@ watch(()=>props.validationAttempt,async()=>{
    <div v-show="detailsVisible" class="kb-create-details" :aria-hidden="!detailsVisible">
     <AcornContentSection>
      <AcornHeading slot="heading" size="lg"><h3>Details</h3></AcornHeading>
-     <AcornStack gap="--acorn-space-md">
+     <AcornStack gap="md">
       <template v-if="suggestSettings && canSuggest">
        <AcornButton v-if="suggestionState!=='applied'" variant="secondary" size="sm">
         <button type="button" :disabled="!!pending" @click="suggest">{{ pending ? 'Suggesting settings…' : 'Suggest settings with AI' }}</button>
@@ -233,7 +233,7 @@ watch(()=>props.validationAttempt,async()=>{
         </select>
        </AcornSelect>
       </AcornFormField>
-      <AcornInlineAlert v-else-if="modelError" tone="critical" announcement="assertive">
+      <AcornInlineAlert v-else-if="modelError" tone="danger" announcement="assertive">
        <div data-acorn-inline-alert-message>{{ modelError }}</div>
       </AcornInlineAlert>
       <template v-if="showVision && (vision || readImages)">
@@ -276,7 +276,7 @@ watch(()=>props.validationAttempt,async()=>{
       </AcornFormField></AcornInput>
      </AcornStack>
     </AcornContentSection>
-    <AcornStack gap="--acorn-space-sm">
+    <AcornStack gap="sm">
      <CreateFormDisclosure v-model:open="appearanceOpen" label="Appearance settings" :summary="`${draft.icon || 'No icon'} · ${draft.iconColor || 'Default color'}`">
       <AcornConfigurationForm :configuration="appearance" mode="edit" @configuration-change="appearanceChange" />
      </CreateFormDisclosure>
@@ -287,7 +287,7 @@ watch(()=>props.validationAttempt,async()=>{
    </div>
   </CreateFormSections></fieldset></form></AcornForm>
   <AcornText v-if="busy" size="sm" role="status"><p>Submitting creation… You can close this drawer while it continues.</p></AcornText>
-  <AcornInlineAlert v-if="error" tone="critical" announcement="assertive">
+  <AcornInlineAlert v-if="error" tone="danger" announcement="assertive">
    <div data-acorn-inline-alert-message>
     <p v-if="canCheck">We couldn’t confirm creation. Your draft is still here.</p>
     <p>{{ error }}</p>

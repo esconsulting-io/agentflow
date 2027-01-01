@@ -55,6 +55,6 @@ defineExpose({requestWorkspaceLeave,requiresLeaveGuard,contextBlocked});
  </AcornStack></AcornBox></div><footer class="brand-workspace-actions"><AcornButton variant="secondary"><button type="button" data-acorn-confirmation-dialog-cancel>{{dialog==='signout'?'Stay signed in':dialog==='leave'?'Keep editing':'Cancel'}}</button></AcornButton><AcornButton variant="destructive"><button type="button" data-acorn-confirmation-dialog-confirm>{{dialog==='signout'?'Sign out':dialog==='regenerate'?'Replace profile':dialog==='reset'?'Reset profile':'Discard local edits and leave'}}</button></AcornButton></footer></section></AcornConfirmationDialog></Teleport>
 </template>
 <style scoped>
-.brand-settings-sections { display: grid; gap: var(--acorn-space-2xl); }
-.brand-workspace-actions { display:flex; flex-wrap:wrap; gap:var(--acorn-space-sm); }
+.brand-settings-sections { display: grid; gap: var(--acorn-space-12); }
+.brand-workspace-actions { display:flex; flex-wrap:wrap; gap:var(--acorn-space-2); }
 </style>

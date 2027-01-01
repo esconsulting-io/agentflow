@@ -14,7 +14,7 @@ const emit = defineEmits<{ retry: [] }>();
   <AcornText size="md" role="status" class="sr-only"><p>{{ status === 'loading' ? 'Loading details…' : '' }}</p></AcornText>
   <DrawerRegion v-if="status !== 'ready'">
     <div v-if="status === 'loading'" aria-busy="true"><AcornLoadingIndicator aria-hidden="true" /></div>
-    <AcornInlineAlert v-else-if="status === 'error'" tone="critical" announcement="assertive">
+    <AcornInlineAlert v-else-if="status === 'error'" tone="danger" announcement="assertive">
       <div data-acorn-inline-alert-message><p>Couldn’t load this {{ noun }}.</p></div>
       <div data-acorn-inline-alert-actions><AcornButton variant="secondary" size="sm" :loading="retrying"><button type="button" @click="emit('retry')">Retry loading {{ noun }}</button></AcornButton></div>
     </AcornInlineAlert>

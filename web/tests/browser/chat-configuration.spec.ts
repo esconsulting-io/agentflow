@@ -151,7 +151,7 @@ test('chat configuration centers controls beside their labels and help', async (
     await expect(help).toBeVisible();
     expect(await help.evaluate(center)).toBeGreaterThan(await streaming.evaluate(center));
     for (const control of sizedControls) {
-      expect(await control.evaluate(element => element.getBoundingClientRect().height)).toBe(40);
+      expect(await control.evaluate(element => element.getBoundingClientRect().height)).toBe(36);
     }
   }
   const identityBounds = await intervalIdentity.boundingBox();

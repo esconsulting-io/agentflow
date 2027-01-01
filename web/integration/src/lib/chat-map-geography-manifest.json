@@ -1,0 +1,163 @@
+{
+  "schema_version": 1,
+  "region_index": "region-index.json",
+  "datasets": [
+    {
+      "id": "natural-earth-admin0-legacy",
+      "version": "693f11422f4e08d2da4566b854dda53eb7c39fb3",
+      "levels": [
+        "country"
+      ],
+      "region_count": 173,
+      "id_format": "ISO_A3_EH",
+      "geometry_file": "../natural-earth-countries.json",
+      "geometry_sha256": "fdae5b05e1772099e7366ac7a3c23bbbb16e4448e79bac1b639aa85da855e810",
+      "source_geometry_sha256": "2a6a5c1ab0ba1e7faa90e686a0500e08fb100d154c5b9ef37e9328991d4da2e5",
+      "license": "Public domain (Natural Earth)",
+      "source": "https://github.com/nvkelso/natural-earth-vector/blob/693f11422f4e08d2da4566b854dda53eb7c39fb3/geojson/ne_50m_admin_0_countries.geojson"
+    },
+    {
+      "id": "natural-earth-continent-10m",
+      "version": "5.1.1",
+      "levels": [
+        "continent"
+      ],
+      "region_count": 7,
+      "geometry_feature_count": 7,
+      "member_country_feature_count": 249,
+      "excluded_open_ocean_unit_count": 9,
+      "id_format": "ne:continent:<continent-slug>",
+      "source_zip": "https://naturalearth.s3.amazonaws.com/10m_cultural/ne_10m_admin_0_countries.zip",
+      "source_sha256": "ce1ac7036499a0edd641fbc093cd209a98f96a49d2eca8480aaacad35138a7f6",
+      "source_bytes": 4930492,
+      "license": "Public domain (Natural Earth)",
+      "boundary_mode": "de-facto default; no POV overlays",
+      "region_index_path": "region-index.json",
+      "geometry_asset_manifest": "geometry-assets.json",
+      "geometry_asset_count": 7,
+      "geometry_uncompressed_bytes": 5762315,
+      "geometry_gzip_bytes": 1729316,
+      "geometry_max_asset_gzip_bytes": 528552,
+      "geometry_asset_manifest_sha256": "008d5ef9627e9f7a67e0b766b7213d4cd78eaeb951c048e8cd78ecf5bc637856"
+    },
+    {
+      "id": "natural-earth-admin0-10m",
+      "version": "5.1.1",
+      "levels": [
+        "country"
+      ],
+      "region_count": 258,
+      "geometry_feature_count": 258,
+      "id_format": "ne:admin0:<ADM0_A3>",
+      "parent_id_format": "ne:continent:<continent-slug> when assigned",
+      "source_zip": "https://naturalearth.s3.amazonaws.com/10m_cultural/ne_10m_admin_0_countries.zip",
+      "source_sha256": "ce1ac7036499a0edd641fbc093cd209a98f96a49d2eca8480aaacad35138a7f6",
+      "source_bytes": 4930492,
+      "license": "Public domain (Natural Earth)",
+      "boundary_mode": "de-facto default; no POV overlays",
+      "region_index_path": "region-index.json",
+      "measured_compact_geojson_bytes": 21620240,
+      "measured_gzip_bytes": 6577773,
+      "geometry_asset_manifest": "geometry-assets.json",
+      "geometry_asset_count": 8,
+      "geometry_uncompressed_bytes": 7994271,
+      "geometry_gzip_bytes": 2573342,
+      "geometry_max_asset_gzip_bytes": 620715,
+      "geometry_asset_manifest_sha256": "008d5ef9627e9f7a67e0b766b7213d4cd78eaeb951c048e8cd78ecf5bc637856",
+      "simplification": {
+        "tool": "mapshaper",
+        "version": "0.6.113",
+        "method": "weighted Visvalingam spherical",
+        "percentage": 35,
+        "keep_shapes": true,
+        "geometry_repair_intersections": 11,
+        "max_vertex_displacement_meters": 43935.7631,
+        "mean_vertex_displacement_meters": 749.9263
+      }
+    },
+    {
+      "id": "natural-earth-admin1-10m",
+      "version": "5.1.1",
+      "levels": [
+        "admin1"
+      ],
+      "region_count": 4596,
+      "parent_count": 251,
+      "id_format": "ne:admin1:<adm1_code>",
+      "parent_id_format": "ne:admin0:<adm0_a3>",
+      "source_zip": "https://naturalearth.s3.amazonaws.com/10m_cultural/ne_10m_admin_1_states_provinces.zip",
+      "source_sha256": "efc59726337323058f9446210adc96673179cd344e053666ee3d28cb58ba2b05",
+      "source_bytes": 14909524,
+      "license": "Public domain (Natural Earth)",
+      "coverage_note": "Beta source; some tiny island nations, disputed areas, Antarctica and principalities have no admin1 features. Exact ids are enumerated in region-index.json.",
+      "region_index_path": "region-index.json",
+      "measured_compact_geojson_bytes": 51783953,
+      "measured_gzip_bytes": 17832672,
+      "measured_largest_parent_gzip_bytes": 1997323,
+      "geometry_asset_manifest": "geometry-assets.json",
+      "geometry_asset_count": 251,
+      "geometry_uncompressed_bytes": 19606223,
+      "geometry_gzip_bytes": 6514004,
+      "geometry_max_asset_gzip_bytes": 622264,
+      "geometry_asset_manifest_sha256": "008d5ef9627e9f7a67e0b766b7213d4cd78eaeb951c048e8cd78ecf5bc637856",
+      "simplification": {
+        "tool": "mapshaper",
+        "version": "0.6.113",
+        "method": "weighted Visvalingam spherical",
+        "percentage": 35,
+        "keep_shapes": true,
+        "geometry_repair_intersections": 17,
+        "max_vertex_displacement_meters": 43935.7631,
+        "mean_vertex_displacement_meters": 562.4558
+      }
+    },
+    {
+      "id": "us-census-boundary-2025-5m",
+      "version": "2025-5m",
+      "levels": [
+        "state",
+        "county"
+      ],
+      "region_count": 3291,
+      "state_count": 56,
+      "county_count": 3235,
+      "id_formats": {
+        "state": "us:state:2025:<STATEFP>",
+        "county": "us:county:2025:<GEOID>"
+      },
+      "source_state_zip": "https://www2.census.gov/geo/tiger/GENZ2025/shp/cb_2025_us_state_5m.zip",
+      "source_state_sha256": "8a45692bc532dbd38938a1924f445850cef2682ea67d750d7fd2f19cfe836903",
+      "source_state_bytes": 1120533,
+      "source_county_zip": "https://www2.census.gov/geo/tiger/GENZ2025/shp/cb_2025_us_county_5m.zip",
+      "source_county_sha256": "faec522080681e79be5be435c981009a77891206ff8a7f1d142f3bf5da9ebd74",
+      "source_county_bytes": 2983552,
+      "license": "U.S. federal work; generally public domain in the United States; attribution retained; foreign status is not inferred.",
+      "coverage_note": "2025 1:5,000,000 state/territory and county/county-equivalent cartographic boundary files; 56 STATEFP parents, 3,235 county GEOIDs. These generalized outlines are for thematic display, not geographic analysis or exact area calculations.",
+      "region_index_path": "region-index.json",
+      "measured_compact_geojson_bytes": 6166535,
+      "measured_gzip_bytes": 1886612,
+      "measured_largest_parent_gzip_bytes": 121509,
+      "geometry_asset_manifest": "geometry-assets.json",
+      "geometry_asset_count": 57,
+      "geometry_uncompressed_bytes": 8502228,
+      "geometry_gzip_bytes": 2716930,
+      "geometry_max_asset_gzip_bytes": 830174,
+      "geometry_asset_manifest_sha256": "008d5ef9627e9f7a67e0b766b7213d4cd78eaeb951c048e8cd78ecf5bc637856"
+    }
+  ],
+  "files": {
+    "region_index": "region-index.json",
+    "sample": "example-v2.json",
+    "geometry_assets": "geometry-assets.json"
+  },
+  "generation": {
+    "created_on": "2026-11-07",
+    "source_notes": "Source ZIP and generated asset hashes are SHA-256. Geometry transformations are recorded below; cross-dataset parent references are materialized by scripts/maps/link_geography_parents.py.",
+    "geometry_transform": "Mapshaper 0.6.113 weighted Visvalingam spherical 35% keep-shapes for Natural Earth Admin 0/Admin 1; country dissolve for continents. Census 2025 cartographic shapes are property-reduced only. GeoJSON files are deterministic gzip with mtime=0.",
+    "region_index_records": 8325,
+    "region_index_bytes": 2748977,
+    "region_index_sha256": "c671af88cd8376a28c85f1cb5bff03ee7470c0edc440561531218e8907cb6f03",
+    "geometry_asset_count": 323,
+    "geometry_asset_manifest_sha256": "008d5ef9627e9f7a67e0b766b7213d4cd78eaeb951c048e8cd78ecf5bc637856"
+  }
+}

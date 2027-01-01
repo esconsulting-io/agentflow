@@ -169,7 +169,7 @@ function selectWithKeyboard(event: KeyboardEvent) {
   </AcornTabs>
 </template>
 <style scoped>
-.evaluation-pareto-graphic { position: relative; padding-block-start: var(--acorn-space-md); }
+.evaluation-pareto-graphic { position: relative; padding-block-start: var(--acorn-space-4); }
 .evaluation-pareto-tabs {
   display: flex;
   flex-wrap: wrap;
@@ -177,11 +177,10 @@ function selectWithKeyboard(event: KeyboardEvent) {
 }
 .evaluation-pareto-panels { inline-size: 100%; }
 .evaluation-pareto-measures {
-  margin: var(--acorn-space-xs) var(--acorn-space-sm);
+  margin: var(--acorn-space-1) var(--acorn-space-2);
   padding-block-end: 0;
 }
 .evaluation-slider { inline-size: 10rem; }
-.evaluation-target-button { --acorn-button-ghost-foreground: var(--acorn-app-foreground); }
 .evaluation-target-button .evaluation-target-icon {
   translate: none;
   visibility: hidden;
@@ -190,17 +189,17 @@ function selectWithKeyboard(event: KeyboardEvent) {
   /* stylelint-disable-next-line selector-pseudo-class-disallowed-list, acorn/no-app-interaction-states -- Reveal only the supplied decorative icon on hover. */
   .evaluation-target-button:hover .evaluation-target-icon { visibility: visible; }
 }
-.evaluation-pareto-legend { display: grid; gap: var(--acorn-space-sm); }
+.evaluation-pareto-legend { display: grid; gap: var(--acorn-space-2); }
 .evaluation-pareto-provider-columns {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
-  gap: var(--acorn-space-md);
+  gap: var(--acorn-space-4);
 }
 .evaluation-pareto-provider,
 .evaluation-pareto-provider ul {
   display: grid;
   align-content: start;
-  gap: var(--acorn-space-xs);
+  gap: var(--acorn-space-1);
   min-inline-size: 0;
   overflow-wrap: anywhere;
 }
@@ -209,13 +208,13 @@ function selectWithKeyboard(event: KeyboardEvent) {
   display: grid;
   grid-template-columns: 1em minmax(0, 1fr);
   align-items: baseline;
-  gap: var(--acorn-space-xs);
+  gap: var(--acorn-space-1);
 }
 .evaluation-pareto-model acorn-text { grid-column: 2; }
 .evaluation-pareto-key-row {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--acorn-space-xs) var(--acorn-space-md);
+  gap: var(--acorn-space-1) var(--acorn-space-4);
 }
-.evaluation-pareto-key-item { display: flex; align-items: center; gap: var(--acorn-space-xs); }
+.evaluation-pareto-key-item { display: flex; align-items: center; gap: var(--acorn-space-1); }
 </style>

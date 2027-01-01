@@ -84,5 +84,5 @@ function confirmDiscard() {
 </template>
 <style scoped>
 .draft-actions { display: flex; align-items: center; }
-@media (min-width: 21rem) { .draft-actions { gap: var(--acorn-space-xs); } }
+@media (min-width: 21rem) { .draft-actions { gap: var(--acorn-space-1); } }
 </style>

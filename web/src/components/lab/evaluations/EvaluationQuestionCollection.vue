@@ -160,6 +160,6 @@ defineExpose({ clearSearch, focusHeading, headingElement: () => heading.value })
 :global(acorn-data-table.question-draft-table) { max-block-size: min(28rem, 42dvh); }
 :global(acorn-data-table.question-draft-table th[data-acorn-table-actions]) {
   box-sizing: border-box;
-  inline-size: calc(var(--acorn-form-control-sm-min-block-size) + var(--acorn-space-md) * 2);
+  inline-size: calc(var(--acorn-control-sm-height) + var(--acorn-space-4) * 2);
 }
 </style>

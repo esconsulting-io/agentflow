@@ -7,7 +7,7 @@ defineProps<{ fields: readonly { label: string; value: string | null }[]; tags: 
 </script>
 
 <template>
-  <AcornStack gap="--acorn-space-md">
+  <AcornStack gap="md">
     <AcornHeading size="sm"><h3>Skill details</h3></AcornHeading>
     <AcornInformationList layout="stacked" separators="none" value-width="full">
       <dl>

@@ -1,9 +1,9 @@
 import { registerDocumentReader, registerWorkbookReader } from '@es-agentflow/acorn-ui-elements';
 import type { DocumentReaderElement, FilePreviewIdentity, WorkbookReaderElement } from '@es-agentflow/acorn-ui-elements';
-import type { OfficeAttachmentPreview } from '@es-agentflow/acorn-ui-agentflow/conversation';
+import type { OfficeAttachmentPreview } from '../../integration/dist/conversation.js';
 
-export { officeAttachmentPreviewMaxBytes, readOfficeAttachment } from '@es-agentflow/acorn-ui-agentflow/conversation';
-export type { OfficeAttachmentKind, OfficeAttachmentPreview } from '@es-agentflow/acorn-ui-agentflow/conversation';
+export { officeAttachmentPreviewMaxBytes, readOfficeAttachment } from '../../integration/dist/conversation.js';
+export type { OfficeAttachmentKind, OfficeAttachmentPreview } from '../../integration/dist/conversation.js';
 
 export function createOfficeAttachmentReader(doc: Document, file: FilePreviewIdentity, preview: OfficeAttachmentPreview) {
   if (preview.kind === 'docx') {

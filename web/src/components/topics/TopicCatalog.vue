@@ -54,6 +54,6 @@ const table = computed<DataTableValue<ConversationTopic>>(() => ({
 </template>
 
 <style scoped>
-.topic-color { inline-size: var(--acorn-space-sm); block-size: var(--acorn-space-sm); flex: none; align-self: center; }
+.topic-color { inline-size: var(--acorn-space-2); block-size: var(--acorn-space-2); flex: none; align-self: center; }
 .topic-definition { overflow-wrap: anywhere; white-space: normal; }
 </style>

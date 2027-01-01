@@ -92,7 +92,7 @@ function duplicate(event: Event) {
           <!-- P11 renders its editor here, in the source's place, for a selected block whose text can be edited. -->
           <div v-if="block.kind === 'editable' && included && !block.instructions" id="p10-block-editor" class="p10-editor"></div>
           <template v-else>
-            <AcornInlineAlert v-if="refused" tone="critical" announcement="polite" data-p10-refused>
+            <AcornInlineAlert v-if="refused" tone="danger" announcement="polite" data-p10-refused>
               <div data-acorn-inline-alert-message><p>AgentFlow didn’t accept this text. {{ refused }} Add the block to the prompt to edit its text.</p></div>
             </AcornInlineAlert>
             <div v-if="block.body?.trim()" class="p10-source-section">
@@ -112,9 +112,9 @@ function duplicate(event: Event) {
 
 <style scoped>
 /* Arrangement only. */
-.p10-actions { display: flex; flex-wrap: wrap; gap: var(--acorn-space-sm); min-inline-size: 0; }
+.p10-actions { display: flex; flex-wrap: wrap; gap: var(--acorn-space-2); min-inline-size: 0; }
 .p10-editor:empty { display: none; }
-.p10-source-section { display: grid; gap: var(--acorn-space-xs); min-inline-size: 0; }
-.p10-source-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--acorn-space-xs) var(--acorn-space-sm); min-inline-size: 0; }
+.p10-source-section { display: grid; gap: var(--acorn-space-1); min-inline-size: 0; }
+.p10-source-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--acorn-space-1) var(--acorn-space-2); min-inline-size: 0; }
 .p10-source { white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>

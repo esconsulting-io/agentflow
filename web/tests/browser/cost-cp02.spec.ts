@@ -53,7 +53,7 @@ test('local/cost.breakdown.model-colors · related models share a color family a
   expect.stringContaining('--acorn-chart-category-violet'),
   'var(--acorn-chart-category-aqua)',
   'var(--acorn-chart-category-coral)',
-  'var(--acorn-chart-axis-color)',
+  'var(--acorn-border-control)',
  ]);
  const markers = chart.locator('.legend .swatch');
  for (const marker of await markers.all()) {

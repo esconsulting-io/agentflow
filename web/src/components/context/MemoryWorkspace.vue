@@ -148,5 +148,5 @@ holdStartupWhile(() => phase.value === "loading" || companion.value?.state === "
 .memory-delete-content{white-space:pre-wrap;overflow-wrap:anywhere}
 .memory-preview{container-type:inline-size}
 .memory-preview-settings{display:flex;justify-content:flex-end}
-@container (min-width:48rem){.memory-preview-side{display:grid;grid-template-columns:minmax(0,1fr) minmax(13rem,16rem);align-items:start;gap:var(--acorn-space-xl)}}
+@container (min-width:48rem){.memory-preview-side{display:grid;grid-template-columns:minmax(0,1fr) minmax(13rem,16rem);align-items:start;gap:var(--acorn-space-8)}}
 </style>

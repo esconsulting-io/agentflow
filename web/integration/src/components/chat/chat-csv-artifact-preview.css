@@ -1,0 +1,12 @@
+.chat-csv-artifact-preview [data-acorn-table-reader-range],
+.chat-csv-artifact-preview [data-acorn-pagination-summary] {
+  display: none;
+}
+
+.chat-csv-artifact-preview [data-acorn-table-reader-footer] {
+  justify-content: flex-end;
+}
+
+.chat-csv-artifact-preview [data-acorn-table-reader-cell] {
+  white-space: pre;
+}

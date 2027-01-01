@@ -1,4 +1,4 @@
-import type { ChatArtifactRendererContext, ChatRepository } from "@es-agentflow/acorn-ui-agentflow/conversation";
+import type { ChatArtifactRendererContext, ChatRepository } from "../../integration/dist/conversation.js";
 import type { SignInClient } from "../lib/sign-in-client";
 export type { SignInClient } from "../lib/sign-in-client";
 

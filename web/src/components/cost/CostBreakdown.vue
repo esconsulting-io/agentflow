@@ -42,7 +42,7 @@ function chart(rows:CostChartRow[]):ChartValue{return {series:[{id:'cost',label:
 <template>
  <AcornStack data-composition-type="report">
   <LoadingStatus view v-if="status==='loading'&&!summary" message="Loading cost breakdown…" />
-  <AcornInlineAlert v-else-if="status==='error'" tone="critical" announcement="assertive" actions-layout="inline">
+  <AcornInlineAlert v-else-if="status==='error'" tone="danger" announcement="assertive" actions-layout="inline">
    <div data-acorn-inline-alert-message><AcornText size="sm"><p>Cost breakdown unavailable. {{error}}</p></AcornText></div>
    <div data-acorn-inline-alert-actions><AcornButton variant="secondary" size="sm"><button type="button" @click="emit('retry-summary')">Retry cost breakdown</button></AcornButton></div>
   </AcornInlineAlert>

@@ -296,7 +296,7 @@ function saveConfiguration() {
       :submit-disabled="configMode === 'validate' ? !validationReady : !name.trim()"
       :initial-focus="adoptName" :return-focus="configurationMenu" @close="configMode = null">
       <AcornForm v-if="configMode" layout="vertical"><form :id="configurationFormId" @submit.prevent="saveConfiguration">
-        <AcornStack gap="--acorn-space-md">
+        <AcornStack gap="md">
           <template v-if="configMode === 'validate'">
             <AcornText size="sm"><p>{{ configurationLabel }}</p></AcornText>
             <EvaluationQuestionSetPicker v-model="selectedSets" :repository="repository" :disabled="busy" :reviews="false" />
@@ -315,5 +315,5 @@ function saveConfiguration() {
   </Teleport>
 </template>
 <style scoped>
-.run-actions { display: flex; flex-wrap: wrap; gap: var(--acorn-space-sm); }
+.run-actions { display: flex; flex-wrap: wrap; gap: var(--acorn-space-2); }
 </style>

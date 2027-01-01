@@ -33,7 +33,7 @@ const tested=computed(()=>withModelLabels(props.probe.tested.map(model=>({
  </AcornStack>
 </template>
 <style scoped>
-.model-probe-actions,.tested-models{display:flex;flex-wrap:wrap;gap:var(--acorn-space-sm);}
+.model-probe-actions,.tested-models{display:flex;flex-wrap:wrap;gap:var(--acorn-space-2);}
 .tested-models{margin:0;padding:0;list-style:none;}
 .tested-models li{min-inline-size:0;max-inline-size:100%;}
 </style>

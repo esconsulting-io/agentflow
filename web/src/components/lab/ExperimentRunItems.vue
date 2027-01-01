@@ -29,7 +29,7 @@ const addButton = useTemplateRef<HTMLButtonElement>("addButton");
 </script>
 
 <template>
-  <AcornStack gap="--acorn-space-sm">
+  <AcornStack gap="sm">
     <AcornItemManagement v-if="baseline?.length" label="Baseline run" :items="baseline">
       <template #leading="{ index }">
         <AcornTooltip v-if="baseline?.[index]?.settingsLabel">
@@ -43,7 +43,7 @@ const addButton = useTemplateRef<HTMLButtonElement>("addButton");
       </template>
     </AcornItemManagement>
     <section v-show="items.length || addLabel" :aria-labelledby="comparisonTitle ? comparisonHeadingId : undefined">
-      <AcornStack :gap="comparisonTitle ? '--acorn-space-md' : '--acorn-space-sm'">
+      <AcornStack :gap="comparisonTitle ? 'md' : 'sm'">
         <AcornHeading v-if="comparisonTitle" size="lg"><h3 :id="comparisonHeadingId">{{ comparisonTitle }}</h3></AcornHeading>
         <AcornItemManagement v-show="items.length" :label="comparisonTitle ?? 'Comparison runs'" :items="items" :editable="editable" icon-row-actions
           :disabled="disabled" :editing-id="editingId" :apply-disabled="applyDisabled" :apply-label="applyLabel"

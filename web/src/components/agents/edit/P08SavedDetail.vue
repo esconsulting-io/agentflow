@@ -63,7 +63,7 @@ watch(busy, async (running, wasRunning) => {
          every section (the visible statement is the page's alert, or Block Preview's on Instructions), so the words are on the page once. -->
     <!-- While its own Save runs, Save changes is not natively disabled: Acorn's loading state marks it busy and unavailable
          (aria-busy, aria-disabled) and ignores presses, so focus stays on the pressed button instead of falling to the page (P15 review F4). -->
-    <AcornButtonGroup v-if="selected?.editable && !isReadOnlySystemAgent(selected) && (!inlineConfig || dirty || busy)" ref="group" treatment="spaced" size="sm" gap="xs" aria-label="Edit actions">
+    <AcornButtonGroup v-if="selected?.editable && !isReadOnlySystemAgent(selected) && (!inlineConfig || dirty || busy)" ref="group" variant="spaced" size="sm" gap="xs" aria-label="Edit actions">
       <!-- One primary action, last: Save changes saves every section and finishes Edit. The section Save (the `actions`
            slot; row config.agents.edit.save-tab keeps it as its own command) comes first as the quiet one. -->
       <slot name="actions" />

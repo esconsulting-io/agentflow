@@ -151,7 +151,7 @@ defineExpose({ focusHeading });
           <div v-drawer-scroll-fade data-acorn-tabs-panels>
             <section data-acorn-tabs-panel="overview">
               <DrawerRegion rail-label="Skill details">
-                <AcornStack gap="--acorn-space-md">
+                <AcornStack gap="md">
                   <SkillDetailsNotice v-if="notice" :view="view" :editing="editing" />
                   <template v-if="editor"><AcornForm layout="vertical" control-size="md">
                     <form aria-label="Skill description" @submit.prevent>
@@ -203,7 +203,7 @@ defineExpose({ focusHeading });
     </DrawerSaveViewport>
     <slot v-else name="fallback"><AcornBox inset="md">
       <LoadingStatus v-if="view.state === 'loading'" message="Loading skill…" />
-      <AcornInlineAlert v-else tone="critical" announcement="assertive">
+      <AcornInlineAlert v-else tone="danger" announcement="assertive">
         <div data-acorn-inline-alert-message><p>Couldn’t load skill details.</p></div>
         <div data-acorn-inline-alert-actions>
           <AcornButton variant="secondary" size="sm"><button type="button" @click="emit('retry')">Retry loading skill</button></AcornButton>
@@ -220,7 +220,7 @@ defineExpose({ focusHeading });
 
 .skill-detail-body { display: flex; flex-direction: column; }
 
-.skill-tab-list { margin-inline: var(--acorn-space-md); }
+.skill-tab-list { margin-inline: var(--acorn-space-4); }
 
 @media (max-height: 22rem) {
   .skill-detail-viewport.drawer-save-viewport {
@@ -236,8 +236,8 @@ defineExpose({ focusHeading });
 
   .skill-detail-viewport.drawer-save-viewport > :deep(.drawer-save-overlay) {
     position: static;
-    margin-inline: var(--acorn-space-md);
-    margin-block-end: var(--acorn-space-md);
+    margin-inline: var(--acorn-space-4);
+    margin-block-end: var(--acorn-space-4);
   }
 
   .skill-detail-viewport.drawer-save-viewport .skill-detail-body,

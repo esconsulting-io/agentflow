@@ -88,7 +88,7 @@ defineExpose({ focusHeading, headerTargets });
 </template>
 
 <style scoped>
-.drawer-companion-heading { display: flex; align-items: center; gap: var(--acorn-space-xs); }
+.drawer-companion-heading { display: flex; align-items: center; gap: var(--acorn-space-1); }
 .drawer-companion-title-actions { flex: none; }
 .drawer-companion-actions:empty, .drawer-companion-title-actions:empty { display: none; }
 @media (hover: hover) {

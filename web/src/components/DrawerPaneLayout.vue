@@ -100,9 +100,9 @@ function dismiss(event: CustomEvent<SplitDismissDetail>) {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
-  gap: var(--acorn-space-sm);
+  gap: var(--acorn-space-2);
   flex: none;
-  padding: var(--acorn-app-footer-inset);
+  padding: var(--acorn-footer-inset);
 }
 
 .drawer-primary-pane > :deep([data-acorn-drawer-body]) {

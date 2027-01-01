@@ -77,7 +77,7 @@ holdStartupWhile(() => phase.value === "loading");
             </div>
           </template>
           <AcornText v-if="phase === 'ready' && state.message" role="status"><p>{{ state.message }}</p></AcornText>
-          <AcornInlineAlert v-else-if="state.message" :tone="phase === 'conflict' || phase === 'uncertain' ? 'warning' : 'critical'" announcement="assertive">
+          <AcornInlineAlert v-else-if="state.message" :tone="phase === 'conflict' || phase === 'uncertain' ? 'warning' : 'danger'" announcement="assertive">
             <div data-acorn-inline-alert-message>{{ state.message }}</div>
             <div v-if="phase === 'uncertain' || phase === 'error' && !state.baseline" data-acorn-inline-alert-actions>
               <AcornButton v-if="phase === 'uncertain'" variant="secondary" size="sm"><button type="button" :disabled="busy" @click="check">Check saved state</button></AcornButton>

@@ -27,7 +27,7 @@ defineExpose({ formId, canSave });
 <template>
   <DrawerSaveViewport class="skill-editor-viewport">
     <AcornBox><AcornStack>
-      <AcornInlineAlert v-if="editor.error" :tone="editor.recovery ? 'warning' : 'critical'" announcement="assertive"><div data-acorn-inline-alert-message>{{ editor.error }}</div></AcornInlineAlert>
+      <AcornInlineAlert v-if="editor.error" :tone="editor.recovery ? 'warning' : 'danger'" announcement="assertive"><div data-acorn-inline-alert-message>{{ editor.error }}</div></AcornInlineAlert>
       <AcornText v-if="editor.status" role="status" size="sm"><p>{{ editor.status }}</p></AcornText>
       <div v-if="editor.recovery" class="skills-editor-actions">
         <AcornButton v-if="editor.recovery.check" variant="secondary" size="sm"><button type="button" :disabled="editor.recovery.pending" @click="editor.recovery.check()">{{editor.recovery.checkLabel || 'Check saved state'}}</button></AcornButton>
@@ -62,11 +62,11 @@ defineExpose({ formId, canSave });
 <style scoped>
 .skill-editor-viewport { flex: 1; }
 .skill-description-editor {
-  max-block-size: calc(3lh + 2 * var(--acorn-form-control-multiline-padding-block) + 2px);
+  max-block-size: calc(3lh + 2 * var(--acorn-control-multiline-padding-block) + 2px);
   overflow-y: auto;
   resize: none;
 }
 .skills-editor-fields { display: contents; }
 .skills-editor-legend { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.skills-editor-actions { display: flex; gap: var(--acorn-space-sm); margin-inline-start: auto; }
+.skills-editor-actions { display: flex; gap: var(--acorn-space-2); margin-inline-start: auto; }
 </style>

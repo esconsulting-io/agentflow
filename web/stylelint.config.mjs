@@ -1,34 +1,21 @@
 // Stylelint: Acorn product-design rules for app CSS (src/**/*.css and .vue <style> blocks).
 // Only design rules are enabled; formatting presets are out of scope for the design gate.
 // Shared recommended rules come from the pinned package. App policies cite the local rule manifest.
-import recommended from '@es-agentflow/acorn-ui-lint/stylelint/recommended';
+import strict from '@es-agentflow/acorn-ui-lint/stylelint/strict';
 
 const SKILL = '.agents/skills/acorn-ui-product-design-extension/SKILL.md';
 const PALETTE = 'agentflow-ui-neutral/context/product-design/visual-design.md#use-only-the-approved-palette';
 const cite = (id, source = `${SKILL}#native-acorn-styling`) => ` [${id} · ${source}]`;
 
 export default {
-  ...recommended,
+  ...strict,
   ignoreFiles: ['dist/**', 'node_modules/**', 'prototypes/**', 'public/**', ],
   overrides: [
     { files: ['**/*.vue'], customSyntax: 'postcss-html' },
-    {
-      files: ['src/components/chat/sent-attachments.css'],
-      rules: {
-        'property-disallowed-list': null,
-        'declaration-property-value-allowed-list': null,
-        'selector-disallowed-list': null,
-        'selector-pseudo-class-disallowed-list': null,
-        'color-no-hex': null,
-        'function-disallowed-list': null,
-        'acorn/no-raw-color': null,
-        'acorn/no-component-internal-selectors': null,
-      },
-    },
   ],
   reportNeedlessDisables: true,
   rules: {
-    ...recommended.rules,
+    ...strict.rules,
     // standalone/app-css-geometry-only — presentation properties belong to Acorn components.
     'property-disallowed-list': [
       [

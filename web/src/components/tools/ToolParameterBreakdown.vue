@@ -39,7 +39,7 @@ const rows = computed(() => parameterRows(props.schema));
   <section :aria-labelledby="headingId">
     <AcornContentSection :body-surface="view === 'table' && rows.length ? 'framed' : 'plain'">
       <AcornHeading slot="heading" size="sm"><h3 :id="headingId">Parameters</h3></AcornHeading>
-      <AcornButtonGroup v-if="schema" slot="actions" treatment="connected" size="sm" aria-label="Parameter reference format">
+      <AcornButtonGroup v-if="schema" slot="actions" variant="connected" size="sm" aria-label="Parameter reference format">
         <AcornButton :variant="view === 'table' ? 'secondary' : 'ghost'" size="icon-sm">
           <button type="button" aria-label="Parameters table" title="Parameters table"
             :aria-pressed="view === 'table'" :aria-controls="referenceId" @click="view = 'table'">
@@ -56,7 +56,7 @@ const rows = computed(() => parameterRows(props.schema));
       <div :id="referenceId">
         <AcornLoadingIndicator v-if="loading" aria-hidden="true" />
         <AcornText v-if="loading" size="sm" role="status"><p>Loading parameter information…</p></AcornText>
-        <AcornInlineAlert v-else-if="error" tone="critical" announcement="polite">
+        <AcornInlineAlert v-else-if="error" tone="danger" announcement="polite">
           <div data-acorn-inline-alert-message>{{ error }}</div>
           <div data-acorn-inline-alert-actions><AcornButton variant="secondary" size="sm"><button type="button" @click="emit('retry')">Retry parameter lookup</button></AcornButton></div>
         </AcornInlineAlert>
@@ -103,18 +103,18 @@ const rows = computed(() => parameterRows(props.schema));
 
 .parameter-type-column { inline-size: 26%; }
 
-.parameter-field, .parameter-type-cell { padding-block: var(--acorn-space-xs); }
+.parameter-field, .parameter-type-cell { padding-block: var(--acorn-space-1); }
 
 .parameter-field {
   display: grid;
-  gap: var(--acorn-space-xs);
-  padding-inline-start: calc(var(--acorn-space-xs) + var(--parameter-depth) * var(--acorn-space-md));
+  gap: var(--acorn-space-1);
+  padding-inline-start: calc(var(--acorn-space-1) + var(--parameter-depth) * var(--acorn-space-4));
 }
 
 .parameter-identity {
   display: flex;
   align-items: baseline;
-  gap: var(--acorn-space-xs);
+  gap: var(--acorn-space-1);
 }
 
 .parameter-name {
@@ -126,5 +126,5 @@ const rows = computed(() => parameterRows(props.schema));
   text-align: end;
 }
 
-.parameter-type-cell { padding-inline-end: var(--acorn-space-xs); }
+.parameter-type-cell { padding-inline-end: var(--acorn-space-1); }
 </style>

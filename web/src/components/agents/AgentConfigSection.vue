@@ -476,6 +476,6 @@ watch(() => props.editing, async (editing, wasEditing) => {
 </template>
 
 <style scoped>
-.agent-config-sections { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--acorn-space-2xl); }
-.agent-config-extra, .agent-config-sections-all { --acorn-stack-gap: var(--acorn-space-2xl); }
+.agent-config-sections { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--acorn-space-12); }
+.agent-config-extra, .agent-config-sections-all { --acorn-stack-gap: var(--acorn-space-12); }
 </style>

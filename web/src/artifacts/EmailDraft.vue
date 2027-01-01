@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch, shallowRef, watchPostEffect } from 'vue';
 import { AcornBox, AcornButton, AcornDialog, AcornFileUpload, AcornHeading, AcornFileThumbnail, AcornForm, AcornFormField, AcornInlineAlert, AcornInput, AcornStack, AcornText, AcornRichTextEditor, AcornTooltip, AcornLoadingIndicator } from '@es-agentflow/acorn-ui-vue';
-import { mountDocumentReader, type EmailAttachmentEdit } from '@es-agentflow/acorn-ui-agentflow/conversation';
+import { mountDocumentReader, type EmailAttachmentEdit } from '../../integration/dist/conversation.js';
 import { workspaceFileSize } from '../lib/workspace-files';
 import AppIcon from '../components/AppIcon.vue';
 import EmailRecipients from './EmailRecipients.vue';
@@ -270,7 +270,7 @@ onBeforeUnmount(() => {
         </button></AcornButton><template #content>{{ copied ? 'Copied' : 'Copy message' }}</template>
       </AcornTooltip>
     </DraftHeader>
-    <AcornInlineAlert v-if="conflict || error" tone="critical" announcement="assertive">
+    <AcornInlineAlert v-if="conflict || error" tone="danger" announcement="assertive">
       <div data-acorn-inline-alert-message>{{ conflict ? 'The draft changed. Copy your edits before reloading.' : error }}</div>
     </AcornInlineAlert>
     <AcornButton v-if="conflict" variant="secondary" size="sm"><button type="button" @click="reloadDraft">Reload draft</button></AcornButton>
@@ -349,15 +349,15 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.email { overflow-wrap: anywhere; --acorn-stack-gap: var(--acorn-space-lg); }
-.editor { --acorn-stack-gap: var(--acorn-space-md); }
-.fields { --acorn-stack-gap: var(--acorn-space-sm); }
+.email { overflow-wrap: anywhere; --acorn-stack-gap: var(--acorn-space-6); }
+.editor { --acorn-stack-gap: var(--acorn-space-4); }
+.fields { --acorn-stack-gap: var(--acorn-space-2); }
 .recipient { flex-wrap: nowrap; }
 .recipient > :first-child { min-inline-size: 3ch; }
-.tools { flex-wrap: nowrap; align-items: center; --acorn-stack-gap: var(--acorn-space-xs); }
-.value { display: grid; flex: 1; min-inline-size: 0; --acorn-button-ghost-foreground: var(--acorn-app-foreground); }
+.tools { flex-wrap: nowrap; align-items: center; --acorn-stack-gap: var(--acorn-space-1); }
+.value { display: grid; flex: 1; min-inline-size: 0; }
 
-.address { flex-wrap: nowrap; align-items: center; --acorn-stack-gap: var(--acorn-space-xs); }
+.address { flex-wrap: nowrap; align-items: center; --acorn-stack-gap: var(--acorn-space-1); }
 .with-subject .recipient > :first-child, .address > :first-child { min-inline-size: 6ch; }
 .message { white-space: pre-wrap; }
 .message :deep(p) { margin: 0; }

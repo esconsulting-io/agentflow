@@ -82,14 +82,14 @@ holdStartupWhile(() => (!host.value && !hostError.value) || authoring.selected.v
 <template>
  <main v-bind="$attrs" class="tool-authoring-workspace" aria-labelledby="tool-authoring-heading">
   <AcornSurfaceHeader><div slot="heading" class="agents-header-identity"><AcornButton variant="ghost" size="sm" class="tools-navigation-button"><button type="button" aria-label="Open navigation" :aria-expanded="menuOpen" aria-controls="agents-mobile-navigation" @click="emit('open-navigation',$event.currentTarget as HTMLButtonElement)"><AppIcon name="navigation.menu" data-acorn-button-icon="start"/></button></AcornButton><AcornHeading size="sm"><h1 id="tool-authoring-heading" ref="heading" tabindex="-1">Tool authoring</h1></AcornHeading></div><AcornButton slot="actions" variant="secondary" size="sm"><button type="button" @click="returnToTools($event.currentTarget as HTMLElement)">Return to Tools</button></AcornButton></AcornSurfaceHeader>
-  <AcornMainContent variant="full-width" class="tool-authoring-conversation"><AcornBox><AcornStack>
-   <AcornInlineAlert v-if="hostError" tone="critical" announcement="assertive">
+  <AcornMainContent width="full" class="tool-authoring-conversation"><AcornBox><AcornStack>
+   <AcornInlineAlert v-if="hostError" tone="danger" announcement="assertive">
     <div data-acorn-inline-alert-message><p>{{hostError}}</p></div>
     <div data-acorn-inline-alert-actions><AcornButton variant="secondary" size="sm"><button type="button" @click="loadHost">Retry authoring workspace</button></AcornButton></div>
    </AcornInlineAlert>
    <AcornText v-else-if="host?.state!=='ready'" size="sm" role="status"><p>{{host?.state==='target-selection'?'Choose a workspace to author a tool.':'Checking the tool-authoring workspace…'}}</p></AcornText>
    <template v-else>
-    <AcornInlineAlert v-if="authoring.chatError.value" tone="critical" announcement="assertive">
+    <AcornInlineAlert v-if="authoring.chatError.value" tone="danger" announcement="assertive">
      <div data-acorn-inline-alert-message><p>{{authoring.chatError.value}}</p></div>
      <div v-if="authoring.retryTarget.value" data-acorn-inline-alert-actions><AcornButton variant="secondary" size="sm"><button type="button" @click="authoring.retryChat">{{authoring.retryTarget.value.kind==='read'?'Retry loading conversation':'Retry authoring message'}}</button></AcornButton></div>
     </AcornInlineAlert>

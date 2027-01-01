@@ -86,7 +86,7 @@ function recoverAvailability(row: MentionTypeSummary, event: Event, action: 'che
 </template>
 
 <style scoped>
-.mention-recovery { display: flex; flex-direction: column; align-items: flex-start; gap: var(--acorn-space-md); }
+.mention-recovery { display: flex; flex-direction: column; align-items: flex-start; gap: var(--acorn-space-4); }
 .mention-types-table-viewport { max-inline-size: 100%; min-inline-size: 0; overflow-x: auto; }
 .mention-types-table { inline-size: 100%; }
 .mention-identity-column { inline-size: 24%; }

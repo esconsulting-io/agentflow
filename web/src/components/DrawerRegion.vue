@@ -26,7 +26,7 @@ defineProps<{ railLabel?: string; fill?: boolean; flush?: boolean }>();
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-items: start;
-  gap: var(--acorn-space-md);
+  gap: var(--acorn-space-4);
 }
 
 .drawer-region-main, aside {

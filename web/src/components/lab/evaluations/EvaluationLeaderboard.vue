@@ -253,14 +253,14 @@ function comparisonValue(value: Metric, base: Metric | undefined) {
 </template>
 <style scoped>
 .record-name { white-space: normal; overflow-wrap: anywhere; }
-.evaluation-leaderboard-header { display: flex; align-items: center; flex-wrap: wrap; gap: var(--acorn-space-sm); }
+.evaluation-leaderboard-header { display: flex; align-items: center; flex-wrap: wrap; gap: var(--acorn-space-2); }
 .evaluation-leaderboard-header > :first-child { margin-inline-end: auto; }
 .evaluation-leaderboard-scroll { overflow-x: auto; max-inline-size: 100%; }
 .evaluation-leaderboard:not(.evaluation-leaderboard-compact) { min-inline-size: 56rem; }
 .evaluation-leaderboard-compact .evaluation-leaderboard-candidate { min-inline-size: 8rem; }
 .evaluation-leaderboard thead th { white-space: nowrap; }
-.evaluation-leaderboard-candidate { display: flex; align-items: center; gap: var(--acorn-space-xs); min-inline-size: 15.5rem; }
+.evaluation-leaderboard-candidate { display: flex; align-items: center; gap: var(--acorn-space-1); min-inline-size: 15.5rem; }
 .candidate-wrap { flex-wrap: wrap; }
 .evaluation-leaderboard-badge { flex: none; }
-.evaluation-leaderboard-best { margin-inline-start: calc(var(--acorn-space-sm) - var(--acorn-space-xs)); }
+.evaluation-leaderboard-best { margin-inline-start: calc(var(--acorn-space-2) - var(--acorn-space-1)); }
 </style>

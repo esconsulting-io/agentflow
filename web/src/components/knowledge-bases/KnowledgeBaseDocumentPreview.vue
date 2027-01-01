@@ -34,4 +34,4 @@ onBeforeUnmount(reset);
  </AcornStack></DrawerRegion>
  </AcornPanel>
 </template>
-<style scoped>.kb-document-metadata{display:flex;flex-wrap:wrap;gap:var(--acorn-space-sm)}</style>
+<style scoped>.kb-document-metadata{display:flex;flex-wrap:wrap;gap:var(--acorn-space-2)}</style>

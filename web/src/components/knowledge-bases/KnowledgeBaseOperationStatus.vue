@@ -16,4 +16,4 @@ defineProps<{store:KnowledgeBaseRowOperations}>();
   </article>
  </AcornStack></section></AcornBox>
 </template>
-<style scoped>.kb-row-operation{display:flex;align-items:center;flex-wrap:wrap;gap:var(--acorn-space-sm)}.kb-row-operation p{overflow-wrap:anywhere}</style>
+<style scoped>.kb-row-operation{display:flex;align-items:center;flex-wrap:wrap;gap:var(--acorn-space-2)}.kb-row-operation p{overflow-wrap:anywhere}</style>

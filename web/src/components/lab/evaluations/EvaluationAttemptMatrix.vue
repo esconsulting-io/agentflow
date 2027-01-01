@@ -148,22 +148,22 @@ function isSelected(row: number, column: number) {
   overflow-x: auto;
   max-inline-size: 100%;
   scrollbar-width: thin;
-  padding-block: var(--acorn-space-xs) var(--acorn-space-md);
+  padding-block: var(--acorn-space-1) var(--acorn-space-4);
 }
 .evaluation-matrix-grid {
   display: grid;
   grid-template-columns: minmax(9rem, 14rem) repeat(var(--matrix-columns), minmax(0.875rem, 1.25rem)) max-content;
-  gap: var(--acorn-space-xs);
+  gap: var(--acorn-space-1);
   inline-size: max-content;
 }
 .evaluation-matrix-row, .evaluation-matrix-attempt { display: contents; }
-.evaluation-matrix-rowheader { display: flex; align-items: center; gap: var(--acorn-space-xs); overflow: hidden; padding-inline-end: var(--acorn-space-sm); text-overflow: ellipsis; white-space: nowrap; }
+.evaluation-matrix-rowheader { display: flex; align-items: center; gap: var(--acorn-space-1); overflow: hidden; padding-inline-end: var(--acorn-space-2); text-overflow: ellipsis; white-space: nowrap; }
 .evaluation-matrix-model { min-inline-size: 0; max-inline-size: 100%; }
-.evaluation-matrix-cell { display: grid; place-items: center; inline-size: 100%; aspect-ratio: 1; min-block-size: 0.875rem; scroll-margin-block: var(--acorn-space-md); }
+.evaluation-matrix-cell { display: grid; place-items: center; inline-size: 100%; aspect-ratio: 1; min-block-size: 0.875rem; scroll-margin-block: var(--acorn-space-4); }
 .evaluation-matrix-mark { inline-size: 0.875rem; aspect-ratio: 1; }
-.evaluation-matrix-candidate-rate { align-self: center; text-align: end; padding-inline-start: var(--acorn-space-sm); }
-.evaluation-matrix-rate-row > * { margin-block-start: var(--acorn-space-sm); }
+.evaluation-matrix-candidate-rate { align-self: center; text-align: end; padding-inline-start: var(--acorn-space-2); }
+.evaluation-matrix-rate-row > * { margin-block-start: var(--acorn-space-2); }
 .evaluation-matrix-rate-row .evaluation-matrix-rowheader { align-items: start; }
-.evaluation-matrix-question-rate { display: flex; align-items: end; justify-content: center; block-size: var(--acorn-space-xl); }
+.evaluation-matrix-question-rate { display: flex; align-items: end; justify-content: center; block-size: var(--acorn-space-8); }
 .evaluation-matrix-rate-bar { inline-size: 100%; min-block-size: 1px; }
 </style>

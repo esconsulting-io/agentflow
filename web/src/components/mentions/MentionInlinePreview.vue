@@ -63,7 +63,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.mention-inline-preview { --app-surface-background: var(--acorn-app-subtle-background); --acorn-app-muted-background: var(--acorn-app-surface-background); --acorn-badge-neutral-background: var(--acorn-app-surface-background); --acorn-button-ghost-foreground: var(--acorn-app-foreground); block-size: 150px; min-inline-size: 0; }
+.mention-inline-preview { --app-surface-background: var(--acorn-bg-subtle); --acorn-bg-muted: var(--acorn-bg-surface); block-size: 150px; min-inline-size: 0; }
 .mention-inline-preview__content { display: grid; place-items: center; inline-size: 100%; block-size: 100%; min-inline-size: 0; }
 .mention-inline-preview__citation { display: inline-flex; max-inline-size: 100%; }
 </style>

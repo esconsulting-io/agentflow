@@ -161,7 +161,7 @@ async function closeDetail() {
           </div>
           <div data-acorn-tabs-panels>
             <section data-acorn-tabs-panel="overview">
-              <DrawerRegion><AcornStack gap="--acorn-space-sm">
+              <DrawerRegion><AcornStack gap="sm">
         <slot name="run-management" />
         <AcornText v-if="repository.mode === 'live'" tone="secondary" size="sm"><p>Run overrides and current agent settings</p></AcornText>
         <LoadingStatus v-if="loading" message="Loading run settings…" />
@@ -204,7 +204,7 @@ async function closeDetail() {
               </DrawerRegion>
             </section>
             <section v-for="kind in experimentResourceKinds" :key="kind.id" :data-acorn-tabs-panel="kind.id">
-              <DrawerRegion class="experiment-settings-region"><AcornStack class="experiment-settings-panel" gap="--acorn-space-md">
+              <DrawerRegion class="experiment-settings-region"><AcornStack class="experiment-settings-panel" gap="md">
                 <div class="experiment-settings-filters">
                   <AcornFormField class="experiment-settings-filter-field" :label="`Search ${kind.label.toLowerCase()}`">
                     <AcornSearchInput size="sm"><AcornInput size="sm"><input type="text" role="searchbox" v-model="filters[kind.id].query" /></AcornInput></AcornSearchInput>
@@ -245,7 +245,7 @@ async function closeDetail() {
               </AcornStack></DrawerRegion>
             </section>
             <section data-acorn-tabs-panel="instructions">
-              <DrawerRegion class="experiment-settings-region"><AcornStack class="experiment-settings-panel" gap="--acorn-space-md">
+              <DrawerRegion class="experiment-settings-region"><AcornStack class="experiment-settings-panel" gap="md">
                 <AcornFormField label="Instruction section" class="experiment-settings-section-field">
                   <AcornSelect size="sm" :value="selectedSection" controlled @select-change-request="section = $event.detail.value">
                     <select data-acorn-select-control>
@@ -282,7 +282,7 @@ async function closeDetail() {
 
 <style scoped>
 .experiment-settings-tabs > [data-acorn-tabs-list] { overflow-x: auto; }
-.experiment-settings-tabs > [data-acorn-tabs-panels] { margin-block-start: var(--acorn-space-md); }
+.experiment-settings-tabs > [data-acorn-tabs-panels] { margin-block-start: var(--acorn-space-4); }
 .experiment-settings-comparisons,
 .experiment-settings-comparisons [data-acorn-tabs-panels],
 .experiment-settings-comparisons [data-acorn-tabs-panel]:not([data-acorn-tabs-inactive]),
@@ -298,7 +298,7 @@ async function closeDetail() {
 .experiment-settings-comparisons .experiment-settings-filters,
 .experiment-settings-comparisons .experiment-settings-section-field { flex-shrink: 0; }
 .experiment-settings-comparisons .experiment-settings-sticky { flex-shrink: 1; min-block-size: 6rem; }
-.experiment-settings-filters { display: flex; flex-wrap: wrap; align-items: end; gap: var(--acorn-space-md); }
+.experiment-settings-filters { display: flex; flex-wrap: wrap; align-items: end; gap: var(--acorn-space-4); }
 .experiment-settings-filters > *, .experiment-settings-section-field { max-inline-size: 100%; }
 .experiment-settings-filter-field { inline-size: 16rem; }
 .experiment-settings-section-field { inline-size: 18rem; }

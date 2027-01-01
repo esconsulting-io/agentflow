@@ -89,4 +89,4 @@ const failureMessage = computed(() => {
   </AcornStack></section>
  </AcornStack></section>
 </template>
-<style scoped>.kb-search-controls{display:contents}.kb-search-numbers{display:flex;flex-wrap:wrap;gap:var(--acorn-space-md)}.kb-search-numbers>*{flex:1 1 180px;min-inline-size:0;max-inline-size:100%}.kb-search-badges{display:flex;flex-wrap:wrap;gap:var(--acorn-space-sm)}</style>
+<style scoped>.kb-search-controls{display:contents}.kb-search-numbers{display:flex;flex-wrap:wrap;gap:var(--acorn-space-4)}.kb-search-numbers>*{flex:1 1 180px;min-inline-size:0;max-inline-size:100%}.kb-search-badges{display:flex;flex-wrap:wrap;gap:var(--acorn-space-2)}</style>

@@ -30,25 +30,25 @@ const technicalRows = computed(() => {
 
 <template>
   <DrawerRegion fill rail-label="Artifact details" data-resource-detail="artifacts">
-    <AcornStack gap="--acorn-space-lg" class="artifact-detail-main">
-      <AcornStack gap="--acorn-space-sm">
+    <AcornStack gap="lg" class="artifact-detail-main">
+      <AcornStack gap="sm">
         <AcornHeading size="sm"><h3>Description</h3></AcornHeading>
         <AcornText size="md"><p class="artifact-description">{{ record.description?.trim() || 'No description provided.' }}</p></AcornText>
       </AcornStack>
       <section class="artifact-detail-preview" aria-label="Preview">
-        <AcornStack gap="--acorn-space-sm" class="artifact-detail-main">
+        <AcornStack gap="sm" class="artifact-detail-main">
           <AcornHeading size="sm"><h3>Preview</h3></AcornHeading>
           <ArtifactDrawerPreview :key="record.id" :record="record" @dismiss="emit('dismiss')" />
         </AcornStack>
       </section>
     </AcornStack>
     <template #rail>
-      <AcornStack gap="--acorn-space-md">
+      <AcornStack gap="md">
         <AcornHeading size="sm"><h3>Details</h3></AcornHeading>
         <ItemDetailInformation :rows="rows" stacked />
         <slot name="context-details" />
         <AcornDisclosure :key="record.id" label="Technical details" size="sm" content-alignment="edge"
-          content-gap="--acorn-space-sm">
+          content-gap="--acorn-space-2">
           <ItemDetailInformation :rows="technicalRows" stacked />
         </AcornDisclosure>
       </AcornStack>

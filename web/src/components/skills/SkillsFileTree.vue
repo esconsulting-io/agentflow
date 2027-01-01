@@ -66,7 +66,7 @@ async function key(event: KeyboardEvent) {
         <AcornButton class="file-row" data-acorn-file-tree-trigger :variant="!node.folder && selected === node.path ? 'secondary' : 'ghost'" size="sm">
           <button type="button" v-bind="$slots['file-actions'] ? { tabindex: -1, 'aria-label': node.label } : treeItem(node)" @click="activate(node)">
             <AppIcon :name="node.folder ? expanded.has(node.id) ? 'action.dropdown' : 'navigation.expand' : 'page.files'"
-              data-acorn-button-icon="start" :style="{ marginInlineStart: `min(50%, calc(var(--acorn-space-md) * ${node.depth}))` }" />
+              data-acorn-button-icon="start" :style="{ marginInlineStart: `min(50%, calc(var(--acorn-space-4) * ${node.depth}))` }" />
             <SkillFilename class="file-row-label" :name="node.label" :folder="node.folder" />
           </button>
         </AcornButton>

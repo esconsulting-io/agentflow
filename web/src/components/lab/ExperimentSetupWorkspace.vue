@@ -165,7 +165,7 @@ holdStartupWhile(() => state.value === "loading");
     <AcornText v-if="state === 'ready' && !available.length"><p>No candidates are available for this experiment.</p></AcornText>
     <AcornForm v-if="available.length" layout="vertical" control-size="md"><form id="experiment-setup-form" aria-labelledby="experiment-setup-title-form" @submit.prevent="create">
       <CreateFormSections>
-      <AcornStack gap="--acorn-space-md">
+      <AcornStack gap="md">
         <AcornRadioGroup v-if="!seed" appearance="tiles" orientation="horizontal">
           <fieldset :disabled="state !== 'ready'">
             <legend>Experiment type</legend>
@@ -222,8 +222,8 @@ holdStartupWhile(() => state.value === "loading");
     </form></AcornForm>
     <template v-if="preview" #preview>
       <section aria-labelledby="experiment-conversation-title">
-        <AcornStack gap="--acorn-space-lg">
-          <AcornStack gap="--acorn-space-xs">
+        <AcornStack gap="lg">
+          <AcornStack gap="xs">
             <AcornHeading size="lg"><h2 id="experiment-conversation-title">Conversation preview</h2></AcornHeading>
             <AcornText v-if="available[0]" tone="secondary"><p>{{ available[0].name }}</p></AcornText>
           </AcornStack>
@@ -233,7 +233,7 @@ holdStartupWhile(() => state.value === "loading");
           </AcornContentSection>
           <AcornContentSection>
             <AcornHeading slot="heading" size="lg"><h3>Saved answer</h3></AcornHeading>
-            <AcornStack v-if="answerExcerpt" gap="--acorn-space-xs">
+            <AcornStack v-if="answerExcerpt" gap="xs">
               <AcornText v-if="!answerOpen" :max-lines="3"><p class="lab-message-content">{{ answerExcerpt }}</p></AcornText>
               <AcornDisclosure label="Read full answer" size="sm" content-alignment="edge"
                 :open="answerOpen" @disclosure-toggle="answerOpen = $event.detail.open">

@@ -83,7 +83,7 @@ defineExpose({focusHeading:()=>drawer.value?.focusHeading()});
   :submit-disabled="!valid||controller.createBusy" :initial-focus="null"
   :return-focus="controller.createReturnFocus()" @close="requestDismiss">
   <AcornStack>
-   <AcornInlineAlert v-if="controller.createError" tone="critical" announcement="assertive"><div data-acorn-inline-alert-message><AcornText size="sm"><p>{{controller.createError}}</p></AcornText></div><AcornButton v-if="controller.createError.includes('load models')" variant="secondary" size="sm"><button type="button" @click="controller.loadCreateModels">Retry models</button></AcornButton></AcornInlineAlert>
+   <AcornInlineAlert v-if="controller.createError" tone="danger" announcement="assertive"><div data-acorn-inline-alert-message><AcornText size="sm"><p>{{controller.createError}}</p></AcornText></div><AcornButton v-if="controller.createError.includes('load models')" variant="secondary" size="sm"><button type="button" @click="controller.loadCreateModels">Retry models</button></AcornButton></AcornInlineAlert>
    <AcornText v-if="controller.createModelsLoading" size="sm" role="status"><AcornLoadingIndicator variant="spinner" aria-hidden="true" /><p>Loading guardrail models…</p></AcornText>
    <AcornForm layout="horizontal" control-size="md" class="settings-field-layout">
     <form :id="id+'-form'" aria-label="Create Guardrail" data-acorn-settings-widths novalidate @submit.prevent="submit">
@@ -164,6 +164,6 @@ defineExpose({focusHeading:()=>drawer.value?.focusHeading()});
 <style scoped>
 .guardrail-create-sections {
   display: grid;
-  gap: var(--acorn-space-xl);
+  gap: var(--acorn-space-8);
 }
 </style>

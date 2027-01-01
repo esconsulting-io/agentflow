@@ -76,7 +76,7 @@ function dismissOnEscape(event: KeyboardEvent) {
 </template>
 <style scoped>
 .evaluation-candidate-panel { min-inline-size: 0; }
-.evaluation-candidate-panel-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--acorn-space-sm); }
-.candidate-quick-heading { display: flex; align-items: start; justify-content: space-between; gap: var(--acorn-space-sm); overflow-wrap: anywhere; }
-.candidate-quick-identity { display: flex; align-items: center; gap: var(--acorn-space-xs); min-inline-size: 0; }
+.evaluation-candidate-panel-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--acorn-space-2); }
+.candidate-quick-heading { display: flex; align-items: start; justify-content: space-between; gap: var(--acorn-space-2); overflow-wrap: anywhere; }
+.candidate-quick-identity { display: flex; align-items: center; gap: var(--acorn-space-1); min-inline-size: 0; }
 </style>

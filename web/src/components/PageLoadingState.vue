@@ -30,6 +30,6 @@ holdStartupWhile(() => true);
 .page-loading-label {
   display: inline-flex;
   align-items: center;
-  gap: var(--acorn-space-sm);
+  gap: var(--acorn-space-2);
 }
 </style>

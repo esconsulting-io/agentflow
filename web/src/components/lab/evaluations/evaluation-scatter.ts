@@ -15,9 +15,9 @@ export const highlightPalette = [
   ...["sky", "coral", "green", "violet", "amber", "aqua", "berry", "orange", "teal", "orchid", "rose"].map(name => `var(--acorn-chart-category-${name})`),
   "var(--acorn-chart-series-5)",
 ] as const;
-export const otherPaint = "var(--acorn-app-foreground)";
+export const otherPaint = "var(--acorn-fg)";
 const accuracyId = "accuracy", frontierId = "frontier";
-const frontierPaint = "var(--acorn-app-foreground)";
+const frontierPaint = "var(--acorn-fg)";
 const reasoningStyles = {
   default: { label: "No explicit effort", shape: "circle" },
   disabled: { label: "Reasoning off", shape: "cross" },

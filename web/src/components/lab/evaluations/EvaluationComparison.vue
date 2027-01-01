@@ -70,7 +70,7 @@ watch(configurationPosition, position => emit("configuration", position), { imme
 </script>
 <template>
   <AcornStack v-if="stats.length" class="candidate-comparison">
-    <AcornCard v-if="showChart" body-inset="flush">
+    <AcornCard v-if="showChart" body-inset="none">
       <AcornSplitLayout class="evaluation-overview-split" :view="quickVisible ? 'split' : 'primary'" :resizable="false"
         :bounds="{ primaryMin: 512, companionMin: 256, companionMax: 320 }"
         primary-label="Model performance chart" companion-label="Candidate quick view">
@@ -140,7 +140,7 @@ watch(configurationPosition, position => emit("configuration", position), { imme
 </template>
 <style scoped>
 .candidate-comparison { container-type: inline-size; }
-.evaluation-performance-heading { display: flex; align-items: center; gap: var(--acorn-space-xs); }
-.evaluation-performance-info { inline-size: min(22rem, calc(100vw - var(--acorn-space-lg))); }
+.evaluation-performance-heading { display: flex; align-items: center; gap: var(--acorn-space-1); }
+.evaluation-performance-info { inline-size: min(22rem, calc(100vw - var(--acorn-space-6))); }
 .evaluation-overview-split { block-size: auto; }
 </style>

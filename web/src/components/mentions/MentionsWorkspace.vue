@@ -157,6 +157,6 @@ holdStartupWhile(() => (!host.value && !hostError.value) || (host.value?.state =
 </template>
 
 <style scoped>
-.mention-provider-recovery { display: flex; flex-direction: column; align-items: flex-start; gap: var(--acorn-space-md); }
-.mention-leave-actions { display:flex; flex-wrap:wrap; justify-content:end; gap:var(--acorn-space-sm); }
+.mention-provider-recovery { display: flex; flex-direction: column; align-items: flex-start; gap: var(--acorn-space-4); }
+.mention-leave-actions { display:flex; flex-wrap:wrap; justify-content:end; gap:var(--acorn-space-2); }
 </style>

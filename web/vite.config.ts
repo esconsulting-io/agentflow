@@ -3,7 +3,7 @@ import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import vue from "@vitejs/plugin-vue";
 import { defineConfig } from "vite";
-import { agentFlowConversationAssets } from "@es-agentflow/acorn-ui-agentflow/vite";
+import { agentFlowConversationAssets } from "./integration/dist/vite.js";
 import { localCoreTarget, localRuntime } from "./scripts/local-vite.ts";
 
 export default defineConfig(({ mode, command }) => {

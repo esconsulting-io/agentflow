@@ -40,5 +40,5 @@ watch(() => props.pending, async (pending) => {
 <style scoped>
 .callback-page { display: grid; inline-size: 100%; block-size: 100%; overflow: auto; place-items: center; }
 .callback-content { box-sizing: border-box; inline-size: 100%; max-inline-size: 420px; }
-.product-identity { display: flex; align-items: center; gap: var(--acorn-space-sm); }
+.product-identity { display: flex; align-items: center; gap: var(--acorn-space-2); }
 </style>

@@ -25,6 +25,6 @@ defineProps<{ rows: { action: string; reason: string }[] }>();
 </template>
 
 <style scoped>
-.ordinal { min-inline-size: var(--acorn-space-md); }
-.recommendation { --acorn-stack-gap: var(--acorn-space-xs); }
+.ordinal { min-inline-size: var(--acorn-space-4); }
+.recommendation { --acorn-stack-gap: var(--acorn-space-1); }
 </style>

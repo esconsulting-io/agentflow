@@ -180,8 +180,8 @@ test('MN02 centers the inline citation in a 150px preview beside a fixed details
     const trigger = element.querySelector('button[data-acorn-source-trigger]');
     const badge = element.closest('acorn-badge');
     const sample = document.createElement('span');
-    sample.style.color = 'var(--acorn-app-foreground)';
-    sample.style.backgroundColor = 'var(--acorn-app-surface-background)';
+    sample.style.color = 'var(--acorn-fg)';
+    sample.style.backgroundColor = 'var(--acorn-bg-surface)';
     document.body.append(sample);
     const expected = getComputedStyle(sample).color;
     const actual = trigger ? getComputedStyle(trigger).color : '';

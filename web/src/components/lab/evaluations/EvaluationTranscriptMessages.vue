@@ -74,7 +74,7 @@ const tone = (verdict: string) => verdict === "pass" ? "success" : verdict === "
   </ol>
 </template>
 <style scoped>
-.evaluation-transcript { display: grid; gap: var(--acorn-space-lg); margin: 0; padding: 0; list-style: none; }
-.evaluation-transcript-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--acorn-space-sm); }
+.evaluation-transcript { display: grid; gap: var(--acorn-space-6); margin: 0; padding: 0; list-style: none; }
+.evaluation-transcript-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--acorn-space-2); }
 .evaluation-transcript-text { overflow-wrap: anywhere; white-space: pre-wrap; }
 </style>

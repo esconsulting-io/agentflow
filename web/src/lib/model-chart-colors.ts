@@ -22,13 +22,13 @@ const fallbackCategories = ['orange', 'teal', 'orchid', 'rose'] as const;
 const categoryPaint = (category: string) => `var(--acorn-chart-category-${category})`;
 const shades = [
   '',
-  'var(--acorn-app-foreground) 29%',
-  'var(--acorn-app-surface-background) 21%',
-  'var(--acorn-app-foreground) 45%',
-  'var(--acorn-app-surface-background) 34%',
+  'var(--acorn-fg) 29%',
+  'var(--acorn-bg-surface) 21%',
+  'var(--acorn-fg) 45%',
+  'var(--acorn-bg-surface) 34%',
 ];
 
-export const otherModelColor = 'var(--acorn-chart-axis-color)';
+export const otherModelColor = 'var(--acorn-border-control)';
 
 function hash(value: string) {
   return [...value].reduce((result, char) => Math.imul(result ^ char.charCodeAt(0), 16777619), 2166136261) >>> 0;
@@ -108,7 +108,7 @@ export function modelChartColors(models: readonly (ModelIdentity & { id: string 
       .find(candidate => !used.has(candidate)) ?? used.size;
     used.add(slot);
     usedByFamily.set(paint, used);
-    const mix = shades[slot] ?? `var(--acorn-app-foreground) ${64 + 24 * (1 - 0.8 ** (slot - shades.length))}%`;
+    const mix = shades[slot] ?? `var(--acorn-fg) ${64 + 24 * (1 - 0.8 ** (slot - shades.length))}%`;
     colors.set(model.id, mix ? `color-mix(in srgb, ${paint}, ${mix})` : paint);
   }
   return colors;

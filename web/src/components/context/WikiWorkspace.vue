@@ -125,7 +125,7 @@ holdStartupWhile(() => catalogState.value === "loading" || state.value.phase ===
    <WorkspaceSectionLayout :shell="agentContextShell" :view="wikiNavigationPage" :active-page="wikiNavigationPage.id"
       :navigation-pages="pages" :link="link" :compact="narrow" :menu-open="menuOpen"
       @navigate="(event, path) => navigate(event, link(path))" @open-navigation="$emit('open-navigation', $event)">
-    <template #main-content><AcornMainContent variant="constrained"><AcornStack role="group" aria-labelledby="wiki-heading">
+    <template #main-content><AcornMainContent width="constrained"><AcornStack role="group" aria-labelledby="wiki-heading">
      <div class="wiki-page-header"><AcornHeading size="xl"><h1 id="wiki-heading" ref="heading" tabindex="-1">Wiki</h1></AcornHeading><AcornButton variant="primary" size="sm"><button ref="newPage" type="button" :disabled="busy||unresolved||catalogState==='retired'" @click="create">New page</button></AcornButton></div>
      <AcornText size="sm" tone="secondary"><p>Pages are private to you.</p></AcornText>
      <AcornInput size="sm"><AcornFormField label="Search Wiki"><input type="text" role="searchbox" :value="searchDraft" :disabled="catalogState==='retired'" autocomplete="off" @input="search" /></AcornFormField></AcornInput>
@@ -213,6 +213,6 @@ holdStartupWhile(() => catalogState.value === "loading" || state.value.phase ===
 
 <style scoped>
 .wiki-workspace { height:100%; min-width:0; }
-.wiki-heading { display:flex; align-items:center; gap:var(--acorn-space-sm); }
-.wiki-page-header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:var(--acorn-space-sm); }
+.wiki-heading { display:flex; align-items:center; gap:var(--acorn-space-2); }
+.wiki-page-header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:var(--acorn-space-2); }
 </style>

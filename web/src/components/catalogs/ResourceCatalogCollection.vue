@@ -235,6 +235,6 @@ holdStartupWhile(() => state.value === "loading");
 <style scoped>
 .resource-catalog-description { display: block; max-inline-size: 28rem; white-space: normal; }
 
-.resource-catalog-tags { display: flex; flex-wrap: wrap; gap: var(--acorn-space-xs); }
-.resource-catalog-feedback { display: flex; flex-direction: column; gap: var(--acorn-space-md); }
+.resource-catalog-tags { display: flex; flex-wrap: wrap; gap: var(--acorn-space-1); }
+.resource-catalog-feedback { display: flex; flex-direction: column; gap: var(--acorn-space-4); }
 </style>

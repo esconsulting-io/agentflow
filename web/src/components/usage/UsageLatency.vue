@@ -85,5 +85,5 @@ const trendChart = computed<ChartValue>(() => {
   </AcornStack>
 </template>
 <style scoped>
-.usage-latency-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:var(--acorn-space-md);}
+.usage-latency-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:var(--acorn-space-4);}
 </style>

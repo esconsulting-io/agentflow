@@ -188,7 +188,7 @@ defineExpose({ focus: () => heading.value?.focus() });
               <ChatSurface v-else :recorded="recorded" :recorded-user="{ label: 'User message', author: 'User' }">
                 <template v-for="message in reviewMessages" :key="message.id" #[`review:${message.id}`]>
                   <AcornStack class="explorer-message">
-                    <AcornStack v-if="message.role === 'assistant'" direction="inline" gap="--acorn-space-sm">
+                    <AcornStack v-if="message.role === 'assistant'" direction="inline" gap="sm">
                       <NativeChatItem kind="response-actions" :value="responseActions(message)" />
                       <AcornText v-if="!message.feedback || message.feedback === 'none'" size="xs" tone="secondary"><span>No feedback</span></AcornText>
                       <AcornButton v-if="sourcePath(message)" variant="secondary" size="sm"><a :href="sourcePath(message)!" @click="$emit('navigate', $event, sourcePath(message)!)"><AppIcon name="page.experiments" data-acorn-button-icon="start" />Test in Agent Lab</a></AcornButton>
@@ -240,7 +240,7 @@ defineExpose({ focus: () => heading.value?.focus() });
                 <div><dt>Recorded scope</dt><dd>{{ scope }}</dd></div>
                 <div v-if="topics.length"><dt>Topics</dt><dd><AcornStack direction="inline"><AcornBadge v-for="topic in topics" :key="topic.id" size="sm">{{ topic.name }}{{ topic.active ? '' : ' (archived)' }}</AcornBadge></AcornStack></dd></div>
               </dl></AcornInformationList>
-              <AcornDisclosure v-if="repository.info" label="Usage and cost" size="sm" content-alignment="edge" content-gap="--acorn-space-sm"
+              <AcornDisclosure v-if="repository.info" label="Usage and cost" size="sm" content-alignment="edge" content-gap="--acorn-space-2"
                 summary-width="full" indicator-placement="trailing" @disclosure-toggle="event => { if (event.detail.open) loadInfo(); }">
                 <LoadingStatus v-if="infoState === 'loading'" message="Loading conversation info…" />
                 <ReadFailureAlert v-else-if="infoState === 'error'" message="Couldn’t load usage and cost." @retry="loadInfo(true)" />
@@ -263,5 +263,5 @@ defineExpose({ focus: () => heading.value?.focus() });
 
 <style scoped>
 .explorer-scroll { overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
-.explorer-message { margin-block-start: var(--acorn-space-sm); min-inline-size: 0; overflow-wrap: anywhere; }
+.explorer-message { margin-block-start: var(--acorn-space-2); min-inline-size: 0; overflow-wrap: anywhere; }
 </style>

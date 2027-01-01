@@ -16,7 +16,7 @@ const descriptionRows = computed(() => props.description === undefined ? [] : [{
 <template>
   <div class="item-detail-content" :class="{ 'item-detail-editing': editing }">
     <DrawerRegion v-if="descriptionRows.length || $slots.notice || $slots.information || $slots.sections">
-      <AcornStack gap="--acorn-space-md">
+      <AcornStack gap="md">
         <slot name="notice" />
         <AcornHeading v-if="descriptionRows.length || $slots.information" size="sm"><h3>Details</h3></AcornHeading>
         <ItemDetailInformation v-if="descriptionRows.length" :rows="descriptionRows" stacked />

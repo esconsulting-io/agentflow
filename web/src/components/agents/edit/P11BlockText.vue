@@ -60,7 +60,7 @@ function typed(event: Event) {
 
 <style scoped>
 /* Arrangement only. */
-.p11-text { display: grid; gap: var(--acorn-space-sm); min-inline-size: 0; }
+.p11-text { display: grid; gap: var(--acorn-space-2); min-inline-size: 0; }
 .p11-text > [role="status"]:empty { display: none; }
 .p11-row { display: flex; min-inline-size: 0; }
 </style>

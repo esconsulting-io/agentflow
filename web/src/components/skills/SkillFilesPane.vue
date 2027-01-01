@@ -208,11 +208,11 @@ defineExpose({ reset, focusEditor });
 <template>
   <DrawerRegion fill :flush="!!draft" class="skill-files-inset">
     <slot name="notice" />
-    <AcornCard body-inset="flush" class="skill-files-frame">
+    <AcornCard body-inset="none" class="skill-files-frame">
       <AcornFileBrowser ref="fileBrowser" :preview-locked="adding">
         <template #files>
           <div class="skill-file-navigation" @focusin="revealFileControl">
-            <AcornStack gap="--acorn-space-sm">
+            <AcornStack gap="sm">
               <AcornMenu v-if="editor" label="Add file" placement="bottom-start" @menu-select="beginFileEntry">
                 <AcornTooltip>
                   <AcornButton variant="secondary" size="sm">
@@ -267,7 +267,7 @@ defineExpose({ reset, focusEditor });
             </AcornForm>
             <AcornStack v-else-if="fileEntry === 'upload'">
               <AcornHeading size="sm"><h3 ref="uploadHeading" tabindex="-1">Upload support files</h3></AcornHeading>
-              <AcornInlineAlert v-if="uploadError" tone="critical" announcement="assertive">
+              <AcornInlineAlert v-if="uploadError" tone="danger" announcement="assertive">
                 <div data-acorn-inline-alert-message>{{ uploadError }}</div>
               </AcornInlineAlert>
               <AcornFileUpload variant="area" label="Choose files" description="Drop UTF-8 text files here."
@@ -297,7 +297,7 @@ defineExpose({ reset, focusEditor });
           </div>
           <div v-else class="skill-file-reader" :aria-busy="fileState === 'loading' || undefined">
             <LoadingStatus v-if="fileState === 'loading'" message="Loading file…" />
-          <AcornInlineAlert v-else-if="fileState === 'error'" tone="critical" announcement="assertive">
+          <AcornInlineAlert v-else-if="fileState === 'error'" tone="danger" announcement="assertive">
             <div data-acorn-inline-alert-message><p>Couldn’t load {{ selected }}.</p></div>
             <div data-acorn-inline-alert-actions>
               <AcornButton variant="secondary" size="sm"><button type="button" @click="readFile">Retry loading file</button></AcornButton>
@@ -335,7 +335,7 @@ defineExpose({ reset, focusEditor });
 .skill-files-inset {
   display: flex;
   flex-direction: column;
-  gap: var(--acorn-space-md);
+  gap: var(--acorn-space-4);
 }
 
 .skill-files-frame {
@@ -351,20 +351,20 @@ defineExpose({ reset, focusEditor });
   flex-direction: column;
   min-inline-size: 0;
   min-block-size: 0;
-  padding-inline: var(--acorn-space-md);
+  padding-inline: var(--acorn-space-4);
   overflow: auto;
   overscroll-behavior: contain;
 }
 .skill-file-navigation {
   max-block-size: 100%;
-  padding: var(--acorn-space-sm);
+  padding: var(--acorn-space-2);
   overflow: auto;
   overscroll-behavior: contain;
 }
 
 .skill-file-editor {
   min-inline-size: 0;
-  padding: var(--acorn-space-md);
+  padding: var(--acorn-space-4);
   overflow: auto;
   overscroll-behavior: contain;
 }
@@ -372,16 +372,16 @@ defineExpose({ reset, focusEditor });
 .skill-file-document { block-size: 100%; }
 
 .skill-file-document-field {
-  --skill-file-label-space: calc(var(--acorn-text-sm-line-height) + var(--acorn-form-field-row-gap));
+  --skill-file-label-space: calc(var(--acorn-leading-sm) + var(--acorn-form-field-row-gap));
 
   container-type: size;
   flex: 1;
-  min-block-size: calc(var(--acorn-form-control-md-min-block-size) + var(--skill-file-label-space));
+  min-block-size: calc(var(--acorn-control-md-height) + var(--skill-file-label-space));
 }
 
 .skill-file-document-field > * {
   /* stylelint-disable-next-line acorn/theme-scale -- Both file editors use the remaining pane height below their label. The minimum depends on this container's height. */
-  --acorn-form-control-md-min-block-size: calc(100cqh - var(--skill-file-label-space));
+  --acorn-control-md-height: calc(100cqh - var(--skill-file-label-space));
 }
 
 .skill-file-actions {
@@ -389,7 +389,7 @@ defineExpose({ reset, focusEditor });
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
-  gap: var(--acorn-space-sm);
+  gap: var(--acorn-space-2);
 }
 
 </style>

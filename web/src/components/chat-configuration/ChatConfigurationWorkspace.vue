@@ -527,5 +527,5 @@ holdStartupWhile(() => busy.value);
 
 <style scoped>
 .chat-settings-fields { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
-.chat-settings-fields > legend { padding: 0; margin-block-end: var(--acorn-space-sm); }
+.chat-settings-fields > legend { padding: 0; margin-block-end: var(--acorn-space-2); }
 </style>

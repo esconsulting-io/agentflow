@@ -56,7 +56,7 @@ watch(pending, async (now, before) => {
       <!-- The button shows the spinner; this line says what is happening, to everyone. -->
       <div v-if="pending?.phase === 'deleting'" ref="progress"><AcornText size="sm" role="status"><p>Deleting {{ target.name }}…</p></AcornText></div>
       <div v-else-if="notice" ref="message">
-        <AcornInlineAlert :key="notice.kind" :tone="notice.kind === 'unconfirmed' ? 'warning' : 'critical'" announcement="assertive">
+        <AcornInlineAlert :key="notice.kind" :tone="notice.kind === 'unconfirmed' ? 'warning' : 'danger'" announcement="assertive">
           <div data-acorn-inline-alert-message><p>{{ notice.text }}</p></div>
           <div v-if="notice.kind === 'unconfirmed'" data-acorn-inline-alert-actions>
             <AcornButton variant="secondary" size="sm" :loading="pending?.phase === 'checking'">
