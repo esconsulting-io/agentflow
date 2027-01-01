@@ -1382,6 +1382,7 @@ export function createSdkChatRepository(options:{responseFormat?:BaseAgentReques
    agentNames.clear();
    for (const agent of agents) {
     const model = agent.llm_config.model??agent.resolved_llm_config.model;
+    const effort = reasoningChoice(agent.llm_config.reasoning ?? agent.resolved_llm_config?.reasoning);
     const chips = agent.prompt_chips?.length || agent.prompt_chips_source === 'agent_override'
      ? agent.prompt_chips
      : mainAgent?.prompt_chips;
@@ -1397,6 +1398,7 @@ export function createSdkChatRepository(options:{responseFormat?:BaseAgentReques
     agentsById.set(agent.id, {
      id: agent.id, name: agent.display_name ?? agent.name,
      defaultModel: typeof model === 'string' ? model.trim() || undefined : undefined,
+     ...(effort && { defaultReasoningEffort: effort }),
      ...(promptChips.length && { promptChips }),
     });
    }

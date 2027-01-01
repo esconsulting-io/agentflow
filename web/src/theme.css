@@ -6,6 +6,9 @@
   --acorn-drawer-width-md: 48rem;
   --acorn-drawer-width-lg: 64rem;
   --acorn-control-lg-height: 36px;
+}
+
+:root.acorn-neutral-theme :is(acorn-dialog, acorn-confirmation-dialog, acorn-drawer, .agents-resource-drawer-backdrop, [data-acorn-overlay="backdrop"]) {
   /* Keep the light-palette backdrop identical in light and dark themes. */
   /* stylelint-disable-next-line function-disallowed-list, acorn/no-raw-color -- User-requested fixed light gray backdrop reuses the approved light separator color. */
   --acorn-backdrop: rgb(229 231 235 / 0.5);

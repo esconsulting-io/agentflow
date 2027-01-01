@@ -126,7 +126,7 @@ export interface ChatSummary {id:string;title:string;agentId:string;agentName:st
 export interface ChatSnapshot {conversation:ChatSummary;entries:ChatEntry[];unsentText?:string;infoAccess?:ChatInfoAccess;attentionMarkers?:readonly ChatAttentionMarker[];backgroundTasks?:readonly BackgroundSubAgentTask[]|null;}
 export type ChatAttentionDismiss = {kind:'artifact'|'banner';markerIds:readonly string[]};
 export interface ChatGoalDetails {objective:string;status:string;summary:string|null;criteria:readonly {id:string;title:string;status:string}[];}
-export interface ChatAgentChoice {id:string;name:string;defaultModel?:string;promptChips?:readonly ChatWorkspacePromptChip[];}
+export interface ChatAgentChoice {id:string;name:string;defaultModel?:string;defaultReasoningEffort?:string;promptChips?:readonly ChatWorkspacePromptChip[];}
 export interface ChatPage {conversations:ChatSummary[];nextCursor:string|null;agent:ChatAgentChoice|null;agents?:readonly ChatAgentChoice[];loadInitial?:(id:string,signal:AbortSignal)=>Promise<ChatSnapshot>;}
 export interface ChatMentionReference {ref_system:string;ref_type:string;ref_id:string;label:string;metadata?:Record<string,unknown>;}
 export type ChatMentionTarget = { mentionType?: string } & (

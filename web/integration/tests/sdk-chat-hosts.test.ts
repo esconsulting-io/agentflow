@@ -194,7 +194,7 @@ test('delegation uses catalog identity without granting picker access or guessin
       const path = new URL(String(input)).pathname;
       if (path === '/api/v1/settings') return Response.json({ tenant_name: 'agentflow', user_id: 'local-admin', settings: {} });
       if (path === '/api/v1/agents') return Response.json([
-        { id: 'main', name: 'MainAgent', display_name: 'Main', icon: 'brain', llm_config: { model: 'default' } },
+        { id: 'main', name: 'MainAgent', display_name: 'Main', icon: 'brain', llm_config: { model: 'default', reasoning: { mode: 'effort', effort: 'low' } } },
         { id: 'a', name: 'SearchAgent', display_name: 'Research', icon: 'search', llm_config: { model: 'default' } },
         { id: 'b', name: 'DataAgent', display_name: 'Research', icon: 'database', llm_config: { model: 'default' } },
       ]);
@@ -203,7 +203,7 @@ test('delegation uses catalog identity without granting picker access or guessin
   });
   try {
     const page = await repository.list(new AbortController().signal, null, { history: false });
-    expect(page.agents?.map(agent => agent.id)).toEqual(['main']);
+    expect(page.agents).toMatchObject([{ id: 'main', defaultModel: 'default', defaultReasoningEffort: 'low' }]);
     const resolve = (id?: string, name?: string, icon?: string) => repository.agentIcon!(id, name, icon, () => {});
     expect(resolve('b', 'SearchAgent')).toMatchObject({ glyph: 'database' });
     expect(resolve(undefined, 'SearchAgent')).toMatchObject({ glyph: 'search' });

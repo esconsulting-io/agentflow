@@ -514,6 +514,10 @@ export function mountLiveChat(root: HTMLElement, props: ChatOptions, host: Host)
       }
       const selected = modelSelection(conversation);
       const selectedAgent = chatTurnAgent(conversation);
+      const catalogAgent = chat.chatAgents.find(agent => agent.id === selectedAgent.id);
+      const inheritedEffort = catalogAgent?.defaultReasoningEffort;
+      const showInherited = inheritedEffort && !turnSettings.get(conversation)?.reasoning
+        && selected.id === catalogAgent.defaultModel && selected.reasoningEfforts.includes(inheritedEffort);
       const selection = conversation.artifact;
       const repository = props.repository;
       function project(selection: ChatArtifactSelection | null, canWrite: boolean, close: () => void, slot?: string, parents: readonly string[] = []): ChatWorkspaceArtifact | undefined {
@@ -579,7 +583,7 @@ export function mountLiveChat(root: HTMLElement, props: ChatOptions, host: Host)
         ...projected, showConversationInfo: props.showConversationInfo, info,
         welcome: newConversation ? {
           heading: props.welcome?.heading ?? 'Hey, welcome back - what can I help you tackle today?',
-          promptChips: props.welcome?.promptChips ?? chat.chatAgents.find(agent => agent.id === selectedAgent.id)?.promptChips,
+          promptChips: props.welcome?.promptChips ?? catalogAgent?.promptChips,
         } : undefined,
         notice: projected.notice ?? sentFiles.savedCsvNotice(conversation),
         availability, modelNotice, draft: draft.input,
@@ -595,7 +599,7 @@ export function mountLiveChat(root: HTMLElement, props: ChatOptions, host: Host)
           value: selected.model?.id ?? (selected.disabledReason ? selected.id : undefined) ?? null,
           loadingMessage: selected.loadingMessage,
           reasoningEffortOptions: selected.reasoningEfforts.map(effort => ({ value: effort, label: effortLabel(effort) })),
-          reasoningEffort: selected.effort ?? null,
+          reasoningEffort: showInherited ? inheritedEffort : selected.effort ?? null,
         } : undefined,
       };
       if (cacheDeps) inactiveSessionCache.set(conversation, { deps: cacheDeps, value: result });
@@ -979,6 +983,7 @@ export function mountLiveChat(root: HTMLElement, props: ChatOptions, host: Host)
           reasoning: model.id ? { modelId: model.id, effort } : undefined,
         });
         invalidate();
+        view?.refresh();
         break;
       }
       case 'approval':

@@ -2200,7 +2200,13 @@ test("answer review on a phone returns to the opening matrix cell", async ({ pag
   await passed.click();
   await expect(split).toHaveAttribute("view", "companion");
   await expect(grid).toBeHidden();
-  await expect(split.getByRole("heading", { name: "What should I do on my first day?", exact: true })).toBeFocused();
+  const title = split.getByRole("heading", { name: "What should I do on my first day?", exact: true });
+  await expect(title).toBeVisible();
+  if (await title.evaluate(element => element.scrollWidth > element.clientWidth)) {
+    await expect(split.getByRole("group", { name: "What should I do on my first day?", exact: true })).toBeFocused();
+    await page.keyboard.press("Tab");
+  }
+  await expect(title).toBeFocused();
   await split.getByRole("button", { name: "Back to attempts", exact: true }).click();
   await expect(split).toHaveAttribute("view", "primary");
   await expect(passed).toBeFocused();
