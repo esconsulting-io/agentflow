@@ -12,17 +12,21 @@ from pydantic import Field
 
 from agentflow_core import ToolRuntimeContext
 from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.markers import ARTIFACT_ID_PATTERN
 from agentflow_core.bundled.artifacts.code_execution_result.content import (
     CodeDatasetInput,
     CodeExecutionResult,
     CodeLanguage,
 )
 from agentflow_core.config.database_pool import parse_env_int
+from agentflow_core.database import connection
+from agentflow_core.database.artifact_read_store import ArtifactReadStore
 from agentflow_core.dataset_store import DatasetUnavailableError, ResolvedDataset, resolve_dataset
 from agentflow_core.decorators import tool
 from agentflow_core.exceptions import ToolError
 from agentflow_core.security.redaction import redact_text
 from agentflow_core.tools.sandbox.worker_pool import SandboxWorkerTimeoutError, get_sandbox_worker_pool
+from agentflow_core.utils.text_edits import replace_exact_text
 
 EXECUTE_CODE_TOOL_NAME = "execute_code"
 PYTHON_STATS_TOOL_NAME = "python_stats"
@@ -237,6 +241,24 @@ def _require_tenant_id(runtime: ToolRuntimeContext) -> str:
     return tenant_id
 
 
+async def _edit_source(
+    owner: _ResultOwner, code_result_id: str, old_text: str, code: str, replace_all: bool
+) -> tuple[str, str | None]:
+    store = ArtifactReadStore(await connection.get_database())
+    rows = await store.get_artifacts_by_ids(owner.conversation_id, [code_result_id])
+    if not rows or rows[0].artifact_type != CODE_RESULT_ARTIFACT_TYPE or rows[0].state.get("discarded"):
+        raise ValueError("Choose a JavaScript run in this conversation")
+    prior = CodeExecutionResult.model_validate(rows[0].content)
+    if prior.language != "javascript":
+        raise ValueError("Only JavaScript source can be edited")
+    # Bound expansion before allocating a replace-all result.
+    matches = prior.code.count(old_text) if replace_all else 1
+    if len(prior.code) + matches * (len(code) - len(old_text)) > MAX_CODE_CHARS:
+        raise ValueError(f"Edited source exceeds {MAX_CODE_CHARS} characters")
+    source, _ = replace_exact_text(prior.code, old_text, code, replace_all=replace_all)
+    return source, prior.dataset.cache_id if prior.dataset else None
+
+
 @tool(
     name=EXECUTE_CODE_TOOL_NAME,
     label="Code Execution",
@@ -261,6 +283,9 @@ async def execute_code(
     language: CodeLanguage,
     code: AnalysisCode,
     dataset: CacheId | None = None,
+    code_result_id: Annotated[str, Field(pattern=ARTIFACT_ID_PATTERN.pattern)] | None = None,
+    old_text: AnalysisCode | None = None,
+    replace_all: bool = False,
     *,
     runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
@@ -268,11 +293,21 @@ async def execute_code(
 
     Args:
         language: Runtime for this call.
-        code: Source to run. Assign the answer to `result`.
+        code: Source to run, or replacement text when editing. Assign the answer to `result`.
         dataset: Conversation dataset ID (cr_...), available as Python `df` or JavaScript `rows`.
+        code_result_id: Edit a prior JavaScript run in this conversation, reusing its dataset. Returns a new run.
+        old_text: Exact source to replace with code in that run, including whitespace.
+        replace_all: Replace every match instead of requiring one unique match.
     """
     tenant_id = _require_tenant_id(runtime)
     owner = _require_result_owner(runtime)
+    if code_result_id is not None or old_text is not None or replace_all:
+        try:
+            if language != "javascript" or not code_result_id or not old_text or dataset is not None:
+                raise ValueError("To edit, use javascript with code_result_id, old_text and replacement code only")
+            code, dataset = await _edit_source(owner, code_result_id, old_text, code, replace_all)
+        except ValueError as exc:
+            raise ToolError(str(exc), tool_name=EXECUTE_CODE_TOOL_NAME, error_type="CodeEditError") from exc
     table = _export_table(await _resolve_table(runtime, dataset), language) if dataset is not None else None
     run = await asyncio.to_thread(_run_in_sandbox, language=language, tenant_id=tenant_id, code=code, table=table)
     artifact_id = await _record_run(owner, language=language, code=code, run=run, table=table)

@@ -316,6 +316,22 @@ async def test_contact_sheet_checks_overlapping_text_beyond_first_four_slides():
     ]
 
 
+async def test_preview_identifies_split_words_and_reports_measured_overflow_once():
+    runtime = SimpleNamespace(conversation=SimpleNamespace(conversation_id="review"))
+    label = {"x": 0.1, "y": 0.1, "width": 0.045, "height": 0.05, "text": "Disproportionate"}
+    normal = {**label, "x": 0.3, "width": 0.16, "height": 0.3, "text": [{"text": "Normal words\nwrap normally"}]}
+    rich = {**label, "x": 0.6, "height": 0.5, "text": [{"text": "Disproportionate", "bold": True}]}
+    result = await preview_presentation(
+        document={"slides": [{"id": "flow", "shapes": [label, normal, rich]}]}, runtime=runtime
+    )
+    checks = [item["message"] for item in result["checks"] if "slide" in item]
+    assert "slides.0.shapes.0 wraps inside a word" in checks
+    assert sum(msg.startswith("slides.0.shapes.0.text text overflow") and "px box" in msg for msg in checks) == 1
+    assert "slides.0.shapes.2 wraps inside a word" in checks
+    assert not any("shapes.1" in msg for msg in checks)
+    assert not any(item.get("path") == "/slides/0/shapes/0/text" for item in result["checks"])
+
+
 async def test_powerpoint_proof_uses_exported_bytes_not_the_svg_preview(monkeypatch):
     from io import BytesIO
     from zipfile import ZipFile

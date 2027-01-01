@@ -57,9 +57,26 @@ function audit({ geometry, index }) {
     ...(geometry.overlayShapes ?? []).filter((item) => item.text && !item.payload.hidden),
   ];
   const warnings = [];
+  const diagnostics = new Map(geometry.diagnostics.map(({ path, message }) => [path, message]));
   for (const [i, { path, box: a, text }] of items.entries()) {
     if (!a) continue;
-    if (text?.overflow) warnings.push(path + ' text overflow');
+    const splitWord = text?.lines.some((line, i) => {
+      if (!/\p{Script=Latin}$/u.test(line) || !/^\p{Script=Latin}/u.test(text.lines[i + 1] ?? '')) return false;
+      const last = text.richLines?.[i].fragments.at(-1);
+      const next = text.richLines?.[i + 1].fragments[0];
+      return last && next
+        ? last.runIndex === next.runIndex && last.end === next.start
+        : text.sourceLines?.[i].boundary === 'soft';
+    });
+    if (splitWord) warnings.push(path + ' wraps inside a word');
+    if (text?.overflow) {
+      const lines = text.lines.length;
+      const needed = Math.ceil(text.height ?? lines * text.lineHeight);
+      diagnostics.set(
+        path + '.text',
+        `text overflow: ${lines} lines (${needed}px high before padding) in a ${Math.round(a.width)}×${Math.round(a.height)}px box`,
+      );
+    }
     if (a.x < -1 || a.y < -1 || a.x + a.width > width + 1 || a.y + a.height > height + 1)
       warnings.push(path + ' outside slide');
     for (const other of items.slice(0, i)) {
@@ -72,6 +89,7 @@ function audit({ geometry, index }) {
         warnings.push(path + ' overlaps ' + other.path);
     }
   }
+  for (const [path, message] of diagnostics) warnings.push(path + ' ' + message);
   return warnings.map((message) => ({ slide: index + 1, message }));
 }
 
@@ -158,6 +176,7 @@ async function render(document, start, view) {
   const images = [];
   const end = view === 'overview' ? resolved.slides.length : Math.min(start + 3, resolved.slides.length);
   const pages = resolvePresentation(resolved, { catalogs, fonts }).slides.slice(start - 1, end);
+  const measured = new Set(pages.flatMap(({ geometry }) => geometry.diagnostics.map((d) => d.path)));
   let powerpoint;
   if (view === 'powerpoint') {
     const { toPptx } = await import('@openpresentation/opf-pptx');
@@ -182,6 +201,7 @@ async function render(document, start, view) {
       ...result.findings
         .filter(
           (f) =>
+            !(f.category === 'layout' && measured.has(f.path.slice(1).replaceAll('/', '.'))) &&
             !(
               ['opf/missing-slide-title', 'opf/empty-slide'].includes(f.ruleId) &&
               resolved.slides[f.slide]?.shapes?.some((s) => s.text)

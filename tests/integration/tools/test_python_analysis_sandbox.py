@@ -452,6 +452,57 @@ async def test_javascript_dataset_and_artifact(sandbox_tenant, cache):
     assert artifact.content["stdout"] == "2\n"
     assert artifact.content["result"] == 11
 
+    revised = await execute_code(
+        language="javascript",
+        code_result_id=artifact.id,
+        old_text="s+r.amount",
+        code="s+r.amount*2",
+        runtime=_runtime(sandbox_tenant),
+    )
+    assert revised["result"] == 22
+    assert revised["artifact_ids"] != [artifact.id]
+    assert (await ArtifactService.get_artifact(artifact.id)).content["result"] == 11
+
+
+async def test_javascript_revises_failed_source_and_preserves_shape_order(sandbox_tenant):
+    runtime = _runtime(sandbox_tenant)
+    source = """
+    const boxes = [{x:0.7,width:0.2,y:0.3},{x:0,width:0.2,y:0.1},{x:0.1,width:0.1,y:0.2}];
+    slideLayout.align(boxes, 'top');
+    result = slideLayout.distribute(boxes, 'horizontal');
+    """
+    with pytest.raises(ToolError, match="failed") as failed:
+        await execute_code(language="javascript", code=source, runtime=runtime)
+    prior = failed.value.details["artifact_ids"][0]
+    other = SandboxTenant(sandbox_tenant.id, f"conv_{uuid.uuid4().hex[:12]}")
+    with pytest.raises(ToolError, match="in this conversation"):
+        await execute_code(
+            language="javascript", code_result_id=prior, old_text="width:", code="height:", runtime=_runtime(other)
+        )
+    with pytest.raises(ToolError, match="exceeds 200000"):
+        await execute_code(
+            language="javascript",
+            code_result_id=prior,
+            old_text="width:",
+            code="x" * 70000,
+            replace_all=True,
+            runtime=runtime,
+        )
+    with pytest.raises(ToolError, match="found 3 times"):
+        await execute_code(
+            language="javascript", code_result_id=prior, old_text="width:", code="height:", runtime=runtime
+        )
+    revised = await execute_code(
+        language="javascript",
+        code_result_id=prior,
+        old_text="width:",
+        code="height:0.2,width:",
+        replace_all=True,
+        runtime=runtime,
+    )
+    assert [box["x"] for box in revised["result"]] == pytest.approx([0.7, 0, 0.4])
+    assert [box["y"] for box in revised["result"]] == [0.1, 0.1, 0.1]
+
 
 async def test_javascript_errors_and_isolation(sandbox_tenant):
     runtime = _runtime(sandbox_tenant)
