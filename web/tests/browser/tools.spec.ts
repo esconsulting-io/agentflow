@@ -170,7 +170,7 @@ test("catalog controls and table cells retain the shipped Acorn presentation", a
   await expect(page.getByRole("table", { name: "Tools", exact: true })).toBeVisible();
   const comparisons = await page.evaluate(async () => {
     const probe = document.createElement("div");
-    probe.innerHTML = '<acorn-search-input><acorn-input size="sm"><input type="text" role="searchbox" aria-label="Native reference input"></acorn-input></acorn-search-input><acorn-table><table aria-label="Native reference identity"><tbody><tr><th><button type="button" data-acorn-table-identity><span data-acorn-table-icon></span><span>Native reference action</span></button></th></tr></tbody></table></acorn-table><acorn-table variant="management" row-dividers="header-only"><table aria-label="Native reference table"><thead><tr><th>Name</th></tr></thead><tbody><tr><th scope="row">Example</th><td>Metadata</td></tr></tbody></table></acorn-table>';
+    probe.innerHTML = '<acorn-search-input><acorn-input size="lg"><input type="text" role="searchbox" aria-label="Native reference input"></acorn-input></acorn-search-input><acorn-table><table aria-label="Native reference identity"><tbody><tr><th><button type="button" data-acorn-table-identity><span data-acorn-table-icon></span><span>Native reference action</span></button></th></tr></tbody></table></acorn-table><acorn-table variant="management" row-dividers="header-only"><table aria-label="Native reference table"><thead><tr><th>Name</th></tr></thead><tbody><tr><th scope="row">Example</th><td>Metadata</td></tr></tbody></table></acorn-table>';
     document.body.append(probe);
     try {
       await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
