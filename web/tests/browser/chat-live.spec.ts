@@ -858,7 +858,7 @@ test('Chat selects a workspace specialist by display name and sends to its saved
 test('Chat keeps the agent name visible until the composer controls would wrap', async ({ context, page }) => {
  const wire = sdkChatApi();
  const root = wire.base.core.roots[0]!;
- const longName = 'Artifact Author Agent for Project Reports';
+ const longName = 'Project Report Author Agent';
  Object.assign(root, { display_name: longName, llm_config: { model: 'reasoning-model' } });
  wire.base.core.roots.push({
   ...root, id: '90000000-0000-4000-8000-000000000009', name: 'ResearchAgent', display_name: 'Research', can_be_chat_root: true,
