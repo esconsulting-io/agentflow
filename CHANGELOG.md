@@ -33,6 +33,26 @@ The first public release. It contains:
   includes Slack's own reasons (field and message). A bot with `im:history` gets the App Home Messages tab, so people
   can DM it and reply to its DMs.
 
+## [0.34.0rc1] - 2027-01-01
+
+> **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
+>
+> - From `0.31.0.dev5`: applies migrations declared not backward compatible: `0521_execute_code`.
+>
+> - From `0.32.0.dev1`: applies migrations declared not backward compatible: `0521_execute_code`.
+>
+> - From `0.32.0`: applies migrations declared not backward compatible: `0521_execute_code`.
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.34.0rc1 -->
+
+### What's Changed
+#### Other changes
+* Prioritize active Python requests over sandbox refill by @jswansburg in https://github.com/esconsulting-io/agentflow/pull/135
+* Release 0.33.0rc1 by @agentflow-release[bot] in https://github.com/esconsulting-io/agentflow/pull/134
+
+
+**Full Changelog**: https://github.com/esconsulting-io/agentflow/compare/v0.33.0rc1...v0.34.0rc1
+
 ## [0.33.0rc1] - 2026-12-31
 
 > **Migration-risky.** Rolling back to an older release after upgrading may not be safe. Roll back by redeploying a version the rehearsal shows still works on this schema, or restore a pre-upgrade backup; never downgrade the database.
