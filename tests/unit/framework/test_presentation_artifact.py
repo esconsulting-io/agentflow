@@ -10,7 +10,21 @@ from agentflow_core.artifacts import authored_content as ARTIFACT
 from agentflow_core.artifacts.authored_content import AuthoredArtifactContent
 from agentflow_core.artifacts.generation_errors import AuthoredArtifactValidationError
 from agentflow_core.bundled.tools.internal.preview_presentation import preview_presentation
+from agentflow_core.exceptions import ToolError
 from agentflow_core.streaming.artifact_parsers import parse_artifact_xml
+
+
+async def test_gallery_pairs_visual_references_with_retrievable_source():
+    from agentflow_core.bundled.artifacts.deck.content import render
+
+    runtime = SimpleNamespace(conversation=SimpleNamespace(conversation_id="pilot"))
+    gallery = await preview_presentation(reference="gallery", runtime=runtime)
+    sheets = dict(zip(gallery["references"], gallery["images"], strict=True))
+    assert set(sheets) == {"product", "field", "brief", "finance", "systems", "research"}
+    for key in ("field", "systems"):
+        source = await preview_presentation(reference=key, runtime=runtime)
+        proof = await render(source["example"], 1, view="overview")
+        assert [sheets[key]] == proof["images"]
 
 
 @pytest.mark.parametrize("name", ["product", "field", "brief", "finance", "systems", "research"])
@@ -52,7 +66,12 @@ async def test_agent_inspects_schema_revises_and_publishes_only_in_originating_c
     monkeypatch.setattr(content, "get_tenant_id", lambda: "one")
     runtime = SimpleNamespace(conversation=SimpleNamespace(conversation_id="demo"))
     schema = await preview_presentation(topic="Chart", runtime=runtime)
-    assert "data" in schema["schema"]["properties"]
+    fields = await preview_presentation(topic="Chart.highlight,Chart.axes,ShapePath", runtime=runtime)
+    for field in ("highlight", "axes"):
+        assert fields["schemas"]["Chart." + field] == schema["schema"]["properties"][field]
+    assert fields["schemas"]["ShapePath"] == (await preview_presentation(topic="ShapePath", runtime=runtime))["schema"]
+    with pytest.raises(ToolError, match="Chart.unknown"):
+        await preview_presentation(topic="Chart.axes,Chart.unknown", runtime=runtime)
     doc = {"slides": [{"id": "first", "layout": "cover", "title": "Draft"}]}
     first = await preview_presentation(document=doc, runtime=runtime)
     patch = JsonContentPatch.model_validate(

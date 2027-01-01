@@ -4,7 +4,7 @@ import { resolvePresentation, toPng } from '@openpresentation/opf-render';
 import { loadFonts } from '@openpresentation/opf-render/fonts-node';
 import { readFileSync } from 'node:fs';
 
-const { template, document, start, topic, view, pictures, faces = [] } = JSON.parse(readFileSync(0, 'utf8'));
+const { template, examples, document, start, topic, view, pictures, faces = [] } = JSON.parse(readFileSync(0, 'utf8'));
 const catalogs = [gallery];
 
 async function reference(name) {
@@ -37,11 +37,17 @@ async function reference(name) {
         ...Object.keys(schemas).filter((key) => key !== 'presentation'),
       ],
     };
-  if (name === 'presentation') return { schema: root };
-  for (const collection of [$defs, schemas]) {
-    if (Object.hasOwn(collection, name)) return { schema: collection[name] };
+  const names = name.split(',').map((key) => key.trim());
+  if (names.length > 6) return { error: 'Request up to six OPF definitions at once.' };
+  const definitions = {};
+  for (const key of names) {
+    const [type, field, ...extra] = key.split('.');
+    const schema = type === 'presentation' ? root : [$defs, schemas].find((group) => Object.hasOwn(group, type))?.[type];
+    if (!schema || extra.length || (field !== undefined && !Object.hasOwn(schema.properties ?? {}, field)))
+      return { error: 'Unknown OPF definition ' + key + '. Request topic index for exact names.' };
+    definitions[key] = field === undefined ? schema : schema.properties[field];
   }
-  return { error: 'Unknown OPF topic. Request topic index for exact names.' };
+  return names.length === 1 ? { schema: definitions[names[0]] } : { schemas: definitions };
 }
 
 function audit({ geometry, index }) {
@@ -121,9 +127,7 @@ async function importTemplate() {
   return { ...output, artwork };
 }
 
-async function run() {
-  if (template) return importTemplate();
-  if (topic) return reference(topic);
+async function render(document, start, view) {
   const result = validate(document, { catalogs });
   if (!result.valid)
     return {
@@ -189,5 +193,19 @@ async function run() {
       fonts.substitutions.map(({ requestedFamily, resolvedFamily }) => [requestedFamily, resolvedFamily]),
     ),
   };
+}
+async function run() {
+  if (template) return importTemplate();
+  if (topic) return reference(topic);
+  if (examples) {
+    const images = [];
+    for (const doc of Object.values(examples)) {
+      const result = await render(doc, 1, 'overview');
+      if (result.error) return result;
+      images.push(...result.images);
+    }
+    return { references: Object.keys(examples), images };
+  }
+  return render(document, start, view);
 }
 console.log(JSON.stringify(await run()));

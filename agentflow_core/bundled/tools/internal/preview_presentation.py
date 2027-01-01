@@ -19,10 +19,12 @@ from agentflow_core.bundled.artifacts.deck.content import read_preview, render, 
 from agentflow_core.context.tool_context import get_tenant_id
 from agentflow_core.core_paths import BUNDLED_ROOT
 from agentflow_core.document_parsing.native_parser import run_native_parser_bytes
-from agentflow_core.document_parsing.presentation_worker import ENGINE
+from agentflow_core.document_parsing.presentation_worker import ENGINE, run_presentation
 from agentflow_core.exceptions import ToolError
 from agentflow_core.first_party.brand.media import MAX_BYTES, reference_pages
 from agentflow_core.knowledge.sources.slide_deck import render_reference
+
+_EXAMPLES = {path.stem: path for path in sorted((BUNDLED_ROOT / "skills" / "slides" / "examples").glob("*.json"))}
 
 
 def native_block(figure: dict[str, Any]) -> dict[str, Any]:
@@ -181,9 +183,9 @@ async def inspect_picture(src: str, conversation: str) -> dict[str, Any]:
     label="Preview presentation",
     side_effects="none",
     description=(
-        "Use reference with a key from find_presentation_images or brief, field, product, research, finance, systems. "
+        "Browse rendered examples with reference=gallery. Open a returned key or a key from find_presentation_images. "
         "Omit start to sample a reference across the deck, or specify start for consecutive slides. "
-        "Inspect OPF with topic=index for schemas and manual sections, or topic=images for available files. "
+        "Try topic=index for OPF, topic=Chart.highlight,ChartSeries for definitions or topic=images for files. "
         "Inspect a file with image_src=file:UUID. Use topic=icons or icon:NAME for Acorn vector shapes. "
         "Render four slides from document or preview_id, view=overview for a contact sheet or "
         "view=powerpoint for exported slides via LibreOffice. "
@@ -225,9 +227,13 @@ async def preview_presentation(
         ):
             raise ValueError("Choose document, preview_id with optional patch, image_src, reference, or topic.")
         if reference is not None:
-            if reference in {"brief", "product", "field", "research", "finance", "systems"}:
-                path = BUNDLED_ROOT / "skills" / "slides" / "examples" / f"{reference}.json"
-                doc = json.loads(path.read_text())
+            if reference == "gallery":
+                if start is not None:
+                    raise ValueError("Choose a reference from the gallery before selecting a page")
+                examples = {name: json.loads(path.read_text()) for name, path in _EXAMPLES.items()}
+                return await run_presentation(json.dumps({"examples": examples, "pictures": {}}).encode())
+            if reference in _EXAMPLES:
+                doc = json.loads(_EXAMPLES[reference].read_text())
                 start = 1 if start is None else start
                 if start > len(doc["slides"]):
                     raise ValueError("Page outside example")
