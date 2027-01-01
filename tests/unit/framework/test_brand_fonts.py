@@ -44,6 +44,8 @@ async def test_only_editable_uploaded_faces_reach_requested_family(monkeypatch):
     path = await media.save_upload("demo", "fonts", "arbitrary.ttf", data)
     key = fonts.PREFIX + path.split("/")[1]
     storage.list_files.return_value = [{"key": key}]
+    monkeypatch.setattr(media, "get_s3_service", lambda _tenant: storage)
+    assert await media.list_uploads("demo", limit=1) == [path]
     storage.download_bytes.return_value = data
     assert await fonts.faces("demo", ["Another"]) == []
     storage.download_bytes.assert_not_awaited()

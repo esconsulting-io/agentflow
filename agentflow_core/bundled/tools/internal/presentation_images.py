@@ -10,7 +10,7 @@ from pydantic import Field
 from agentflow_core import ToolRuntimeContext, tool
 from agentflow_core.attachments import ingest_bytes
 from agentflow_core.database import icon_store
-from agentflow_core.database.connection import get_async_session
+from agentflow_core.database.connection import tenant_session_scope
 from agentflow_core.exceptions import ToolError
 from agentflow_core.first_party.brand import media
 from agentflow_core.first_party.brand.brand_profile_service import get_brand_profile
@@ -52,7 +52,7 @@ async def find_presentation_images(*, runtime: ToolRuntimeContext) -> dict[str, 
     tenant = runtime.identity.tenant_id
     if not tenant:
         raise ToolError("An authenticated tenant is required.", tool_name="find_presentation_images")
-    async with get_async_session() as session:
+    async with tenant_session_scope(None) as session:
         icons = await icon_store.list_icons(session)
     sources = await brand_sources()
     uploads = await media.list_uploads(tenant)
@@ -67,7 +67,7 @@ async def find_presentation_images(*, runtime: ToolRuntimeContext) -> dict[str, 
 
 async def _read_image(tenant: str, source: str) -> bytes:
     if source.startswith("icon:"):
-        async with get_async_session() as session:
+        async with tenant_session_scope(None) as session:
             png = await icon_store.read_icon_png(session, UUID(source[5:]))
         if not png:
             raise ValueError("Unknown icon")

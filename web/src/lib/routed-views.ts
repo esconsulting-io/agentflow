@@ -6098,16 +6098,24 @@ export const routedViews = {
             'src/lib/live-chat-workspace-view.ts', 'src/artifacts/ResourceDraft.vue', 'src/artifacts/PresentationDeck.vue'],
           facts: { task: 'review-artifact', opens: 'artifact-result' },
           modes: {
-            deck: { name: 'Review a presentation', facts: { displays: 'slides-and-optional-speaker-notes', exports: 'pptx' } },
-            'deck-slides': { name: 'Navigate slides', facts: { navigation: 'thumbnails, arrows, slide number and zoom' } },
-            'deck-all': { name: 'Scroll all slides', facts: { layout: 'continuous with page breaks' } },
-            present: { name: 'Present slides full screen', facts: { hides: 'speaker-notes' } },
             'agent-draft': { name: 'Review and edit an agent definition', facts: { displays: 'agent-settings-and-resources', saves: 'reviewed-revision' } },
             'create-agent': { name: 'Create the reviewed agent', facts: { creates: 'agent-from-draft' } },
             'discard-agent-draft': { name: 'Confirm discarding an agent draft', facts: { resolves: 'discarded' } },
             split: { name: 'Read an artifact beside the conversation', facts: { layout: 'split' } },
             expanded: { name: 'Widen an artifact beside the conversation', facts: { layout: 'wide-split' } },
             compact: { name: 'Read an artifact in the full work area', facts: { layout: 'companion-only' } },
+          },
+        },
+        'chat-presentation': {
+          name: 'Presentation viewer', kind: 'panel',
+          parent: 'chat-artifact-companion',
+          files: ['src/artifacts/PresentationDeck.vue'],
+          facts: { task: 'review-presentation' },
+          modes: {
+            deck: { name: 'Review a presentation', facts: { displays: 'slides-and-optional-speaker-notes', exports: 'pptx' } },
+            'deck-slides': { name: 'Navigate slides', facts: { navigation: 'thumbnails-arrows-slide-number-and-zoom' } },
+            'deck-all': { name: 'Scroll all slides', facts: { layout: 'continuous-with-page-breaks' } },
+            present: { name: 'Present slides full screen', facts: { hides: 'speaker-notes' } },
           },
         },
         'chat-mention-picker': {

@@ -2,13 +2,14 @@
 
 import asyncio
 import json
-import os
 from pathlib import Path
 from typing import Any
 
+from agentflow_core.config.environment import AGENTFLOW_PRESENTATION_ENGINE, process_environment
 from agentflow_core.core_paths import REPO_ROOT
+from agentflow_core.utils.subprocess_io import SubprocessOutputLimitError, communicate_bounded
 
-ENGINE = Path(os.getenv("AGENTFLOW_PRESENTATION_ENGINE", REPO_ROOT / "presentation-engine"))
+ENGINE = Path(AGENTFLOW_PRESENTATION_ENGINE.get(str(REPO_ROOT / "presentation-engine")))
 _slots = asyncio.Semaphore(2)
 
 
@@ -22,10 +23,14 @@ async def run_presentation(payload: bytes) -> dict[str, Any]:
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env={"PATH": os.environ["PATH"]},
+            env={"PATH": process_environment()["PATH"]},
         )
         try:
-            stdout, _ = await asyncio.wait_for(proc.communicate(payload), 30)
+            stdout, _ = await asyncio.wait_for(
+                communicate_bounded(proc, payload, max_stdout_bytes=64 * 1024 * 1024, max_stderr_bytes=65536), 30
+            )
+        except SubprocessOutputLimitError as exc:
+            raise ValueError("Presentation exceeded the render output limit") from exc
         except TimeoutError as exc:
             raise ValueError("Presentation took too long to render") from exc
         finally:

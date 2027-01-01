@@ -211,13 +211,12 @@ function attach(kind: string, files: readonly File[]) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.5rem;
+  gap: var(--acorn-space-sm);
   overflow-wrap: anywhere;
 }
 .upload {
   flex: none;
 }
-/* This button has no file list. Let its label set the intrinsic width. */
 .upload :deep([data-acorn-file-upload-owned]) {
   container-type: normal;
 }

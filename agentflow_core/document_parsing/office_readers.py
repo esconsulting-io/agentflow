@@ -140,6 +140,9 @@ def _format_excel_sheets(all_sheets: dict[str, Any]) -> tuple[str, dict]:
 def presentation_style(file_path: str) -> dict:
     """Collect explicit native styling from visible slides of a preflighted PowerPoint."""
     deck = pptx.Presentation(file_path)
+    width, height = deck.slide_width, deck.slide_height
+    if not width or not height:
+        raise ValueError("Missing presentation dimensions")
     slides = [s for s in deck.slides if s.element.get("show") not in ("0", "false")]
     if not 1 <= len(slides) <= 60:
         raise SlidePreparationError("Use a reference with 1–60 visible slides")
@@ -159,10 +162,7 @@ def presentation_style(file_path: str) -> dict:
             frames.append(
                 {
                     "kind": str(presets[0]) if presets else str(shape.shape_type).split()[0],
-                    "box": [
-                        round(v / dim, 4)
-                        for v, dim in zip(frame, (deck.slide_width, deck.slide_height) * 2, strict=True)
-                    ],
+                    "box": [round(v / dim, 4) for v, dim in zip(frame, (width, height) * 2, strict=True)],
                     "pt": sorted({int(size) / 100 for size in sizes}),
                 }
             )

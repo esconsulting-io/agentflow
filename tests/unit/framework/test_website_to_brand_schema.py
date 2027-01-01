@@ -19,14 +19,6 @@ import pytest
 
 from agentflow_core.first_party.brand.structured_data import extract_semantic_metadata
 from agentflow_core.first_party.brand.website import (
-    _BRAND_LINK_SCHEMA,
-    _BRAND_SUGGESTION_SCHEMA,
-    _COLOR_BLEND_SCHEMA,
-    _COLOR_BLEND_STOP_SCHEMA,
-    _COLOR_ROLE_SCHEMA,
-    _DESIGN_TOKENS_SCHEMA,
-    _HIERARCHY_LEVEL_SCHEMA,
-    _TYPOGRAPHY_STYLE_SCHEMA,
     BrandLinkSuggestion,
     BrandSuggestion,
     CompanyInformation,
@@ -45,6 +37,16 @@ from agentflow_core.first_party.brand.website import (
     _fetch_linked_stylesheet_texts,
     _format_search_context,
     suggest_brand_profile_from_url,
+)
+from agentflow_core.first_party.brand.website_schema import (
+    _BRAND_LINK_SCHEMA,
+    _BRAND_SUGGESTION_SCHEMA,
+    _COLOR_BLEND_SCHEMA,
+    _COLOR_BLEND_STOP_SCHEMA,
+    _COLOR_ROLE_SCHEMA,
+    _DESIGN_TOKENS_SCHEMA,
+    _HIERARCHY_LEVEL_SCHEMA,
+    _TYPOGRAPHY_STYLE_SCHEMA,
 )
 from agentflow_core.security.url_safety import UnsafeUrlError
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy

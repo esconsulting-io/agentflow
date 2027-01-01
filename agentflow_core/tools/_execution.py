@@ -15,6 +15,8 @@ from typing import (
     cast,
 )
 
+from agentflow_core.artifacts.artifact_service import ArtifactService
+from agentflow_core.artifacts.runtime_result import RuntimeResult
 from agentflow_core.base_client import get_client
 from agentflow_core.cancellation import OperationCancelled, await_with_cancellation
 from agentflow_core.citations.assignment import assign_web_search_citations
@@ -180,9 +182,6 @@ async def _execute_live(
             )
             if owner is None:
                 return output
-
-            from agentflow_core.artifacts.artifact_service import ArtifactService
-            from agentflow_core.bundled.artifacts.runtime_result.content import RuntimeResult
 
             conversation_id, message_id = owner
             source = sugarbun_source_name_for_tool(self.persistent_metadata)

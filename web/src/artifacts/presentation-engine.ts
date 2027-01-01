@@ -134,7 +134,6 @@ export async function prepare(
       dispose: () => fonts.dispose(),
       async download() {
         const { toPptx } = await import('@openpresentation/opf-pptx');
-        // OPF exports the requested theme names even when preview had to substitute a font.
         const scheme = doc.design?.fontScheme;
         let output = doc;
         if (scheme && fonts.substitutions.length) {

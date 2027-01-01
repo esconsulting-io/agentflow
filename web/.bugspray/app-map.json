@@ -11934,6 +11934,37 @@
       "declaredIn": "src/lib/routed-views.ts"
     },
     {
+      "id": "brand-library-form",
+      "name": "Brand library",
+      "kind": "form",
+      "view": "/context/brand",
+      "files": [
+        "src/components/context/BrandMedia.vue"
+      ],
+      "facts": {
+        "task": "edit",
+        "saves": "itself",
+        "scope": "tenant"
+      },
+      "modes": [
+        {
+          "id": "upload",
+          "name": "Upload brand imagery",
+          "facts": {
+            "entry": "file-picker"
+          }
+        },
+        {
+          "id": "remove",
+          "name": "Remove a brand image",
+          "facts": {
+            "entry": "inline-confirmation"
+          }
+        }
+      ],
+      "declaredIn": "src/lib/routed-views.ts"
+    },
+    {
       "id": "brand-profile-form",
       "name": "Brand profile",
       "kind": "form",
@@ -12529,7 +12560,8 @@
         "src/components/chat/ChatSurface.vue",
         "src/components/chat/LiveChatSurface.vue",
         "src/lib/live-chat-workspace-view.ts",
-        "src/artifacts/ResourceDraft.vue"
+        "src/artifacts/ResourceDraft.vue",
+        "src/artifacts/PresentationDeck.vue"
       ],
       "facts": {
         "task": "review-artifact",
@@ -12577,6 +12609,51 @@
           "name": "Read an artifact in the full work area",
           "facts": {
             "layout": "companion-only"
+          }
+        }
+      ],
+      "declaredIn": "src/lib/routed-views.ts"
+    },
+    {
+      "id": "chat-presentation",
+      "name": "Presentation viewer",
+      "kind": "panel",
+      "view": "/chat/conversations",
+      "parent": "chat-artifact-companion",
+      "files": [
+        "src/artifacts/PresentationDeck.vue"
+      ],
+      "facts": {
+        "task": "review-presentation"
+      },
+      "modes": [
+        {
+          "id": "deck",
+          "name": "Review a presentation",
+          "facts": {
+            "displays": "slides-and-optional-speaker-notes",
+            "exports": "pptx"
+          }
+        },
+        {
+          "id": "deck-slides",
+          "name": "Navigate slides",
+          "facts": {
+            "navigation": "thumbnails-arrows-slide-number-and-zoom"
+          }
+        },
+        {
+          "id": "deck-all",
+          "name": "Scroll all slides",
+          "facts": {
+            "layout": "continuous-with-page-breaks"
+          }
+        },
+        {
+          "id": "present",
+          "name": "Present slides full screen",
+          "facts": {
+            "hides": "speaker-notes"
           }
         }
       ],

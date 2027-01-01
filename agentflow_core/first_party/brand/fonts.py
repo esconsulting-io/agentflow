@@ -11,7 +11,6 @@ from urllib.parse import urlencode
 
 import aiohttp
 from botocore.exceptions import BotoCoreError, ClientError
-from fontTools.ttLib import TTFont, TTLibError
 from pydantic import BaseModel
 import tinycss2
 from tinycss2 import ast
@@ -35,6 +34,11 @@ class Face(BaseModel):
 
 
 def _inspect(data: bytes, *, public: bool = False) -> tuple[str, int, bool]:
+    from fontTools.ttLib import (  # noqa: PLC0415  # LAYER-1[optional-sdk]: load only for font inspection
+        TTFont,
+        TTLibError,
+    )
+
     if len(data) > MAX_FONT or not data.startswith(b"\x00\x01\x00"):
         raise ValueError(FONT_ERROR)
     try:
@@ -71,7 +75,7 @@ async def store(tenant: str, data: bytes, *, expected: str | None = None) -> str
     return "fonts/" + name
 
 
-async def faces(tenant: str, families: list[str]) -> list[Face]:
+async def faces(tenant: str, families: list[str], *, limit: int = 8) -> list[Face]:
     if not families:
         return []
     storage = get_s3_service(tenant)
@@ -89,7 +93,7 @@ async def faces(tenant: str, families: list[str]) -> list[Face]:
         family, weight, italic = _inspect(data)
         return Face(family=family, weight=weight, italic=italic, data=b64encode(data).decode("ascii"))
 
-    return list(await asyncio.gather(*(read(key) for key in keys[:8])))
+    return list(await asyncio.gather(*(read(key) for key in keys[:limit])))
 
 
 def font_sources(css: str) -> dict[str, list[str]]:

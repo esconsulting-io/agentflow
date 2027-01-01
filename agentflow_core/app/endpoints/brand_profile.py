@@ -246,21 +246,27 @@ BrandWriter = Annotated[
 ]
 
 
-@router.get("/brand-fonts")
+@router.get("/brand-fonts", summary="Load the tenant’s presentation fonts")
 async def presentation_fonts(
     family: Annotated[list[Annotated[str, Field(min_length=1, max_length=120)]], Query(min_length=1, max_length=8)],
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    limit: Annotated[int, Query(ge=1, le=8)] = 8,
 ) -> list[fonts.Face]:
-    return await fonts.faces(current_user.tenant_name, family)
+    """Return matching presentation font faces for this tenant, including embedded font data."""
+    return await fonts.faces(current_user.tenant_name, family, limit=limit)
 
 
 @router.get("/brand-media")
-async def list_brand_media(current_user: AuthenticatedPrincipal = Depends(get_current_user)) -> list[str]:
-    return await media.list_uploads(current_user.tenant_name)
+async def list_brand_media(
+    current_user: AuthenticatedPrincipal = Depends(get_current_user), limit: Annotated[int, Query(ge=1, le=1000)] = 1000
+) -> list[str]:
+    """List stored brand asset names for the authenticated tenant."""
+    return await media.list_uploads(current_user.tenant_name, limit=limit)
 
 
 @router.post("/brand-media/{kind}", status_code=201)
 async def upload_brand_media(kind: media.MediaKind, file: UploadFile, current_user: BrandWriter) -> str:
+    """Save an image, font or presentation in the tenant brand library."""
     try:
         return await media.save_upload(
             current_user.tenant_name,
@@ -286,4 +292,5 @@ async def upload_brand_media(kind: media.MediaKind, file: UploadFile, current_us
 async def delete_brand_media(
     kind: media.MediaKind, name: Annotated[str, Path(pattern=media.MEDIA_NAME)], current_user: BrandWriter
 ) -> None:
+    """Remove the named asset from the tenant brand library."""
     await media.remove_upload(current_user.tenant_name, kind, name)

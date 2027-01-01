@@ -289,7 +289,7 @@ async function download() {
         width="1920"
         height="1080"
       />
-      <AcornCard v-if="presenting" v-show="controlsVisible">
+      <AcornCard class="floating" v-if="presenting" v-show="controlsVisible">
         <div class="nav">
           <AcornButton v-if="presenting" variant="ghost" size="sm"
             ><button ref="exitButton" type="button" @click="root?.ownerDocument.exitFullscreen()">
@@ -342,18 +342,16 @@ async function download() {
 .deck:fullscreen {
   display: grid;
   align-content: center;
-  background: var(--acorn-color-surface);
 }
 .deck:fullscreen .frame {
   inline-size: min(100vw, calc(100dvh * 16 / 9));
   margin-inline: auto;
 }
-.deck:fullscreen .nav {
+.deck:fullscreen .floating {
   position: fixed;
   bottom: 1rem;
   left: 50%;
   transform: translateX(-50%);
-  background: var(--acorn-color-surface);
 }
 .reader {
   block-size: clamp(22rem, calc(100dvh - 174px), 56rem);

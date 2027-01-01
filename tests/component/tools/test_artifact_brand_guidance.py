@@ -174,7 +174,7 @@ async def test_deck_spec_loads_scoped_slides_once_with_optional_brand(monkeypatc
         monkeypatch.setattr(module, "list_runtime_artifacts", AsyncMock(return_value=[spec]))
     monkeypatch.setattr(load_skill, "list_runtime_skills", catalog)
     monkeypatch.setattr(load_skill, "get_skill_by_id", read)
-    monkeypatch.setattr(load_skill, "_support_file_paths", AsyncMock(return_value=[]))
+    monkeypatch.setattr(load_skill, "list_skill_file_entries", AsyncMock(return_value={slides.id: []}))
     set_full_context_fixture(
         bearer_token=None, tenant_id="brand-test", user_id=canonical_test_user_id("presenter"), agent_id="agent-main"
     )

@@ -4,6 +4,7 @@ import base64
 import json
 import resource
 import sys
+from typing import Any
 
 from agentflow_core.spreadsheets.edits import apply_edit
 from agentflow_core.spreadsheets.models import MAX_CELLS, MAX_COLUMNS, MAX_ROWS
@@ -18,6 +19,29 @@ def _model(workbook: dict):
     for sheet in workbook["sheets"][1:]:
         model.add_sheet(sheet["name"])
     return model
+
+
+def _format_cell(style: Any, cell: dict) -> None:
+    style["num_fmt"] = cell["number_format"]
+    font = style["font"]
+    font["b"] = cell["bold"]
+    for key, field in (
+        ("italic", "i"),
+        ("underline", "u"),
+        ("font_size", "sz"),
+        ("font_color", "color"),
+        ("font_name", "name"),
+    ):
+        if key in cell:
+            font[field] = cell[key]
+    if "font_name" in cell:
+        font["scheme"] = "none"
+    if "fill" in cell:
+        style["fill"] = {"color": cell["fill"]}
+    if cell.get("wrap"):
+        style["alignment"] = {"wrap_text": True}
+    if "borders" in cell:
+        style["border"] = {side: {"style": "thin", "color": "#475569"} for side in cell["borders"]}
 
 
 def calculate(workbook: dict) -> dict:
@@ -56,26 +80,7 @@ def calculate(workbook: dict) -> dict:
             elif isinstance(cell["value"], str):
                 model.update_cell_with_text(index, row, column, cell["value"])
             style = model.get_cell_style(index, row, column)
-            style["num_fmt"] = cell["number_format"]
-            font = style["font"]
-            font["b"] = cell["bold"]
-            for key, field in (
-                ("italic", "i"),
-                ("underline", "u"),
-                ("font_size", "sz"),
-                ("font_color", "color"),
-                ("font_name", "name"),
-            ):
-                if key in cell:
-                    font[field] = cell[key]
-            if "font_name" in cell:
-                font["scheme"] = "none"
-            if "fill" in cell:
-                style["fill"] = {"color": cell["fill"]}
-            if cell.get("wrap"):
-                style["alignment"] = {"wrap_text": True}
-            if "borders" in cell:
-                style["border"] = {side: {"style": "thin", "color": "#475569"} for side in cell["borders"]}
+            _format_cell(style, cell)
             model.set_cell_style(index, row, column, style)
         bounds.append((max_row, max_column))
     model.evaluate()

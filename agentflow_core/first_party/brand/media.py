@@ -50,8 +50,8 @@ def prepare_image(data: bytes) -> tuple[bytes, str]:
         raise ValueError(IMAGE_ERROR) from exc
 
 
-async def list_uploads(tenant: str) -> list[str]:
-    rows = await get_s3_service(tenant).list_files(prefix=_PREFIX)
+async def list_uploads(tenant: str, *, limit: int | None = None) -> list[str]:
+    rows = await get_s3_service(tenant).list_files(prefix=_PREFIX, max_keys=limit)
     return [row["key"].removeprefix(_PREFIX) for row in rows]
 
 

@@ -104,9 +104,8 @@ const optionLabel=(value:string)=>/^h[123]$/.test(value)?`Heading ${value.slice(
 
 <style scoped>
 .color-control { --acorn-stack-gap:var(--acorn-form-field-row-gap); } .color-editor {inline-size:min(22rem,calc(100vw - 2rem));}
-.color-trigger,.color-trigger button {inline-size:100%;}
-.color-trigger button {min-block-size:var(--acorn-form-control-md-min-block-size);}
-.brand-rows > li + li {border-block-start:1px solid var(--acorn-app-border-color);margin-block-start:var(--acorn-space-md);padding-block-start:var(--acorn-space-md);}
+.color-trigger {inline-size:100%;}
+.brand-rows > li + li {margin-block-start:var(--acorn-space-md);padding-block-start:var(--acorn-space-md);}
 .color-fields {display:grid;grid-template-columns:minmax(0,1fr) 7rem;gap:var(--acorn-space-md);}
 .color-fields > div {min-inline-size:0;}
 .role,.description {grid-column:1/-1;}

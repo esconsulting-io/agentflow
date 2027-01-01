@@ -8,7 +8,7 @@ exceptions remain private. The default tool contract is unchanged.
 from typing import Any
 
 from agentflow_core.artifacts import artifact
-from agentflow_core.bundled.artifacts.runtime_result.content import RuntimeResult
+from agentflow_core.artifacts.runtime_result import RuntimeResult
 
 
 @artifact(
