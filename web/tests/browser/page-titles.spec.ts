@@ -47,7 +47,7 @@ for (const width of [1440, 390]) for (const [path, title] of pages) {
   await expect(heading).toBeVisible();
   await expect(heading).toHaveCount(1);
   expect(await heading.evaluate(node => node.closest('acorn-heading')?.getAttribute('size'))).toBe('xl');
-  await expect(heading).toHaveCSS('font-size', '20px');
+  await expect(heading).toHaveCSS('font-size', '24px');
   await expect(page.getByText(/Organization-wide access|Demo data|Usage preview/)).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   });
@@ -75,7 +75,7 @@ test('tabbed reports retain the same title treatment when changing sections', as
   const costTabs = cost.getByRole('tablist', { name: 'Cost sections', exact: true });
   await expect(costTitle).toBeVisible();
   await expect(costTabs).toHaveAttribute('data-acorn-tabs-list', 'grouped');
-  await expect(costTabs).toHaveCSS('height', '40px');
+  await expect(costTabs).toHaveCSS('height', '36px');
   await expectAbove(costTitle, costTabs);
   await page.getByRole('tab', { name: 'Breakdown', exact: true }).click();
   await expect(page.locator('acorn-heading[size="xl"]').getByRole('heading', { name: 'Cost', exact: true })).toBeVisible();
@@ -93,7 +93,7 @@ for (const width of [1440, 390]) test(`Usage keeps its range at the end of the t
   const tabs = content.getByRole('tablist', { name: 'Usage sections', exact: true });
   await expect(tabs).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await expect(range).toBeVisible();
-  await expect(tabs).toHaveCSS('height', '40px');
+  await expect(tabs).toHaveCSS('height', '36px');
   await expect(content).toHaveCount(1);
   await expectAbove(title, range);
   const row = content.locator('[data-acorn-tabs-controls]');

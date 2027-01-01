@@ -72,12 +72,23 @@ acorn-panel > acorn-box:has(> .chat-document-attachment) { --acorn-box-inset: 0p
   display: flex;
   flex-direction: column;
   min-block-size: 0;
-  padding-block-start: var(--acorn-space-4);
+  padding-block-start: var(--chat-draft-gap, var(--acorn-space-4));
   padding-inline: var(--acorn-space-4);
 }
 .chat-content acorn-composer [data-acorn-attachment-picker-list] {
   max-block-size: 16rem;
   overflow: auto;
+}
+@container (max-height: 14rem) {
+  .chat-content .acorn-chat-workflow--workspace > acorn-box {
+    --chat-draft-gap: 0px;
+    padding-block-end: var(--acorn-space-1);
+  }
+  .chat-content .acorn-chat-workflow__composer-frame:has(> acorn-attachment-picker:not([hidden])) > [data-acorn-composer-editor] {
+    min-block-size: 0;
+    max-block-size: 2em;
+    padding-block: 0;
+  }
 }
 .chat-content acorn-composer acorn-attachment-picker[presentation='compact']
   [data-acorn-attachment-picker-list] > [data-acorn-attachment-picker-item] {

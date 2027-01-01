@@ -31,7 +31,7 @@ test("experiment response icon actions are square and the breadcrumb links to th
     await expect(cards).toHaveCount(runs);
     for (const card of await cards.all()) {
       await card.hover();
-      await expectSquare(card.getByRole("button", { name: /^Open run for / }), 28);
+      await expectSquare(card.getByRole("button", { name: /^Open run for / }), 32);
     }
     await expect(experimentsBreadcrumb(page)).toHaveAttribute("href", "/lab/experiments");
   }
@@ -59,9 +59,9 @@ test("mobile navigation icon actions are square on catalog and detail pages", { 
   for (const path of ["/lab/experiments", "/configuration/tools", "/configuration/agents", "/configuration/agents/10000000-0000-4000-8000-000000000002/config"]) {
     await page.goto(path);
     const open = page.getByRole("button", { name: "Open navigation", exact: true });
-    await expectSquare(open, 28); await open.click();
+    await expectSquare(open, 32); await open.click();
     const close = page.getByRole("button", { name: "Close navigation", exact: true });
-    await expectSquare(close, 28); await clickSettledClose(close);
+    await expectSquare(close, 32); await clickSettledClose(close);
     await expect(open).toBeFocused();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   }
@@ -89,25 +89,25 @@ test("supplied SVG icons keep native Button sizes square through variants and st
   });
   await clickSettledClose(settings.getByRole("button", { name: "Close Compare settings", exact: true }));
   const control = page.getByRole("button", { name: "Native icon action", exact: true });
-  for (const [size, height] of [[null, 36], ["xs", 24], ["sm", 28], ["md", 36], ["lg", 36], ["icon-xs", 24], ["icon-sm", 28], ["icon", 36], ["icon-lg", 36]] as const) {
+  for (const [size, height] of [[null, 36], ["xs", 24], ["sm", 32], ["md", 36], ["lg", 36], ["icon-xs", 24], ["icon-sm", 32], ["icon", 36], ["icon-lg", 36]] as const) {
     await control.evaluate((node, size) => { if (size) node.parentElement!.setAttribute("size", size); else node.parentElement!.removeAttribute("size"); }, size);
     await expectSquare(control, height);
   }
   await control.evaluate(node => node.parentElement!.setAttribute("size", "sm"));
   for (const variant of ["primary", "secondary", "ghost", "destructive", "link"]) {
     await control.evaluate((node, variant) => node.parentElement!.setAttribute("variant", variant), variant);
-    await expectSquare(control, 28);
+    await expectSquare(control, 32);
   }
-  await control.hover(); await expectSquare(control, 28);
-  await control.focus(); await expect(control).toBeFocused(); await expectSquare(control, 28);
-  await page.keyboard.down("Space"); await expectSquare(control, 28); await page.keyboard.up("Space");
-  await control.evaluate(node => { (node as HTMLButtonElement).disabled = true; }); await expectSquare(control, 28);
+  await control.hover(); await expectSquare(control, 32);
+  await control.focus(); await expect(control).toBeFocused(); await expectSquare(control, 32);
+  await page.keyboard.down("Space"); await expectSquare(control, 32); await page.keyboard.up("Space");
+  await control.evaluate(node => { (node as HTMLButtonElement).disabled = true; }); await expectSquare(control, 32);
   await control.evaluate(node => { (node as HTMLButtonElement).disabled = false; node.parentElement!.setAttribute("loading", ""); });
-  await expectSquare(control, 28); await expect(control).toHaveAttribute("aria-label", "Native icon action");
+  await expectSquare(control, 32); await expect(control).toHaveAttribute("aria-label", "Native icon action");
   await control.evaluate(node => { node.parentElement!.removeAttribute("loading"); node.append("Add comparison run"); });
   const labeled = await control.boundingBox();
-  expect(labeled!.height).toBe(28); expect(labeled!.width).toBeGreaterThan(labeled!.height);
+  expect(labeled!.height).toBe(32); expect(labeled!.width).toBeGreaterThan(labeled!.height);
   await control.evaluate(node => { node.firstElementChild!.remove(); });
   const textOnly = await control.boundingBox();
-  expect(textOnly!.height).toBe(28); expect(textOnly!.width).toBeGreaterThan(textOnly!.height);
+  expect(textOnly!.height).toBe(32); expect(textOnly!.width).toBeGreaterThan(textOnly!.height);
 });
