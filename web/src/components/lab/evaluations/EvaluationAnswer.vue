@@ -195,7 +195,7 @@ function rerun(event: CustomEvent<MenuSelectDetail>) {
               <dd>
                 <div class="answer-value">
                   <LoadingStatus v-if="answerState === 'loading' || answerState === 'idle'" message="Loading answer…" />
-                  <AcornInlineAlert v-else-if="answerState === 'error'" tone="critical">
+                  <AcornInlineAlert v-else-if="answerState === 'error'" tone="danger">
                     <div data-acorn-inline-alert-message>Couldn’t load this answer.</div>
                     <div data-acorn-inline-alert-actions>
                       <AcornButton variant="secondary" size="sm"><button type="button" @click="answerEntry?.retry()">Try again</button></AcornButton>
@@ -273,7 +273,7 @@ function rerun(event: CustomEvent<MenuSelectDetail>) {
       <AcornStack>
         <AcornText v-if="!conversationId" size="sm"><p>No conversations were recorded for this answer.</p></AcornText>
         <LoadingStatus v-if="transcriptState === 'loading'" message="Loading recorded conversation…" />
-        <AcornInlineAlert v-if="transcriptState === 'error'" tone="critical" announcement="assertive">
+        <AcornInlineAlert v-if="transcriptState === 'error'" tone="danger" announcement="assertive">
           <div data-acorn-inline-alert-message>Couldn’t load the recorded conversation.</div>
           <div v-if="conversationId" data-acorn-inline-alert-actions>
             <AcornButton variant="secondary" size="sm">
@@ -290,7 +290,7 @@ function rerun(event: CustomEvent<MenuSelectDetail>) {
 </template>
 <style scoped>
 .answer-evidence { flex: 1; min-block-size: 0; min-inline-size: 0; overflow: auto; overscroll-behavior: contain; }
-.answer-value { display: grid; gap: var(--acorn-space-xs); }
-.eval-answer-model { display: flex; flex-wrap: wrap; align-items: center; gap: var(--acorn-space-sm); }
+.answer-value { display: grid; gap: var(--acorn-space-1); }
+.eval-answer-model { display: flex; flex-wrap: wrap; align-items: center; gap: var(--acorn-space-2); }
 .eval-review-text { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 </style>

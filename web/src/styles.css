@@ -1,6 +1,6 @@
 
 :root {
-  --app-drawer-scroll-fade: linear-gradient(to bottom, var(--acorn-app-foreground) calc(100% - var(--acorn-space-lg)), transparent);
+  --app-drawer-scroll-fade: linear-gradient(to bottom, var(--acorn-fg) calc(100% - var(--acorn-space-6)), transparent);
 }
 
 @media (forced-colors: active) {

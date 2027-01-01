@@ -22,7 +22,7 @@ defineProps<{
         <slot />
         <LoadingStatus v-if="loading" :message="loading" />
         <AcornText v-else-if="status" size="sm" tone="secondary" role="status"><p>{{ status }}</p></AcornText>
-        <AcornInlineAlert v-if="error" tone="critical" announcement="assertive">
+        <AcornInlineAlert v-if="error" tone="danger" announcement="assertive">
           <div data-acorn-inline-alert-message>{{ error }}</div>
           <div v-if="$slots.recovery" data-acorn-inline-alert-actions><slot name="recovery" /></div>
         </AcornInlineAlert>

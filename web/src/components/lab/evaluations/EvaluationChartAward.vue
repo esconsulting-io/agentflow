@@ -137,7 +137,7 @@ watch([() => props.winner.id, () => coincident.value.map(point => point.id).join
   <div ref="layer" class="award-layer">
     <!-- eslint-disable-next-line vue/no-restricted-html-elements -- Draw a plot connector between measured coordinates. -->
     <svg v-if="connector" class="award-connector" aria-hidden="true">
-      <line v-bind="connector" stroke="var(--acorn-app-secondary-foreground)" />
+      <line v-bind="connector" stroke="var(--acorn-fg-muted)" />
     </svg>
     <div v-if="position" class="award-anchor" :style="{ left: `${position.trigger.x}px`, top: `${position.trigger.y}px` }">
       <AcornPopover :open="open" controlled open-focus="preserve" placement="top-end" @popover-open-change="dismiss">
@@ -180,6 +180,6 @@ watch([() => props.winner.id, () => coincident.value.map(point => point.id).join
 }
 .award-anchor { position: absolute; transform: translate(-50%, -50%); z-index: 1; pointer-events: auto; }
 .award-ring { transform: scale(1.4); }
-.award-models { display: grid; gap: var(--acorn-space-xs); padding: 0; margin: 0; list-style: none; }
-.award-model { display: flex; align-items: center; flex-wrap: wrap; gap: var(--acorn-space-xs); }
+.award-models { display: grid; gap: var(--acorn-space-1); padding: 0; margin: 0; list-style: none; }
+.award-model { display: flex; align-items: center; flex-wrap: wrap; gap: var(--acorn-space-1); }
 </style>

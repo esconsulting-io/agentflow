@@ -64,5 +64,5 @@ const tileCharts = computed(() => ({ tools: trend('tools'), subagents: trend('su
 </template>
 
 <style scoped>
-.usage-diagnostic-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: var(--acorn-space-md); }
+.usage-diagnostic-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: var(--acorn-space-4); }
 </style>

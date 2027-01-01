@@ -58,7 +58,7 @@ const sparkline = computed(() => props.chart ? {
 </script>
 
 <template>
-  <AcornCard v-if="tile" class="report-metric-card" body-inset="flush" role="group" :aria-label="label">
+  <AcornCard v-if="tile" class="report-metric-card" body-inset="none" role="group" :aria-label="label">
     <AcornMetricTile :sparkline="sparkline">
       <component is="acorn-metric" v-if="$slots.leading">
         <dl>
@@ -110,13 +110,13 @@ const sparkline = computed(() => props.chart ? {
       <AcornText v-if="delta" size="sm" tone="secondary"><p>{{ delta }}</p></AcornText>
     </AcornStack>
   </AcornReportCard>
-  <AcornCard v-else class="report-metric-card" body-inset="flush" role="group" :aria-label="label">
+  <AcornCard v-else class="report-metric-card" body-inset="none" role="group" :aria-label="label">
     <AcornMetric :label="label" :formatted-value="value" />
     <AcornText v-if="delta" size="sm" tone="secondary"><p>{{ delta }}</p></AcornText>
   </AcornCard>
 </template>
 
 <style scoped>
-.report-metric-label { display: flex; align-items: baseline; gap: var(--acorn-space-xs); }
+.report-metric-label { display: flex; align-items: baseline; gap: var(--acorn-space-1); }
 .report-metric-card-chart { --acorn-chart-height: 4.5rem; --acorn-chart-aspect-ratio: auto; }
 </style>

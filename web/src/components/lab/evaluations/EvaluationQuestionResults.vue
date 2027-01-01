@@ -254,7 +254,7 @@ function closeAnswer() {
           @collection-filter-change-request="updateFilters" @collection-clear-request="clearFilters"
           @collection-row-activate-request="activateRow">
           <template v-if="canGroup" #quickFilters>
-            <AcornButtonGroup treatment="connected" size="sm" aria-label="Question results view">
+            <AcornButtonGroup variant="connected" size="sm" aria-label="Question results view">
               <AcornButton v-for="view in views" :key="view.id" :variant="(view.id === 'checks') === grouped ? 'secondary' : 'ghost'">
                 <button type="button" :aria-pressed="(view.id === 'checks') === grouped" @click="changeView(view.id)">{{ view.label }}</button>
               </AcornButton>
@@ -420,5 +420,5 @@ function closeAnswer() {
 .question-text { white-space: normal; overflow-wrap: anywhere; }
 .review-question { inline-size: 44%; }
 .question-column { min-inline-size: 12rem; }
-.group-attempt { display: flex; flex-wrap: wrap; align-items: center; gap: var(--acorn-space-sm); }
+.group-attempt { display: flex; flex-wrap: wrap; align-items: center; gap: var(--acorn-space-2); }
 </style>

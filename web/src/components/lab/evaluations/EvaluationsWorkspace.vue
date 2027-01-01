@@ -646,7 +646,7 @@ holdStartupWhile(() => runsLoading.value || setsLoading.value
         @create-set="createSet" @close="closeSetup" @launched="launched" @sets-loaded="setsCatalog.remember" />
     </div>
     <div v-if="route.set && recordHeader" class="question-set-page" :data-composition-type="routedViews.evaluationQuestionSet.type">
-      <AcornMainContent variant="constrained">
+      <AcornMainContent width="constrained">
         <AcornStack>
           <AcornContentSection layout="stacked" body-surface="plain">
             <AcornHeading slot="heading" size="xl"><h1 :id="setHeadingId" ref="setHeading" tabindex="-1">{{ recordHeader.title }}</h1></AcornHeading>
@@ -659,7 +659,7 @@ holdStartupWhile(() => runsLoading.value || setsLoading.value
           <EvaluationSetEditor v-if="detail" ref="setEditor" :key="`${detail.id}:${editorRevision}`" :repository="repository" :set="detail"
             @run="beginSetup($event)" :creator="creatorName(detail)" :save-bar-target="setSaveBar" :detail-heading="setHeading" :actions-target="setActionsTarget"
             :editable="canEditQuestionSet(detail, viewer)" @saved="savedSet" @question-saved="questionSaved" @deleted="deletedSet" @reloaded="reloadSavedSet" />
-          <AcornInlineAlert v-else-if="detailError" tone="critical" announcement="polite">
+          <AcornInlineAlert v-else-if="detailError" tone="danger" announcement="polite">
             <div data-acorn-inline-alert-message><p>{{ detailError.message }}</p></div>
             <div v-if="detailError.retry" data-acorn-inline-alert-actions>
               <AcornButton variant="secondary" size="sm"><button type="button" @click="retryDetail">Retry question set</button></AcornButton>

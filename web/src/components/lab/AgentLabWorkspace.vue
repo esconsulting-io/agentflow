@@ -402,7 +402,7 @@ holdStartupWhile(() => catalogLoading.value || (Boolean(selectedId.value) && det
               <main class="lab-main" :aria-label="pageTitle">
                 <AgentLabLayout active-page="experiments" :menu-open="menuOpen" :link="path => retainScope(path, route.search)"
                   @navigate="navigate" @open-navigation="$emit('open-navigation', $event)">
-                    <AcornMainContent variant="constrained" :data-composition-type="routedViews.experiments.type"><AcornStack>
+                    <AcornMainContent width="constrained" :data-composition-type="routedViews.experiments.type"><AcornStack>
                       <AcornCollection v-if="explorer" id="lab-page-title" ref="collection" :value="explorerCollectionValue"
                         data-collection-search-omitted="The demo conversation catalog uses owner and feedback filters."
                         @collection-filter-change-request="changeFilters" @collection-clear-request="clearFilters"

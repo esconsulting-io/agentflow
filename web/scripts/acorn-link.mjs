@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
 const appRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const packages = ["core", "tokens", "elements", "vue", "agentflow"];
+const packages = ["core", "tokens", "elements", "vue", "react", "lint", "map-geography"];
 const mode = process.argv[2] ?? "link";
 
 const configuredRoot = process.env.ACORN_UI_DIR?.trim();
@@ -38,7 +38,7 @@ function linkPackage(name) {
     console.error(`Expected ${expectedName} at ${manifestPath}; found ${manifest.name ?? "no package name"}.`);
     process.exit(2);
   }
-  if (!existsSync(resolve(packageDir, "dist"))) {
+  if (!existsSync(resolve(packageDir, name === "map-geography" ? "manifest.json" : "dist"))) {
     console.error(`Missing built output for ${expectedName}; run pnpm build in Acorn first.`);
     process.exit(2);
   }

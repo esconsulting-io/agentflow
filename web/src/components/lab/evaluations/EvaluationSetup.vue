@@ -355,7 +355,7 @@ async function launch() {
 <template>
   <CreateWizardPage ref="wizard" :heading-id="headingId" :title="editorDraft ? 'Compare draft with saved agent' : holdout ? 'Run held-out questions' : source ? 'Set up a repeat run' : 'New evaluation'" @submit="launch">
     <LoadingStatus v-if="loading" message="Loading evaluation setup…" />
-    <AcornInlineAlert v-if="error" tone="critical" announcement="assertive">
+    <AcornInlineAlert v-if="error" tone="danger" announcement="assertive">
       <p data-acorn-inline-alert-message>{{ error }}</p>
       <div data-acorn-inline-alert-actions>
         <AcornButton variant="secondary" size="sm"><button type="button" :disabled="loading" @click="load">Retry setup</button></AcornButton>
@@ -387,7 +387,7 @@ async function launch() {
           <div>
             <fieldset data-acorn-fieldset>
               <legend v-if="!reviewRun">Candidates</legend>
-              <AcornStack gap="--acorn-space-md">
+              <AcornStack gap="md">
                 <AcornItemManagement v-show="candidateItems.length" class="evaluation-candidates" label="Candidates" :items="candidateItems" editable icon-row-actions
                   :disabled="busy" :editing-id="candidateEdit?.id" :apply-disabled="!candidateEdit?.model || !candidateEdit?.reasoning"
                   apply-label="Apply candidate" :fallback-focus-element="addCandidateButton"
@@ -410,7 +410,7 @@ async function launch() {
         </div>
       </SettingsSection>
       <SettingsSection variant="card" title="Questions">
-        <AcornStack gap="--acorn-space-md">
+        <AcornStack gap="md">
           <AcornCheckbox v-if="source && !holdout"><label><input v-model="currentSets" type="checkbox" :disabled="busy">{{ reviewRun ? 'Choose another question set' : 'Use current question sets' }}</label></AcornCheckbox>
           <template v-if="savedQuestions">
             <AcornText size="sm"><p>Saved questions from this run ({{ savedRows.length }})</p></AcornText>
@@ -454,17 +454,17 @@ async function launch() {
     <AcornCheckbox v-if="effects.length"><label><input v-model="acknowledged" type="checkbox" :disabled="busy">
       Allow these tools to make live changes during this run: {{ effects.join(', ') }}
     </label></AcornCheckbox>
-    <AcornStack v-if="preflightError || accepted?.budget_status === 'unavailable' || (retryLaunch && !busy)" gap="--acorn-space-sm">
-      <AcornInlineAlert v-if="preflightError" tone="critical" announcement="assertive">
+    <AcornStack v-if="preflightError || accepted?.budget_status === 'unavailable' || (retryLaunch && !busy)" gap="sm">
+      <AcornInlineAlert v-if="preflightError" tone="danger" announcement="assertive">
         <p data-acorn-inline-alert-message>{{ preflightError }}</p>
         <div data-acorn-inline-alert-actions>
           <AcornButton variant="secondary" size="sm"><button type="button" @click="retry++">Retry preflight</button></AcornButton>
         </div>
       </AcornInlineAlert>
-      <AcornInlineAlert v-if="accepted?.budget_status === 'unavailable'" tone="critical" announcement="assertive">
+      <AcornInlineAlert v-if="accepted?.budget_status === 'unavailable'" tone="danger" announcement="assertive">
         <p data-acorn-inline-alert-message>{{ accepted.budget_unavailable_reason || "Evaluation budget is unavailable." }}</p>
       </AcornInlineAlert>
-      <AcornInlineAlert v-if="retryLaunch && !busy" tone="critical" announcement="assertive">
+      <AcornInlineAlert v-if="retryLaunch && !busy" tone="danger" announcement="assertive">
         <p :id="launchWarningId" data-acorn-inline-alert-message>Couldn’t confirm the launch of this evaluation.</p>
       </AcornInlineAlert>
     </AcornStack>
@@ -485,7 +485,7 @@ async function launch() {
       </aside>
     </template>
     <template #actions>
-      <AcornStack direction="inline" gap="--acorn-space-sm">
+      <AcornStack direction="inline" gap="sm">
         <AcornButton variant="secondary"><button type="button" :disabled="busy" @click="requestLeave(() => emit('close'))">Cancel</button></AcornButton>
         <AcornButton v-if="available" variant="primary" :loading="checking || busy">
           <button type="submit" :disabled="!ready && !checking && !busy"
@@ -504,6 +504,6 @@ async function launch() {
 <style scoped>
 .evaluation-candidates :deep([data-acorn-managed-item-label] strong) {
   /* stylelint-disable-next-line property-disallowed-list, acorn/app-css-layout-only -- Item Management has no regular-weight summary variant. */
-  font-weight: var(--acorn-text-font-weight);
+  font-weight: var(--acorn-weight-regular);
 }
 </style>

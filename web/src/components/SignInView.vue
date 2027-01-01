@@ -30,12 +30,12 @@ function activate() {
         <img class="signin-mark-dark" :src="markDark" width="40" height="40" alt="Acorn" />
         <AcornText><span><strong>{{ product ?? 'AgentFlow Admin' }}</strong></span></AcornText>
       </div>
-      <AcornCard body-inset="flush" data-testid="signin-entry">
+      <AcornCard body-inset="none" data-testid="signin-entry">
         <AcornBox inset="xl">
           <div class="signin-panel">
             <AcornHeading class="signin-heading" size="2xl"><h1 id="signin-title">Sign in to AgentFlow</h1></AcornHeading>
             <AcornStack data-testid="signin-actions">
-              <AcornInlineAlert v-if="error" tone="critical" announcement="assertive">
+              <AcornInlineAlert v-if="error" tone="danger" announcement="assertive">
                 <div data-acorn-inline-alert-message>{{ error }}</div>
               </AcornInlineAlert>
               <AcornButton v-if="available || canRetry || loading" class="signin-action" variant="primary" size="lg" :loading="loading || pending">
@@ -59,14 +59,14 @@ function activate() {
   block-size: 100%;
   overflow: auto;
   place-items: safe center;
-  padding: var(--acorn-space-xl) var(--acorn-space-md);
+  padding: var(--acorn-space-8) var(--acorn-space-4);
   /* stylelint-disable-next-line property-disallowed-list, acorn/app-css-layout-only -- The page canvas uses Acorn's subtle surface behind the Card. */
-  background: var(--acorn-app-subtle-background);
+  background: var(--acorn-bg-subtle);
 }
 
 .signin-content {
   display: grid;
-  gap: var(--acorn-space-lg);
+  gap: var(--acorn-space-6);
   inline-size: min(100%, 26rem);
 }
 
@@ -74,7 +74,7 @@ function activate() {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: var(--acorn-space-sm);
+  gap: var(--acorn-space-2);
 }
 
 .signin-mark-dark,
@@ -83,7 +83,7 @@ function activate() {
 
 .signin-panel {
   display: grid;
-  gap: var(--acorn-space-lg);
+  gap: var(--acorn-space-6);
 }
 
 .signin-heading { text-align: center; }

@@ -41,10 +41,10 @@ test("Tools renders grouped Acorn tabs beneath the page title and retains each t
   await page.goto("/configuration/tools");
   const header = page.getByRole("tablist", { name: "Tools sections", exact: true });
   await expect(header).toHaveAttribute("data-acorn-tabs-list", "grouped");
-  await expect(header).toHaveCSS("height", "40px");
-  await expect(header).toHaveCSS("padding-block", "6px");
+  await expect(header).toHaveCSS("height", "36px");
+  await expect(header).toHaveCSS("padding-block", "2px");
   await expect(header).toHaveCSS("padding-inline", "8px");
-  await expect(header.getByRole("tab", { name: "Tools", exact: true })).toHaveCSS("height", "28px");
+  await expect(header.getByRole("tab", { name: "Tools", exact: true })).toHaveCSS("height", "32px");
   await expect(header.getByRole("tab")).toHaveText(["Tools", "MCPs", "Integrations"]);
   await expect(header.getByRole("heading")).toHaveCount(0);
   await expect(header.getByRole("searchbox")).toHaveCount(0);
@@ -59,9 +59,9 @@ test("Tools renders grouped Acorn tabs beneath the page title and retains each t
     return {
       tabStyles: tabs.map(tab => ({ color: getComputedStyle(tab).color, borderWidth: getComputedStyle(tab).borderBottomWidth })),
       selectedColor: tokenColor("--acorn-tabs-selected-foreground"),
-      idleColor: tokenColor("--acorn-app-foreground"),
+      idleColor: tokenColor("--acorn-fg"),
       groupColor: group.backgroundColor,
-      mutedColor: tokenColor("--acorn-app-muted-background"),
+      mutedColor: tokenColor("--acorn-bg-muted"),
     };
   });
   expect(groupColor).toBe(mutedColor);
@@ -78,7 +78,7 @@ test("Tools renders grouped Acorn tabs beneath the page title and retains each t
   expect(tabStyles[0]!.borderWidth).toBe("0px");
   await test.step("TP01/tool.catalog.tab.tools.open/01", async () => {
     await expect(page.getByRole("table", { name: "Tools", exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Create", exact: true })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Create tool", exact: true })).toBeEnabled();
   });
   await page.getByRole("searchbox", { name: "Search tools", exact: true }).fill("  WEB  ");
   await test.step("TP01/tool.catalog.search.match/01", async () => {
@@ -170,7 +170,7 @@ test("catalog controls and table cells retain the shipped Acorn presentation", a
   await expect(page.getByRole("table", { name: "Tools", exact: true })).toBeVisible();
   const comparisons = await page.evaluate(async () => {
     const probe = document.createElement("div");
-    probe.innerHTML = '<acorn-search-input><acorn-input size="sm"><input type="text" role="searchbox" aria-label="Native reference input"></acorn-input></acorn-search-input><acorn-table><table aria-label="Native reference identity"><tbody><tr><th><button type="button" data-acorn-table-identity><span data-acorn-table-icon></span><span>Native reference action</span></button></th></tr></tbody></table></acorn-table><acorn-table variant="management" row-dividers="header-only"><table aria-label="Native reference table"><thead><tr><th>Name</th></tr></thead><tbody><tr><th scope="row">Example</th><td>Metadata</td></tr></tbody></table></acorn-table>';
+    probe.innerHTML = '<acorn-search-input><acorn-input size="lg"><input type="text" role="searchbox" aria-label="Native reference input"></acorn-input></acorn-search-input><acorn-table><table aria-label="Native reference identity"><tbody><tr><th><button type="button" data-acorn-table-identity><span data-acorn-table-icon></span><span>Native reference action</span></button></th></tr></tbody></table></acorn-table><acorn-table variant="management" row-dividers="header-only"><table aria-label="Native reference table"><thead><tr><th>Name</th></tr></thead><tbody><tr><th scope="row">Example</th><td>Metadata</td></tr></tbody></table></acorn-table>';
     document.body.append(probe);
     try {
       await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));

@@ -157,7 +157,7 @@ async function decideConfirmation(accepted: boolean) {
     <DrawerSaveViewport :floating="editable && individualSave" label="Question settings content">
       <DrawerRegion>
         <AcornStack>
-          <AcornInlineAlert v-if="saveError" :tone="saveRecovery ? 'warning' : 'critical'" announcement="polite">
+          <AcornInlineAlert v-if="saveError" :tone="saveRecovery ? 'warning' : 'danger'" announcement="polite">
             <div data-acorn-inline-alert-message><p>{{ saveError }}</p></div>
             <div v-if="saveRecovery" data-acorn-inline-alert-actions>
               <AcornButton size="sm" variant="secondary">
@@ -176,7 +176,7 @@ async function decideConfirmation(accepted: boolean) {
           <AcornContentSection v-else-if="editable" body-surface="plain">
             <AcornForm layout="vertical" control-size="md">
               <form @submit.prevent>
-                <AcornStack gap="--acorn-space-lg">
+                <AcornStack gap="lg">
                   <SettingsSection title="Question and answer" variant="form" :heading-level="3">
                     <AcornTextArea><AcornFormField label="Question"
                       :error-message="individualSave && dirty && !selected.question.trim() ? 'Enter a question.' : undefined">

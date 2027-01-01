@@ -9,6 +9,12 @@
 !public
 !server
 !src
+!integration/src
+!integration/build.mjs
+!integration/bundled-notices.mjs
+!integration/tsconfig.json
+!integration/LICENSE
+!integration/NOTICE
 !scripts
 !docs/workflows/*-candidate.json
 **/.env*

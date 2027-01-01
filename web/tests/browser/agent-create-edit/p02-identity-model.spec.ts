@@ -730,7 +730,7 @@ test("p02/a failed save is a critical alert in view from wherever Save was press
     const heading = main(page).getByRole("heading", { name: "Agent Settings", exact: true, level: 2 });
     await expect(heading, `${size.width}px`).toBeInViewport({ ratio: 1 });
     expect((await alert.boundingBox())!.y, `${size.width}px`).toBeGreaterThan((await heading.boundingBox())!.y + (await heading.boundingBox())!.height);
-    await expect(alert.locator("xpath=ancestor::acorn-inline-alert"), `${size.width}px`).toHaveAttribute("tone", "critical");
+    await expect(alert.locator("xpath=ancestor::acorn-inline-alert"), `${size.width}px`).toHaveAttribute("tone", "danger");
     await context.clearCookies();await page.goto("about:blank");
   }
 });

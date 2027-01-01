@@ -74,7 +74,7 @@ const editRows = computed<ItemDetailRow[]>(() => [
     <slot v-if="!view.type" name="fallback"><DrawerRegion>
       <AcornStack>
         <AcornText v-if="view.state === 'loading'" role="status" size="sm"><p>Loading artifact type…</p></AcornText>
-        <AcornInlineAlert v-else tone="critical" announcement="assertive">
+        <AcornInlineAlert v-else tone="danger" announcement="assertive">
           <div data-acorn-inline-alert-message><p>Couldn’t load artifact type.</p></div>
           <div data-acorn-inline-alert-actions>
             <AcornButton variant="secondary"><button type="button" @click="emit('retry')">Retry loading artifact type</button></AcornButton>
@@ -85,9 +85,9 @@ const editRows = computed<ItemDetailRow[]>(() => [
 
     <DrawerSaveViewport v-else-if="edit" class="artifact-detail-editor">
       <DrawerRegion>
-        <AcornStack gap="--acorn-space-md">
+        <AcornStack gap="md">
           <AcornHeading size="sm"><h3>Details</h3></AcornHeading>
-          <AcornInlineAlert v-if="edit.error" :tone="edit.unconfirmed ? 'warning' : 'critical'" announcement="assertive">
+          <AcornInlineAlert v-if="edit.error" :tone="edit.unconfirmed ? 'warning' : 'danger'" announcement="assertive">
             <div data-acorn-inline-alert-message>{{ edit.error }}</div>
             <div v-if="edit.unconfirmed" data-acorn-inline-alert-actions>
               <AcornButton variant="secondary" size="sm">
@@ -144,7 +144,7 @@ const editRows = computed<ItemDetailRow[]>(() => [
 <style scoped>
 .artifact-detail-editor { flex: 1; }
 .artifact-description-editor {
-  max-block-size: calc(3lh + 2 * var(--acorn-form-control-multiline-padding-block) + 2px);
+  max-block-size: calc(3lh + 2 * var(--acorn-control-multiline-padding-block) + 2px);
   overflow-y: auto;
   resize: none;
 }

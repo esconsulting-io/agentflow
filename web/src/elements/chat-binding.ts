@@ -1,5 +1,5 @@
 import { computed, defineComponent, Fragment, getCurrentInstance, h, render, shallowRef, type PropType, type VNodeChild } from "vue";
-import type { ChatArtifactRenderers } from "@es-agentflow/acorn-ui-agentflow/conversation";
+import type { ChatArtifactRenderers } from "../../integration/dist/conversation.js";
 import { registerChat, type AgentFlowChatElement, type ChatOptions as NativeChatOptions } from "./chat";
 import type { ArtifactRenderers } from "./runtime";
 

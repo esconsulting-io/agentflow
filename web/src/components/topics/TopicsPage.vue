@@ -64,7 +64,7 @@ function checkPendingWrite(operation: "settings" | "topic") {
       </AcornButton>
     </template>
     <template #controls>
-      <AcornInlineAlert v-if="recovery" tone="critical" announcement="assertive">
+      <AcornInlineAlert v-if="recovery" tone="danger" announcement="assertive">
         <div data-acorn-inline-alert-message><p>{{ recovery.message }}</p></div>
         <div data-acorn-inline-alert-actions>
           <AcornButton variant="secondary" size="sm">
@@ -79,7 +79,7 @@ function checkPendingWrite(operation: "settings" | "topic") {
       <AcornText v-if="!repository || denied" role="alert"><p>Only tenant administrators can manage topics.</p></AcornText>
       <template v-else-if="loading || !overview || readError">
         <template v-if="tab === activeTab">
-          <AcornInlineAlert v-if="readError" tone="critical" announcement="assertive">
+          <AcornInlineAlert v-if="readError" tone="danger" announcement="assertive">
             <div data-acorn-inline-alert-message><p>{{ readError }}</p></div>
             <div data-acorn-inline-alert-actions><AcornButton variant="secondary" size="sm"><button type="button" @click="load">Retry</button></AcornButton></div>
           </AcornInlineAlert>
@@ -119,7 +119,7 @@ function checkPendingWrite(operation: "settings" | "topic") {
                         @input="settings.max_topics = ($event.target as HTMLInputElement).value">
                     </AcornFormField>
                   </AcornInput>
-                  <AcornInlineAlert v-if="settingsError && !pendingSettings" tone="critical" announcement="assertive">
+                  <AcornInlineAlert v-if="settingsError && !pendingSettings" tone="danger" announcement="assertive">
                     <div data-acorn-inline-alert-message>
                       <AcornText size="sm"><p>{{ settingsError }}</p></AcornText>
                       <AcornText v-if="settingsError === 'Couldn’t save settings.'" size="sm"><p>Your changes are still here. Try saving again.</p></AcornText>
@@ -140,7 +140,7 @@ function checkPendingWrite(operation: "settings" | "topic") {
         </SettingsSection>
       </AcornStack>
       <AcornStack v-else-if="tab === 'catalog'">
-        <AcornInlineAlert v-if="topicError && !pendingTopic" tone="critical" announcement="assertive">
+        <AcornInlineAlert v-if="topicError && !pendingTopic" tone="danger" announcement="assertive">
           <div data-acorn-inline-alert-message><p>{{ topicError }}</p></div>
         </AcornInlineAlert>
         <AcornText v-if="topicNotice" size="sm" role="status"><p>{{ topicNotice }}</p></AcornText>
@@ -160,7 +160,7 @@ function checkPendingWrite(operation: "settings" | "topic") {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-items: center;
-  gap: var(--acorn-space-xs) var(--acorn-space-md);
+  gap: var(--acorn-space-1) var(--acorn-space-4);
 }
 
 .topic-switch-field > acorn-switch {

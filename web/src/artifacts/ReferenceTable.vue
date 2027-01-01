@@ -66,7 +66,7 @@ const table = computed<DataTableValue<Row>>(() => {
 </template>
 
 <style scoped>
-.reference { --acorn-stack-gap: var(--acorn-space-sm); overflow-wrap: anywhere; }
-.evidence { --acorn-stack-gap: var(--acorn-space-md); }
-.field { --acorn-stack-gap: var(--acorn-space-xs); }
+.reference { --acorn-stack-gap: var(--acorn-space-2); overflow-wrap: anywhere; }
+.evidence { --acorn-stack-gap: var(--acorn-space-4); }
+.field { --acorn-stack-gap: var(--acorn-space-1); }
 </style>

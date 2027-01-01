@@ -130,7 +130,7 @@ function setBusy(value: boolean) {
       <RecordIcon :record="preview" />
       <AcornText size="sm"><span>{{ value.icon ? label : 'Default icon' }}</span></AcornText>
     </div>
-    <AcornStack v-else class="icon-fields" gap="--acorn-space-sm">
+    <AcornStack v-else class="icon-fields" gap="sm">
       <div hidden>
         <AppIcon v-for="[key, icon] in symbols" :key="key" name="page.agents" :icon="icon" :symbol-id="key" />
       </div>
@@ -178,18 +178,18 @@ function setBusy(value: boolean) {
 </template>
 
 <style scoped>
-.agent-icon { min-inline-size: 0; display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: var(--acorn-space-xs); }
+.agent-icon { min-inline-size: 0; display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: var(--acorn-space-1); }
 @container (min-width: 30rem) {
   .agent-icon:not(.agent-icon-vertical) {
     grid-template-columns: minmax(0, 1fr) minmax(0, min(var(--acorn-form-field-standard-inline-size), 64%));
-    column-gap: var(--acorn-space-md);
+    column-gap: var(--acorn-space-4);
   }
-  .agent-icon:not(.agent-icon-vertical) > acorn-text > p { padding-block-start: var(--acorn-space-sm); }
+  .agent-icon:not(.agent-icon-vertical) > acorn-text > p { padding-block-start: var(--acorn-space-2); }
 }
 .icon-fields { min-inline-size: 0; inline-size: min(100%, var(--acorn-form-field-standard-inline-size)); }
 .agent-icon-vertical .icon-fields { inline-size: 100%; }
-.icon-controls { display: flex; gap: var(--acorn-space-sm); align-items: center; min-inline-size: 0; }
+.icon-controls { display: flex; gap: var(--acorn-space-2); align-items: center; min-inline-size: 0; }
 .icon-controls > acorn-combobox { min-inline-size: 0; flex: 1; }
-.icon-footer { --acorn-stack-gap: var(--acorn-space-xs); }
+.icon-footer { --acorn-stack-gap: var(--acorn-space-1); }
 .icon-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>

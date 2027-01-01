@@ -406,7 +406,7 @@ onBeforeUnmount(() => { lifetime.abort(); statusPoller.stop(); });
         </div>
 
       <div v-if="experiment" class="experiment-content-layout acorn-chat-workflow">
-      <AcornMainContent variant="full-width" class="experiment-comparison-body" :style="{ '--experiment-run-count': Math.max(1, slots.length) }">
+      <AcornMainContent width="full" class="experiment-comparison-body" :style="{ '--experiment-run-count': Math.max(1, slots.length) }">
         <AcornBox v-if="(session?.evaluation && !session.canPrepareEvaluation) || repository?.executionUnavailable || session?.moreTurns">
           <AcornText size="sm" tone="secondary"><p>{{ session?.evaluation && !session.canPrepareEvaluation ? 'Validation requires edit access and a tenant admin in the tenant workspace.' : (repository?.executionUnavailable || 'Earlier turns are unavailable in this view.') }}</p></AcornText>
         </AcornBox>
@@ -468,7 +468,7 @@ onBeforeUnmount(() => { lifetime.abort(); statusPoller.stop(); });
             <NativeChatItem class="experiment-turn-prompt acorn-chat-workflow--workspace" kind="user-message-item" :value="turn.message" />
             <ExperimentRunComparisonGrid>
               <section v-for="lane in turn.lanes" :key="lane.id" class="experiment-track" :aria-label="`Turn ${turn.number}, ${lane.run ? 'Run ' + lane.run : 'Historical run'}, ${lane.candidate}`">
-                <AcornCard body-inset="flush" class="experiment-run-card">
+                <AcornCard body-inset="none" class="experiment-run-card">
                   <div class="experiment-run-card-body">
                     <div data-experiment-row="heading">
                       <header class="experiment-run-identity" data-experiment-row-content>
@@ -553,7 +553,7 @@ onBeforeUnmount(() => { lifetime.abort(); statusPoller.stop(); });
     :repository="repository" :skills-repository="skillsRepository" :return-focus="compareButton" @close="!busy && (comparing = false, picker = null)">
     <template v-if="canManageRuns" #run-management>
       <AcornDisclosure label="Manage runs" size="sm" content-alignment="edge">
-        <AcornStack gap="--acorn-space-sm">
+        <AcornStack gap="sm">
           <AcornText v-if="error && !configure" role="alert"><p>{{ error }}</p></AcornText>
           <ExperimentRunItems :baseline="managedRuns.slice(0, 1)" :items="comparisons" :editable="canChangeRuns"
             :disabled="editable && !writeAvailable" :editing-id="picker?.id" :apply-disabled="!picked"

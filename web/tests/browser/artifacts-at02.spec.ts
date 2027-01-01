@@ -144,9 +144,16 @@ test('panel preview closes to a clickable artifact card and restores keyboard fo
     await expect(detailsRail(page)).toBeVisible();
     await expect.poll(() => stage.evaluate(element => {
       const style = getComputedStyle(element);
-      const stageColor = style.getPropertyValue('--acorn-split-layout-expanded-background').trim();
-      return stageColor !== '' && stageColor === style.getPropertyValue('--acorn-app-subtle-background').trim()
-        && stageColor !== style.getPropertyValue('--acorn-app-surface-background').trim();
+      const takeover = element.shadowRoot?.querySelector('.takeover');
+      if (!takeover) return false;
+      const probe = document.createElement('span');
+      probe.style.color = style.getPropertyValue('--acorn-bg-muted');
+      probe.style.backgroundColor = style.getPropertyValue('--acorn-bg-surface');
+      document.body.append(probe);
+      const colors = getComputedStyle(probe);
+      const matches = getComputedStyle(takeover).backgroundColor === colors.color && colors.color !== colors.backgroundColor;
+      probe.remove();
+      return matches;
     })).toBe(true);
     if (process.env.ARTIFACTS_SHOTS) await drawer.screenshot({ path: info.outputPath(`artifact-panel-open-${width}.png`) });
 

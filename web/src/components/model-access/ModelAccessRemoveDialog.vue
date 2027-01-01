@@ -15,4 +15,4 @@ const cancelButton=ref<HTMLButtonElement|null>(null);
   </section>
  </AcornDialog>
 </template>
-<style scoped>.model-remove-dialog{inline-size:min(30rem,calc(100vw - 2rem));}.model-remove-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:var(--acorn-space-sm);padding:var(--acorn-space-md);}</style>
+<style scoped>.model-remove-dialog{inline-size:min(30rem,calc(100vw - 2rem));}.model-remove-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:var(--acorn-space-2);padding:var(--acorn-space-4);}</style>

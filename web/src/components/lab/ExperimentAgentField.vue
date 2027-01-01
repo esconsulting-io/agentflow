@@ -53,7 +53,7 @@ function choose(event: CustomEvent<ComboboxChangeDetail>) {
 
 .agent-field-controls {
   align-items: center;
-  --acorn-stack-gap: var(--acorn-space-sm);
+  --acorn-stack-gap: var(--acorn-space-2);
 }
 
 .agent-field-with-actions .agent-field-picker {

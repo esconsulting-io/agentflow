@@ -12,7 +12,7 @@ const messageId = useId();
 <template>
   <LoadingStatus :view="view" v-if="status && loading" :message="status" />
   <AcornText v-else-if="status" :class="{ 'sr-only': quiet }" role="status" size="sm"><p>{{ status }}</p></AcornText>
-  <AcornInlineAlert v-if="error || pending" :tone="pending ? 'warning' : 'critical'" announcement="assertive">
+  <AcornInlineAlert v-if="error || pending" :tone="pending ? 'warning' : 'danger'" announcement="assertive">
     <div :id="messageId" data-acorn-inline-alert-message>{{ error }}</div>
     <div v-if="action" data-acorn-inline-alert-actions>
       <AcornButton size="sm" variant="secondary"><button type="button" data-chat-settings-recovery :aria-disabled="busy || undefined" :aria-describedby="messageId" @click="!busy && emit('recover', $event.currentTarget as HTMLButtonElement)">{{ action }}</button></AcornButton>

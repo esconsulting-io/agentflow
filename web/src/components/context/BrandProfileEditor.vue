@@ -144,7 +144,7 @@ holdStartupWhile(() => phase.value === "loading");
               </div>
             </template>
             <AcornText v-if="status" size="sm" :tone="phase === 'saving' ? 'secondary' : undefined" :class="{ 'sr-only': phase === 'ready' }" role="status"><p>{{ status }}</p></AcornText>
-            <AcornInlineAlert v-if="error" :tone="phase === 'conflict' || phase === 'uncertain' ? 'warning' : 'critical'" announcement="assertive">
+            <AcornInlineAlert v-if="error" :tone="phase === 'conflict' || phase === 'uncertain' ? 'warning' : 'danger'" announcement="assertive">
               <div data-acorn-inline-alert-message>{{ error }}</div>
               <div v-if="phase === 'uncertain' || phase === 'error' && !state.baseline" data-acorn-inline-alert-actions>
                 <AcornButton v-if="phase === 'error'" variant="secondary" size="sm"><button type="button" :disabled="busy" @click="load">Retry loading brand profile</button></AcornButton>
@@ -177,6 +177,6 @@ holdStartupWhile(() => phase.value === "loading");
 </template>
 
 <style scoped>
-.brand-profile-sections { display: grid; gap: var(--acorn-space-2xl); }
-.brand-profile-actions, .brand-profile-summary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--acorn-space-sm); }
+.brand-profile-sections { display: grid; gap: var(--acorn-space-12); }
+.brand-profile-actions, .brand-profile-summary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--acorn-space-2); }
 </style>

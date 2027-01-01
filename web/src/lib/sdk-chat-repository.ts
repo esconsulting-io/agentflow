@@ -1,1 +1,1 @@
-export { retireSdkChatSession, chatHistory, projectSavedConversationTimeline, projectExperimentTimeline, createSdkChatRepository } from '@es-agentflow/acorn-ui-agentflow/conversation';
+export { retireSdkChatSession, chatHistory, projectSavedConversationTimeline, projectExperimentTimeline, createSdkChatRepository } from '../../integration/dist/conversation.js';

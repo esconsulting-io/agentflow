@@ -1,2 +1,2 @@
-export { isChatDatasetKind, isInlineChatMedia, preparedChatArtifactTypes, nativeChatArtifactTypes, artifactRecord, artifactText, artifactRows, positiveInteger, readArtifactPlan, podcastAsset, savedArtifactFile } from '@es-agentflow/acorn-ui-agentflow/conversation';
-export type { InlineChatMediaKind } from '@es-agentflow/acorn-ui-agentflow/conversation';
+export { isChatDatasetKind, isInlineChatMedia, preparedChatArtifactTypes, nativeChatArtifactTypes, artifactRecord, artifactText, artifactRows, positiveInteger, readArtifactPlan, podcastAsset, savedArtifactFile } from '../../integration/dist/conversation.js';
+export type { InlineChatMediaKind } from '../../integration/dist/conversation.js';

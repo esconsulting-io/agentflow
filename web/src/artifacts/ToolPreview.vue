@@ -52,5 +52,5 @@ const status = computed(() => props.state?.discarded ? 'Discarded' : props.state
 </template>
 
 <style scoped>
-.tool-panels { padding-block-start: var(--acorn-space-md); }
+.tool-panels { padding-block-start: var(--acorn-space-4); }
 </style>

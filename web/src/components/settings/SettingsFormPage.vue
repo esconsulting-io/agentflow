@@ -3,7 +3,7 @@ import { ref } from 'vue';
 import { AcornMainContent, AcornPageContent } from '@es-agentflow/acorn-ui-vue';
 
 defineProps<{
-  variant: 'constrained' | 'full-width';
+  width: 'constrained' | 'full';
   page?: InstanceType<typeof AcornPageContent>['$props']['value'];
 }>();
 
@@ -22,7 +22,7 @@ function restoreFocus(field: HTMLElement | null, fallback: HTMLElement | null) {
 <template>
   <div class="settings-form-page">
     <component :is="page ? AcornPageContent : AcornMainContent" ref="body"
-      v-bind="page ? { value: { ...page, variant } } : { variant }" class="settings-form-body">
+      v-bind="page ? { value: { ...page, width } } : { width }" class="settings-form-body">
       <slot />
     </component>
     <slot name="footer" :restore-focus="restoreFocus" />

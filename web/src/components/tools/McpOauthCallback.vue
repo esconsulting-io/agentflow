@@ -70,7 +70,7 @@ function back(){emit('done',{returnTo,...(props.config?.mode==='preview'&&resolv
  <main class="mcp-oauth-callback" aria-labelledby="mcp-callback-title"><AcornBox><AcornStack>
   <AcornHeading size="sm"><h1 id="mcp-callback-title" ref="heading" tabindex="-1">{{phase==='pending'?'Completing MCP connection':'MCP connection'}}</h1></AcornHeading>
   <template v-if="phase==='pending'"><AcornLoadingIndicator aria-hidden="true"/><AcornText role="status"><p>Completing MCP connection…</p></AcornText></template>
-  <template v-else><AcornInlineAlert tone="critical" announcement="assertive"><div data-acorn-inline-alert-message>{{message}}</div></AcornInlineAlert><AcornButton variant="primary"><button type="button" @click="back">Back to MCPs</button></AcornButton></template>
+  <template v-else><AcornInlineAlert tone="danger" announcement="assertive"><div data-acorn-inline-alert-message>{{message}}</div></AcornInlineAlert><AcornButton variant="primary"><button type="button" @click="back">Back to MCPs</button></AcornButton></template>
  </AcornStack></AcornBox></main>
 </template>
 <style scoped>

@@ -121,5 +121,5 @@ defineExpose({testOpen,focusHeading:()=>creating.value?createDrawer.value?.focus
 </template>
 
 <style scoped>
-.mcp-fact-label { display: inline-flex; align-items: center; gap: var(--acorn-space-xs); }
+.mcp-fact-label { display: inline-flex; align-items: center; gap: var(--acorn-space-1); }
 </style>

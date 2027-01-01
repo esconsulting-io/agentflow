@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { load } from 'js-yaml';
 import { checkAcornRelease, rejectAcornRewrites, validateAcornLock, validateAcornManifest } from '../scripts/ci/acorn-release.mjs';
 
-const agentflow = '@es-agentflow/acorn-ui-agentflow', core = '@es-agentflow/acorn-ui-core', lint = '@es-agentflow/acorn-ui-lint';
+const elements = '@es-agentflow/acorn-ui-elements', core = '@es-agentflow/acorn-ui-core', lint = '@es-agentflow/acorn-ui-lint';
 type Provenance = { kind: string; registry: string; acornRevision: string; releaseWorkflow: string };
 type PackageRecord = { name: string; version: string; integrity: string; archive?: string };
 type LockEntry = { specifier: string; version: string };
@@ -24,11 +24,11 @@ type Step = { run?: string; uses?: string; if?: string };
 type Workflow = { runs: { steps: Step[] }; jobs: Record<string, { steps: Step[] }> };
 const npmTarball = (name: string, version: string) => `https://registry.npmjs.org/${name}/-/${name.split('/')[1]}-${version}.tgz`;
 function fixture(version = '1.2.3-canary.1'): Fixture {
-  const names = [agentflow, core, lint];
+  const names = [elements, core, lint];
   const records = names.map(name => ({ name, version, integrity: 'sha512-' + createHash('sha512').update(name).digest('base64') }));
   const provenance = { kind: 'published-registry-package', registry: 'https://registry.npmjs.org',
     acornRevision: 'a'.repeat(40), releaseWorkflow: 'https://github.com/esconsulting-io/agentflow-ui-neutral/actions/runs/123' };
-  const manifest = { dependencies: { [agentflow]: version, [core]: version, xlsx: 'https://cdn.sheetjs.com/xlsx.tgz' },
+  const manifest = { dependencies: { [elements]: version, [core]: version, xlsx: 'https://cdn.sheetjs.com/xlsx.tgz' },
     devDependencies: { [lint]: version }, pnpm: { overrides: { [core]: version } } };
   const dependencies = Object.fromEntries(names.slice(0,2).map(name => [name, { specifier: version, version: version + '(vue@3.5.45)' }]));
   const lock = { overrides: { [core]: version }, importers: { '.': { dependencies, devDependencies: { [lint]: { specifier: version, version } } } },
@@ -41,7 +41,7 @@ const check = (f: Fixture) => validateAcornLock(f.manifest, f.workspace, f.lock,
 test('npmjs lockfile entries pass with or without the canonical tarball, which pnpm omits for registry.npmjs.org', () => {
   const f = fixture();
   assert.deepEqual(check(f), { version: '1.2.3-canary.1', packages: 3 });
-  f.lock.packages[agentflow + '@1.2.3-canary.1'].resolution.tarball = npmTarball(agentflow, '1.2.3-canary.1');
+  f.lock.packages[elements + '@1.2.3-canary.1'].resolution.tarball = npmTarball(elements, '1.2.3-canary.1');
   assert.deepEqual(check(f), { version: '1.2.3-canary.1', packages: 3 });
 });
 
@@ -95,7 +95,7 @@ test('normal Acorn adoption refuses the original local archive and other non-rel
   for (const version of ['file:.acorn-integration/tarballs/agentflow.tgz', 'file:../acorn', 'link:../acorn', 'workspace:*',
     'github:esconsulting-io/agentflow-ui-neutral#abcdef', 'https://example.com/acorn.tgz', 'npm:other-package@1.2.3',
     'canary', 'latest', '^1.2.3', '~1.2.3', '1.2', '*', '01.2.3', '1.2.3-canary.01']) {
-    const f = fixture(); f.manifest.dependencies[agentflow] = version;
+    const f = fixture(); f.manifest.dependencies[elements] = version;
     assert.throws(() => validateAcornManifest(f.manifest), /exact published registry version/);
   }
   const mixed = fixture(); mixed.manifest.devDependencies[lint] = '1.2.4';
@@ -113,16 +113,16 @@ test('source or mismatched Acorn overrides cannot bypass release dependencies', 
 
 test('registry-looking manifest pins cannot hide local, foreign, mixed or stale Acorn lockfile resolutions', () => {
   for (const mutate of [
-    (f: Fixture) => { f.lock.importers['.'].dependencies[agentflow].specifier = 'file:agentflow.tgz'; },
-    (f: Fixture) => { f.lock.importers['.'].dependencies[agentflow].version = 'file:agentflow.tgz'; },
-    (f: Fixture) => { f.lock.packages[agentflow + '@1.2.3-canary.1'].resolution.integrity = 'sha512-wrong'; },
-    (f: Fixture) => { f.lock.packages[agentflow + '@1.2.3-canary.1'].resolution.tarball = 'file:agentflow.tgz'; },
-    (f: Fixture) => { f.lock.packages[agentflow + '@1.2.3-canary.1'].resolution.tarball = 'https://example.com/agentflow.tgz'; },
-    (f: Fixture) => { f.lock.packages[agentflow + '@1.2.3-canary.1'].resolution.tarball = npmTarball(agentflow, '1.2.2'); },
-    (f: Fixture) => { f.lock.packages[agentflow + '@1.2.3-canary.1'].resolution.tarball = `https://npm.pkg.github.com/download/${agentflow}/1.2.3-canary.1/archive`; },
-    (f: Fixture) => { f.lock.packages[agentflow + '@1.2.3-canary.1'].resolution.tarball = npmTarball(agentflow, '1.2.3-canary.1').replace('https://', 'https://user:token@'); },
-    (f: Fixture) => { f.lock.packages[agentflow + '@1.2.3-canary.1'].resolution.tarball = npmTarball(agentflow, '1.2.3-canary.1') + '?mirror=1'; },
-    (f: Fixture) => { f.lock.packages[agentflow + '@1.2.3-canary.1'].resolution.type = 'directory'; },
+    (f: Fixture) => { f.lock.importers['.'].dependencies[elements].specifier = 'file:elements.tgz'; },
+    (f: Fixture) => { f.lock.importers['.'].dependencies[elements].version = 'file:elements.tgz'; },
+    (f: Fixture) => { f.lock.packages[elements + '@1.2.3-canary.1'].resolution.integrity = 'sha512-wrong'; },
+    (f: Fixture) => { f.lock.packages[elements + '@1.2.3-canary.1'].resolution.tarball = 'file:elements.tgz'; },
+    (f: Fixture) => { f.lock.packages[elements + '@1.2.3-canary.1'].resolution.tarball = 'https://example.com/agentflow.tgz'; },
+    (f: Fixture) => { f.lock.packages[elements + '@1.2.3-canary.1'].resolution.tarball = npmTarball(elements, '1.2.2'); },
+    (f: Fixture) => { f.lock.packages[elements + '@1.2.3-canary.1'].resolution.tarball = `https://npm.pkg.github.com/download/${elements}/1.2.3-canary.1/archive`; },
+    (f: Fixture) => { f.lock.packages[elements + '@1.2.3-canary.1'].resolution.tarball = npmTarball(elements, '1.2.3-canary.1').replace('https://', 'https://user:token@'); },
+    (f: Fixture) => { f.lock.packages[elements + '@1.2.3-canary.1'].resolution.tarball = npmTarball(elements, '1.2.3-canary.1') + '?mirror=1'; },
+    (f: Fixture) => { f.lock.packages[elements + '@1.2.3-canary.1'].resolution.type = 'directory'; },
     (f: Fixture) => { f.lock.packages[core + '@1.2.2'] = f.lock.packages[core + '@1.2.3-canary.1']; },
     (f: Fixture) => { delete f.lock.packages[core + '@1.2.3-canary.1']; },
     (f: Fixture) => { f.lock.packages['@useagentflow/sdk@3.0.0'] = { resolution: {} }; },
@@ -156,7 +156,7 @@ test('the pre-install CLI rejects source adoption in an empty checkout without r
   const f = fixture();
   writeFileSync(join(root, 'package.json'), JSON.stringify(f.manifest));
   assert.equal(spawnSync(process.execPath, [script], { cwd: root }).status, 0);
-  f.manifest.dependencies[agentflow] = 'file:.acorn-integration/tarballs/agentflow.tgz';
+  f.manifest.dependencies[elements] = 'file:.acorn-integration/tarballs/agentflow.tgz';
   writeFileSync(join(root, 'package.json'), JSON.stringify(f.manifest));
   const result = spawnSync(process.execPath, [script], { cwd: root, encoding:'utf8' });
   assert.notEqual(result.status, 0);

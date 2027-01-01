@@ -38,7 +38,7 @@ async function finishEditing(){props.controller?.finishEditing();await nextTick(
   </template>
   <DrawerSaveViewport v-if="saved" class="guardrail-detail-viewport" :floating="Boolean(controller)">
    <DrawerRegion v-if="controller?.selected && controller.entry?.editing && !controller.readOnly">
-    <AcornStack gap="--acorn-space-lg">
+    <AcornStack gap="lg">
       <AcornText v-if="!controller.readOnly&&controller.host?.canManageTenant!==true" size="sm"><p>Tenant admin permission required to edit.</p></AcornText>
      <SettingsSection title="Configuration" variant="card" :heading-level="3">
       <template v-if="controller.unsupported"><AcornText size="sm"><p>This guardrail uses an unsupported configuration schema.</p></AcornText><AcornInformationList separators="none" value-width="full"><dl><div v-for="(value,key) in controller.selected.config" :key="key"><dt><span class="information-term"><AppIcon name="area.configuration" />{{ (controller.selected.config_schema.properties as Record<string,{title?:string}>)[key]?.title??key }}</span></dt><dd>{{ typeof value==='object'?JSON.stringify(value):String(value) }}</dd></div></dl></AcornInformationList></template>

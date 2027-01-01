@@ -12098,6 +12098,98 @@
       "declaredIn": "src/lib/routed-views.ts"
     },
     {
+      "id": "chat-goal-details",
+      "name": "Goal details",
+      "kind": "dialog",
+      "view": "/chat/conversations",
+      "files": [
+        "integration/src/components/chat/ChatGoalDialog.vue"
+      ],
+      "facts": {
+        "edits": "read-only",
+        "task": "inspect-conversation-goal"
+      },
+      "modes": [
+        {
+          "id": "read",
+          "name": "Read the objective and criteria",
+          "facts": {
+            "displays": "goal-details"
+          }
+        },
+        {
+          "id": "failure",
+          "name": "Handle unavailable goal details",
+          "facts": {
+            "displays": "read-error"
+          }
+        }
+      ],
+      "declaredIn": "src/lib/routed-views.ts"
+    },
+    {
+      "id": "chat-invitation-draft",
+      "name": "Invitation draft",
+      "kind": "form",
+      "view": "/chat/conversations",
+      "files": [
+        "src/artifacts/InvitationDraft.vue"
+      ],
+      "facts": {
+        "placement": "inline",
+        "edits": "invitation",
+        "saves": "itself"
+      },
+      "modes": [
+        {
+          "id": "edit",
+          "name": "Edit an invitation draft",
+          "facts": {
+            "submit": "save-draft"
+          }
+        },
+        {
+          "id": "failure",
+          "name": "Recover after a save failure",
+          "facts": {
+            "draft": "preserved"
+          }
+        }
+      ],
+      "declaredIn": "src/lib/routed-views.ts"
+    },
+    {
+      "id": "chat-work-item-draft",
+      "name": "Work item draft",
+      "kind": "form",
+      "view": "/chat/conversations",
+      "files": [
+        "src/artifacts/WorkItemDraft.vue"
+      ],
+      "facts": {
+        "placement": "inline",
+        "edits": "work-item",
+        "saves": "itself"
+      },
+      "modes": [
+        {
+          "id": "edit",
+          "name": "Edit a work item draft",
+          "facts": {
+            "submit": "save-draft"
+          }
+        },
+        {
+          "id": "failure",
+          "name": "Recover after a save failure",
+          "facts": {
+            "draft": "preserved"
+          }
+        }
+      ],
+      "declaredIn": "src/lib/routed-views.ts"
+    },
+    {
       "id": "chat-recommendations",
       "name": "Recommendations",
       "kind": "collection",
@@ -13079,8 +13171,8 @@
       "kind": "dialog",
       "view": "/chat/conversations",
       "files": [
-        "src/components/chat/LiveChatSurface.vue",
-        "src/components/CreateDialog.vue"
+        "integration/src/components/chat/LiveChatSurface.vue",
+        "integration/src/components/CreateDialog.vue"
       ],
       "facts": {
         "dialogPurpose": "edit",

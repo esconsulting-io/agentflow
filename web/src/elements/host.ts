@@ -1,6 +1,6 @@
 import type { Component, InjectionKey } from "vue";
 import type { HostContent, WorkspaceRuntime } from "./runtime";
-import type { ChatArtifactRenderers, ChatRepository } from "@es-agentflow/acorn-ui-agentflow";
+import type { ChatArtifactRenderers, ChatRepository } from "../../integration/dist/index.js";
 
 export const workspaceHost: InjectionKey<{
   runtime: WorkspaceRuntime;

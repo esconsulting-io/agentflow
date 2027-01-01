@@ -113,17 +113,14 @@ async function reopen(event: CustomEvent<{ actionId: string }>) {
 
 <style scoped>
 .artifact-preview-context {
-  --acorn-split-layout-expanded-inset: var(--acorn-space-md);
-  --acorn-split-layout-expanded-background: var(--acorn-app-subtle-background);
-  --acorn-split-layout-border-color: transparent;
+  --acorn-split-layout-expanded-inset: var(--acorn-space-4);
 
   flex: 1;
   block-size: auto;
   min-block-size: 9rem;
 }
 .artifact-preview-context--panel {
-  --acorn-split-layout-expanded-inset: var(--acorn-space-md) max(var(--acorn-space-md), (100% - var(--artifact-preview-panel-width)) / 2);
-  --acorn-split-layout-border-color: var(--acorn-app-border-color);
+  --acorn-split-layout-expanded-inset: var(--acorn-space-4) max(var(--acorn-space-4), (100% - var(--artifact-preview-panel-width)) / 2);
 }
 .artifact-preview-body {
   display: flex;
@@ -143,7 +140,7 @@ async function reopen(event: CustomEvent<{ actionId: string }>) {
   margin-block: auto;
 }
 .artifact-panel-preview {
-  --app-surface-background: var(--acorn-app-surface-background);
+  --app-surface-background: var(--acorn-bg-surface);
   box-sizing: border-box;
   block-size: auto;
   flex: 1;

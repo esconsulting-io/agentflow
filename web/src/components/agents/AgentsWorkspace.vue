@@ -1482,7 +1482,7 @@ holdStartupWhile(() => ((isList.value || isDetail.value) && (catalogState.value 
           @split-dismiss-request="dismissWorkspaceSplit"
         >
         <template #primary>
-        <AcornMainContent v-if="isToolAuthoring&&(toolsRouteContextPending||toolsRouteContextError)" variant="constrained" role="main" aria-label="Tool authoring"><AcornStack><AcornText v-if="toolsRouteContextPending" size="sm" role="status"><p>Resolving the selected Tools workspace…</p></AcornText><AcornText v-if="toolsRouteContextError" size="sm" role="alert"><p>{{toolsRouteContextError}}</p></AcornText><AcornButton v-if="toolsRouteContextError" variant="secondary" size="sm"><button type="button" @click="resolveToolsRouteContext">Retry Tools context</button></AcornButton></AcornStack></AcornMainContent>
+        <AcornMainContent v-if="isToolAuthoring&&(toolsRouteContextPending||toolsRouteContextError)" width="constrained" role="main" aria-label="Tool authoring"><AcornStack><AcornText v-if="toolsRouteContextPending" size="sm" role="status"><p>Resolving the selected Tools workspace…</p></AcornText><AcornText v-if="toolsRouteContextError" size="sm" role="alert"><p>{{toolsRouteContextError}}</p></AcornText><AcornButton v-if="toolsRouteContextError" variant="secondary" size="sm"><button type="button" @click="resolveToolsRouteContext">Retry Tools context</button></AcornButton></AcornStack></AcornMainContent>
         <ToolAuthoringWorkspace v-else-if="isToolAuthoring && toolsRepository" ref="toolAuthoringWorkspace" :search="route.search" :context="activeContext" :repository="toolsRepository" :menu-open="menuOpen" @navigate="(path,replace)=>navigateTo(path,false,replace)" @open-navigation="openWorkspaceMenu" @focus-draft-field="toolDraftPanel?.focusField($event)"/>
         <main v-else ref="agentWorkArea" class="agents-main" aria-labelledby="agents-page-heading">
           <component :is="(activeSectionShell ? WorkspaceSectionLayout : AcornMainWorkArea) as Component" ref="sectionLayout" class="agents-inner-work" v-bind="sectionLayoutProps">
@@ -1528,7 +1528,7 @@ holdStartupWhile(() => ((isList.value || isDetail.value) && (catalogState.value 
             </aside>
           </template>
           <template #main-content>
-            <AcornMainContent v-if="isTools && (toolsRouteContextPending || toolsRouteContextError)" variant="constrained">
+            <AcornMainContent v-if="isTools && (toolsRouteContextPending || toolsRouteContextError)" width="constrained">
               <AcornStack><AcornHeading size="xl"><h1 id="agents-page-heading" ref="pageHeading" tabindex="-1">Tools</h1></AcornHeading><AcornText v-if="toolsRouteContextPending" size="sm" role="status"><p>Resolving the selected Tools workspace…</p></AcornText><AcornText v-if="toolsRouteContextError" size="sm" role="alert"><p>{{toolsRouteContextError}}</p></AcornText><AcornButton v-if="toolsRouteContextError" variant="secondary" size="sm"><button type="button" @click="resolveToolsRouteContext">Retry Tools context</button></AcornButton></AcornStack>
             </AcornMainContent>
             <div v-else-if="isTools" class="agents-page">
@@ -1551,7 +1551,7 @@ holdStartupWhile(() => ((isList.value || isDetail.value) && (catalogState.value 
               <AcornPageContent v-else-if="isPersonal" :value="{ title: heading, headingId: 'agents-page-heading' }">
                 <AcornText role="alert"><p>Personal context is unavailable in this workspace.</p></AcornText>
               </AcornPageContent>
-              <component v-else :is="pageContent" :variant="scenes.layout.fullWidth && isDetail ? 'full-width' : 'constrained'">
+              <component v-else :is="pageContent" :width="scenes.layout.fullWidth && isDetail ? 'full' : 'constrained'">
                 <template v-if="isConfig || isModelAccess" #footer="{ restoreFocus }">
                   <UnsavedChangesFooter
                     v-if="isConfig"
@@ -1805,7 +1805,7 @@ holdStartupWhile(() => ((isList.value || isDetail.value) && (catalogState.value 
 </template>
 <style scoped>.kb-workspace-activity{max-block-size:35dvh;min-inline-size:0;overflow:auto}</style>
 
-<style scoped>.kb-recovery-departure-actions { display:flex; flex-wrap:wrap; gap:var(--acorn-space-sm); }</style>
+<style scoped>.kb-recovery-departure-actions { display:flex; flex-wrap:wrap; gap:var(--acorn-space-2); }</style>
 
 <style scoped>
 .agents-brand-mark-dark,

@@ -69,14 +69,14 @@ function revealFocusedControl() {
 }
 
 .drawer-save-visible .drawer-save-scroller {
-  scroll-padding-block-end: calc(v-bind(clearance) + var(--acorn-space-lg) + var(--acorn-space-sm));
-  padding-block-end: calc(v-bind(clearance) + var(--acorn-space-lg) + var(--acorn-space-sm));
+  scroll-padding-block-end: calc(v-bind(clearance) + var(--acorn-space-6) + var(--acorn-space-2));
+  padding-block-end: calc(v-bind(clearance) + var(--acorn-space-6) + var(--acorn-space-2));
 }
 
 .drawer-save-viewport .drawer-save-overlay {
   position: absolute;
   z-index: 1;
-  inset-inline: var(--acorn-space-md);
-  inset-block-end: min(var(--acorn-space-lg), max(0px, calc(100% - v-bind(clearance))));
+  inset-inline: var(--acorn-space-4);
+  inset-block-end: min(var(--acorn-space-6), max(0px, calc(100% - v-bind(clearance))));
 }
 </style>

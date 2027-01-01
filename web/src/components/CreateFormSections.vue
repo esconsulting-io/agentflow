@@ -12,10 +12,10 @@ defineProps<{ compact?: boolean }>();
 .create-form-sections {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--acorn-space-xl);
+  gap: var(--acorn-space-8);
 }
 
 .create-form-sections-compact {
-  gap: var(--acorn-space-lg);
+  gap: var(--acorn-space-6);
 }
 </style>

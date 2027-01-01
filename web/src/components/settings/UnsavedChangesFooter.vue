@@ -78,7 +78,7 @@ watch(() => props.visible, async visible => {
 }
 
 .unsaved-changes-framed {
-  --acorn-card-shadow: var(--acorn-shadow-lg);
+  --acorn-shadow-card: var(--acorn-shadow-lg);
 }
 
 .unsaved-changes-floating {
@@ -86,15 +86,15 @@ watch(() => props.visible, async visible => {
 }
 
 .unsaved-changes-page-footer {
-  margin-block: var(--acorn-space-xs) var(--acorn-space-lg);
-  margin-inline: var(--acorn-space-md);
+  margin-block: var(--acorn-space-1) var(--acorn-space-6);
+  margin-inline: var(--acorn-space-4);
 }
 
 .unsaved-changes-message {
-  margin-inline-end: var(--acorn-space-sm);
+  margin-inline-end: var(--acorn-space-2);
   display: flex;
   align-items: center;
-  gap: var(--acorn-space-sm);
+  gap: var(--acorn-space-2);
 }
 
 .unsaved-changes-actions {
@@ -102,7 +102,7 @@ watch(() => props.visible, async visible => {
   flex-wrap: wrap;
   align-items: center;
   justify-content: end;
-  gap: var(--acorn-space-sm);
+  gap: var(--acorn-space-2);
   margin-inline-start: auto;
 }
 

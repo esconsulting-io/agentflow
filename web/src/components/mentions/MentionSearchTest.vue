@@ -40,6 +40,6 @@ function enter(event: KeyboardEvent) {
   </AcornStack></section>
 </template>
 <style scoped>
-.mention-search-controls { display:flex; flex-wrap:wrap; align-items:end; gap:var(--acorn-space-sm); }
+.mention-search-controls { display:flex; flex-wrap:wrap; align-items:end; gap:var(--acorn-space-2); }
 .mention-search-query { flex:1; min-inline-size:min(100%,12rem); }
 </style>

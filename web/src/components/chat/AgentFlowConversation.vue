@@ -1,6 +1,6 @@
 <script lang="ts">
-import { AgentFlowConversation } from '@es-agentflow/acorn-ui-agentflow';
-import '@es-agentflow/acorn-ui-agentflow/styles.css';
+import { AgentFlowConversation } from '../../../integration/dist/index.js';
+import '../../../integration/dist/styles.css';
 
 export default AgentFlowConversation;
 </script>

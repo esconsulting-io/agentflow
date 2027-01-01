@@ -38,7 +38,7 @@ const rows = computed(() => [...new Set(columns.value.flatMap(column => Object.k
         </div>
         <div class="narrow">
           <AcornStack>
-            <AcornStack v-for="column in columns" :key="column.position" gap="--acorn-space-sm">
+            <AcornStack v-for="column in columns" :key="column.position" gap="sm">
               <AcornHeading size="md"><h3>{{ column.label }}</h3></AcornHeading>
               <AcornInformationList layout="stacked" separators="none">
                 <dl><div v-for="row in rows" :key="row"><dt>{{ row }}</dt><dd>{{ column.values[row] ?? "As saved" }}</dd></div></dl>

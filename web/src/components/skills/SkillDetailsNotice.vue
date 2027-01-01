@@ -9,8 +9,8 @@ const editor = computed(() => props.view.editor);
 </script>
 
 <template>
-  <AcornStack gap="--acorn-space-sm">
-    <AcornInlineAlert v-if="editor?.error || view.edit?.error" :tone="editor?.recovery ? 'warning' : 'critical'" announcement="assertive">
+  <AcornStack gap="sm">
+    <AcornInlineAlert v-if="editor?.error || view.edit?.error" :tone="editor?.recovery ? 'warning' : 'danger'" announcement="assertive">
       <div data-acorn-inline-alert-message>{{ editor?.error || view.edit?.error }}</div>
     </AcornInlineAlert>
     <AcornText v-if="editor?.status" role="status" size="sm"><p>{{ editor.status }}</p></AcornText>
@@ -27,5 +27,5 @@ const editor = computed(() => props.view.editor);
 </template>
 
 <style scoped>
-.skill-recovery-actions { display: flex; flex-wrap: wrap; gap: var(--acorn-space-sm); }
+.skill-recovery-actions { display: flex; flex-wrap: wrap; gap: var(--acorn-space-2); }
 </style>

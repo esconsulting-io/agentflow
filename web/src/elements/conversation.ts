@@ -1,1 +1,1 @@
-export * from "@es-agentflow/acorn-ui-agentflow/conversation";
+export * from "../../integration/dist/conversation.js";

@@ -383,7 +383,7 @@ holdStartupWhile(() => busy.value);
       </template>
 
       <template #main-content>
-        <AcornMainContent variant="constrained">
+        <AcornMainContent width="constrained">
           <AcornStack>
             <AcornText v-if="busy" size="sm" role="status"><p>Working…</p></AcornText>
             <AcornText v-if="status" size="sm" role="status"><p>{{ status }}</p></AcornText>
@@ -472,8 +472,8 @@ holdStartupWhile(() => busy.value);
 
 <style scoped>
 .scope-management { display: grid; block-size: 100%; min-block-size: 0; }
-.scope-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--acorn-space-sm); }
-.scope-levels { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: var(--acorn-space-md); }
-.scope-field { display: grid; justify-items: start; gap: var(--acorn-space-sm); }
+.scope-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--acorn-space-2); }
+.scope-levels { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: var(--acorn-space-4); }
+.scope-field { display: grid; justify-items: start; gap: var(--acorn-space-2); }
 .scope-field acorn-select, .scope-field acorn-input { inline-size: 100%; max-inline-size: 24rem; }
 </style>

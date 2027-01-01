@@ -224,7 +224,7 @@ holdStartupWhile(() => props.active && loading.value && (props.section !== "inte
     <template v-else>
       <Teleport v-if="active && titleActions" :to="titleActions">
           <AcornMenu label="Create tool" placement="bottom-end" @menu-select="createTool">
-            <AcornTooltip><AcornButton variant="primary"><button ref="createButton" type="button" data-acorn-menu-trigger :aria-disabled="creationReason ? 'true' : undefined">Create<AppIcon name="action.dropdown" data-acorn-button-icon="end" /></button></AcornButton><template #content><span>{{ creationReason }}</span></template></AcornTooltip>
+            <AcornTooltip><AcornButton variant="primary"><button ref="createButton" type="button" data-acorn-menu-trigger :aria-disabled="creationReason ? 'true' : undefined">Create tool<AppIcon name="action.dropdown" data-acorn-button-icon="end" /></button></AcornButton><template #content><span>{{ creationReason }}</span></template></AcornTooltip>
             <div data-acorn-menu-content hidden>
               <AcornMenuItem value="chat" aria-label="Create via chat" :disabled="Boolean(creationReason) || host.authoring?.send === false" :aria-describedby="host.authoring?.send === false ? chatHelpId : undefined"><AppIcon name="action.chat" /><span>Create via chat<AcornText v-if="host.authoring?.send === false" size="sm" tone="secondary"><span :id="chatHelpId">Tool authoring is unavailable in this workspace.</span></AcornText></span></AcornMenuItem>
               <AcornMenuItem value="upload" :disabled="Boolean(creationReason)"><AppIcon name="action.upload" /><span>Upload tool</span></AcornMenuItem>

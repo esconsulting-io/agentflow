@@ -32,4 +32,4 @@ const phaseLabels = {
     </article>
   </AcornStack></section></AcornBox>
 </template>
-<style scoped>.kb-creation-activity{display:flex;align-items:center;flex-wrap:wrap;gap:var(--acorn-space-sm)}.kb-creation-activity p{overflow-wrap:anywhere}</style>
+<style scoped>.kb-creation-activity{display:flex;align-items:center;flex-wrap:wrap;gap:var(--acorn-space-2)}.kb-creation-activity p{overflow-wrap:anywhere}</style>

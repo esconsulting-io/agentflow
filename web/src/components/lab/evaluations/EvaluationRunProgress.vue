@@ -26,7 +26,7 @@ const metrics = computed(() => runOutcomeOrder.filter(outcome => props.progress.
 const runBanners = {
   queued: { label: "Run queued", tone: "info" },
   running: { label: "Run in progress", tone: "info" },
-  failed: { label: "Run failed", tone: "critical" },
+  failed: { label: "Run failed", tone: "danger" },
   cancelled: { label: "Run cancelled", tone: "warning" },
 } as const;
 </script>
@@ -56,5 +56,5 @@ const runBanners = {
   </AcornContentSection>
 </template>
 <style scoped>
-.evaluation-run-progress-line { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--acorn-space-lg); row-gap: var(--acorn-space-xs); }
+.evaluation-run-progress-line { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--acorn-space-6); row-gap: var(--acorn-space-1); }
 </style>

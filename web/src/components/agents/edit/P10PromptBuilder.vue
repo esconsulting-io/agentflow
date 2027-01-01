@@ -280,7 +280,7 @@ function decided(event: CustomEvent<ConfirmationDialogActionDetail>) {
   flex-wrap: wrap;
   align-items: start;
   justify-content: space-between;
-  gap: var(--acorn-space-sm) var(--acorn-space-md);
+  gap: var(--acorn-space-2) var(--acorn-space-4);
 }
 .p10-drawer { --acorn-drawer-width-lg: 76rem; }
 </style>

@@ -211,7 +211,7 @@ holdStartupWhile(() => catalog.value === "loading" || (Boolean(selected.value) &
      :navigation-pages="pages" :link="link" :compact="narrow" :menu-open="menuOpen"
      @navigate="(event, path) => navigate(event, link(path))" @open-navigation="$emit('open-navigation', $event)">
    <template #main-content>
-    <AcornMainContent variant="constrained">
+    <AcornMainContent width="constrained">
      <AcornStack>
       <AcornCollection id="files-heading" ref="collection" :value="collectionValue" @collection-action-request="collectionAction"
        @collection-query-request="search" @collection-filter-change-request="filter" @collection-clear-request="clearQuery"
@@ -267,13 +267,13 @@ holdStartupWhile(() => catalog.value === "loading" || (Boolean(selected.value) &
     <AcornBox inset="md" class="file-preview-container">
      <div class="file-preview-layout">
       <main class="file-preview-main" aria-label="File content">
-       <AcornInlineAlert v-if="detailState==='error'" tone="critical" announcement="assertive"><div data-acorn-inline-alert-message>{{detailMessage}}</div><div data-acorn-inline-alert-actions><AcornButton variant="secondary" size="sm"><button type="button" @click="open">Retry preview</button></AcornButton></div></AcornInlineAlert>
+       <AcornInlineAlert v-if="detailState==='error'" tone="danger" announcement="assertive"><div data-acorn-inline-alert-message>{{detailMessage}}</div><div data-acorn-inline-alert-actions><AcornButton variant="secondary" size="sm"><button type="button" @click="open">Retry preview</button></AcornButton></div></AcornInlineAlert>
        <WorkspaceFilePreview v-else-if="detail" :key="detail.file.id" :detail="detail" :repository="repository" @session-ended="retire" />
        <div v-else-if="detailState==='loading'" class="file-preview-loading" role="status"><AcornLoadingIndicator variant="spinner" aria-hidden="true" /><AcornText size="sm"><p>Loading file preview…</p></AcornText></div>
        <AcornText v-else role="alert"><p>{{detailMessage||'This file is unavailable.'}}</p></AcornText>
       </main>
       <aside v-if="detail" class="file-preview-rail" aria-label="File information">
-       <AcornStack gap="--acorn-space-md">
+       <AcornStack gap="md">
         <AcornHeading size="sm"><h3>Details</h3></AcornHeading>
         <AcornInformationList layout="stacked" separators="none" value-width="full"><dl>
          <div><dt><AcornText size="sm" tone="secondary"><span>Type</span></AcornText></dt><dd><AcornText size="md"><span>{{detail.file.type||'Unknown'}}</span></AcornText></dd></div>
@@ -297,13 +297,13 @@ holdStartupWhile(() => catalog.value === "loading" || (Boolean(selected.value) &
 .workspace-files-table { min-inline-size: 33rem; }
 .file-type-column { inline-size: 5rem; }
 .file-size-column { inline-size: 7rem; }
-.file-preview-layout { display:grid; grid-template-columns:minmax(0,1fr) 10rem; align-items:start; gap:var(--acorn-space-md); min-width:0; }
+.file-preview-layout { display:grid; grid-template-columns:minmax(0,1fr) 10rem; align-items:start; gap:var(--acorn-space-4); min-width:0; }
 .file-preview-container { container-type:inline-size; }
 .file-preview-main { min-width:0; }
 .file-preview-rail { min-width:0; overflow-wrap:anywhere; }
-.file-preview-loading { display:flex; align-items:center; gap:var(--acorn-space-sm); }
-@container (max-width: 32rem) { .file-preview-layout { grid-template-columns:minmax(0,1fr); gap:var(--acorn-space-lg); } }
-@media (max-width: 42rem) { .file-preview-layout { grid-template-columns:minmax(0,1fr); gap:var(--acorn-space-lg); } }
+.file-preview-loading { display:flex; align-items:center; gap:var(--acorn-space-2); }
+@container (max-width: 32rem) { .file-preview-layout { grid-template-columns:minmax(0,1fr); gap:var(--acorn-space-6); } }
+@media (max-width: 42rem) { .file-preview-layout { grid-template-columns:minmax(0,1fr); gap:var(--acorn-space-6); } }
 .file-preview-title-compact { display:none; }
 @media (max-width: 42rem) { .file-preview-title-full { display:none; } .file-preview-title-compact { display:inline; } }
 @media (max-width: 42rem) { .file-preview-export-label { display:none; } }

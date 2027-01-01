@@ -41,8 +41,8 @@ defineExpose({focusHeading:()=>heading.value?.focus({preventScroll:true}),get re
   <div class="chat-loading-status" role="status"><AcornLoadingIndicator /><AcornText size="sm"><p>Loading skill draft…</p></AcornText></div>
  </AcornBox>
  <AcornBox v-else><AcornStack>
-  <template v-if="state==='error'"><AcornInlineAlert tone="critical" announcement="assertive"><div data-acorn-inline-alert-message>Couldn’t load skill draft.</div></AcornInlineAlert><AcornButton variant="secondary" size="sm"><button type="button" @click="load">Retry loading skill draft</button></AcornButton></template>
-  <template v-else-if="form"><AcornInlineAlert v-if="actions.error.value || validation" :tone="actions.unknown.value?'warning':'critical'" announcement="assertive"><div data-acorn-inline-alert-message>{{actions.error.value || validation}}</div></AcornInlineAlert>
+  <template v-if="state==='error'"><AcornInlineAlert tone="danger" announcement="assertive"><div data-acorn-inline-alert-message>Couldn’t load skill draft.</div></AcornInlineAlert><AcornButton variant="secondary" size="sm"><button type="button" @click="load">Retry loading skill draft</button></AcornButton></template>
+  <template v-else-if="form"><AcornInlineAlert v-if="actions.error.value || validation" :tone="actions.unknown.value?'warning':'danger'" announcement="assertive"><div data-acorn-inline-alert-message>{{actions.error.value || validation}}</div></AcornInlineAlert>
    <div v-if="actions.status.value && !(showAction && actions.executing.value)" class="chat-draft-status" role="status">
     <AcornLoadingIndicator v-if="['saving','creating','recording','returning'].includes(actions.phase.value) || actions.phase.value==='checking' && actions.executing.value" /><AcornText size="sm"><p>{{actions.status.value}}</p></AcornText>
    </div>

@@ -165,7 +165,7 @@ function add() {
               <AcornText size="sm" tone="secondary"><p id="p11-scope-help">{{ scopeHelp }}</p></AcornText>
               </div>
 
-              <AcornDisclosure v-if="form.scope === 'conversation'" ref="advanced" label="Advanced execution settings" size="sm" content-gap="--acorn-space-md" :open="state.advancedOpen" @disclosure-toggle="toggled">
+              <AcornDisclosure v-if="form.scope === 'conversation'" ref="advanced" label="Advanced execution settings" size="sm" content-gap="--acorn-space-4" :open="state.advancedOpen" @disclosure-toggle="toggled">
                 <AcornStack>
                   <div class="p11-choice">
                   <AcornRadioGroup orientation="horizontal">
@@ -195,7 +195,7 @@ function add() {
               </AcornDisclosure>
             </template>
 
-            <AcornInlineAlert v-if="state.refused" tone="critical" announcement="assertive"><div ref="refusal" data-acorn-inline-alert-message><p>{{ state.refused }}</p></div></AcornInlineAlert>
+            <AcornInlineAlert v-if="state.refused" tone="danger" announcement="assertive"><div ref="refusal" data-acorn-inline-alert-message><p>{{ state.refused }}</p></div></AcornInlineAlert>
           </AcornStack>
         </CreateFormSections>
       </form>
@@ -217,9 +217,9 @@ function add() {
 <style scoped>
 /* Arrangement only. */
 /* A group of choices and the line that explains the chosen one read as one field. */
-.p11-choice { display: grid; gap: var(--acorn-space-xs); min-inline-size: 0; }
-.p11-values { display: grid; gap: var(--acorn-space-xs); min-inline-size: 0; }
-.p11-value-list { display: grid; gap: var(--acorn-space-xs); }
+.p11-choice { display: grid; gap: var(--acorn-space-1); min-inline-size: 0; }
+.p11-values { display: grid; gap: var(--acorn-space-1); min-inline-size: 0; }
+.p11-value-list { display: grid; gap: var(--acorn-space-1); }
 /* A value's placeholder beside what it is where there is room for both; above it in a narrow form. */
-.p11-value { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: 0 var(--acorn-space-sm); align-items: baseline; min-inline-size: 0; overflow-wrap: anywhere; }
+.p11-value { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: 0 var(--acorn-space-2); align-items: baseline; min-inline-size: 0; overflow-wrap: anywhere; }
 </style>

@@ -87,7 +87,7 @@ defineExpose({ formElement });
               <p>{{ !state.available ? 'Embedding changes are unavailable in this workspace.' : 'No supported embedding models available.' }}</p>
             </AcornText></div>
           </AcornInlineAlert>
-          <AcornInlineAlert v-if="state.error || state.uncertain" :tone="state.uncertain ? 'warning' : 'critical'" announcement="assertive">
+          <AcornInlineAlert v-if="state.error || state.uncertain" :tone="state.uncertain ? 'warning' : 'danger'" announcement="assertive">
             <div data-acorn-inline-alert-message><AcornText size="sm"><p>{{ state.error || 'Check which embedding model was saved.' }}</p></AcornText></div>
             <div v-if="state.uncertain" data-acorn-inline-alert-actions>
               <AcornButton variant="secondary" size="sm">

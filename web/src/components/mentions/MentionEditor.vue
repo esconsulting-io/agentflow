@@ -80,7 +80,7 @@ defineExpose({ focusHeading });
   <MentionDeleteConfirmation v-if="deleteState?.phase==='confirm'" :target="deleteState.target" :return-target="deleteMenu?.trigger ?? null" @decision="decideDelete" />
 </template>
 <style scoped>
-.mention-editor-actions { display: flex; flex-wrap: wrap; gap: var(--acorn-space-sm); margin-inline-start: auto; }
+.mention-editor-actions { display: flex; flex-wrap: wrap; gap: var(--acorn-space-2); margin-inline-start: auto; }
 .mention-editor-fields { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
-.mention-save-recovery { margin-block-start: var(--acorn-space-md); }
+.mention-save-recovery { margin-block-start: var(--acorn-space-4); }
 </style>

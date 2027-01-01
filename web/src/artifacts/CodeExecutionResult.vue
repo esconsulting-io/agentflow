@@ -54,5 +54,5 @@ const duration = computed(() => props.run.execution_time < 1
 </template>
 
 <style scoped>
-.execution-panels { padding-block-start: var(--acorn-space-md); }
+.execution-panels { padding-block-start: var(--acorn-space-4); }
 </style>

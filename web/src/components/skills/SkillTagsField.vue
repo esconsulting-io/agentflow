@@ -74,13 +74,13 @@ defineExpose({ reset });
 <style scoped>
 .skill-tags, .skill-tag-entry {
   display: grid;
-  gap: var(--acorn-space-xs);
+  gap: var(--acorn-space-1);
 }
 
-.skill-tag-list { gap: var(--acorn-space-xs); }
+.skill-tag-list { gap: var(--acorn-space-1); }
 
 .skill-tag-entry {
-  --acorn-form-field-row-gap: var(--acorn-space-xs);
+  --acorn-form-field-row-gap: var(--acorn-space-1);
 
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;

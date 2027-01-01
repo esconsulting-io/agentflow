@@ -104,7 +104,7 @@ function recoverAvailability(action: 'check'|'retry') { if(record.value){focusHe
     <DrawerRegion rail-label="Mention details">
       <LoadingStatus v-if="view.state === 'loading'" message="Loading mention details…" />
       <div v-else-if="view.state === 'error'">
-        <AcornInlineAlert tone="critical" announcement="assertive">
+        <AcornInlineAlert tone="danger" announcement="assertive">
           <div data-acorn-inline-alert-message><p>Couldn’t load mention details. Your saved definition is unchanged.</p></div>
           <div data-acorn-inline-alert-actions><AcornButton variant="secondary" size="sm"><button type="button" @click="retry">Try again</button></AcornButton></div>
         </AcornInlineAlert>
@@ -139,7 +139,7 @@ function recoverAvailability(action: 'check'|'retry') { if(record.value){focusHe
             <div><dt>Hydration</dt><dd>{{ mentionHydrationSummary(record, providerLabel, provider) }}</dd></div>
           </dl></AcornInformationList>
         </AcornStack></section>
-        <AcornDisclosure v-if="fields.length" :key="view.id" label="Provider configuration" content-gap="--acorn-space-sm">
+        <AcornDisclosure v-if="fields.length" :key="view.id" label="Provider configuration" content-gap="--acorn-space-2">
           <AcornInformationList><dl><div v-for="field in fields" :key="field.key">
             <dt>{{ field.label }}</dt><dd><AcornStack>
               <code class="mention-schema-value">{{ field.value }}</code>

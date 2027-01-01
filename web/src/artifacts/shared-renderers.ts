@@ -4,7 +4,7 @@ import ToolPreview, { toolDraft } from './ToolPreview.vue';
 import SkillPreview from './SkillPreview.vue';
 import { parseSkillDraft } from '../lib/responses/skills';
 import EmailDraft, { type PendingEmail } from './EmailDraft.vue';
-import type { ChatRepository } from '@es-agentflow/acorn-ui-agentflow';
+import type { ChatRepository } from '../../integration/dist/index.js';
 import RendererDraft from './RendererDraft.vue';
 import { z } from 'zod';
 import ResourceDraft from './ResourceDraft.vue';
@@ -13,7 +13,7 @@ import InvitationDraft from './InvitationDraft.vue';
 import Recommendations from './Recommendations.vue';
 import WorkItemDraft from './WorkItemDraft.vue';
 import { h } from 'vue';
-import type { ChatArtifactRenderers } from '@es-agentflow/acorn-ui-agentflow';
+import type { ChatArtifactRenderers } from '../../integration/dist/index.js';
 
 const addresses = z.union([z.string(), z.array(z.string())]).nullish();
 const emailDraft = z.object({

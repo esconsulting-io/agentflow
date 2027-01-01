@@ -107,5 +107,5 @@ function requestTabChange(event: CustomEvent<TabsChangeRequestDetail>) {
 
 <style scoped>
 .settings-page, .settings-page-panel, .settings-page-content { min-inline-size: 0; }
-.settings-page-tabs > [data-acorn-tabs-panels] { margin-block-start: var(--acorn-space-2xl); }
+.settings-page-tabs > [data-acorn-tabs-panels] { margin-block-start: var(--acorn-space-12); }
 </style>

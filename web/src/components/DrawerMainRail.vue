@@ -10,7 +10,7 @@ withDefaults(defineProps<{ stacked: boolean; railLabel?: string }>(), { railLabe
 </template>
 
 <style scoped>
-.drawer-main-rail { display: grid; grid-template-columns: minmax(0, 1fr) 20rem; align-items: start; gap: var(--acorn-space-xl); min-inline-size: 0; padding: var(--acorn-space-md); }
+.drawer-main-rail { display: grid; grid-template-columns: minmax(0, 1fr) 20rem; align-items: start; gap: var(--acorn-space-8); min-inline-size: 0; padding: var(--acorn-space-4); }
 .drawer-main-rail-content, .drawer-main-rail-aside { min-inline-size: 0; }
 .drawer-main-rail-stacked { grid-template-columns: minmax(0, 1fr); }
 </style>

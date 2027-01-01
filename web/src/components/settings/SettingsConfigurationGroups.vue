@@ -54,5 +54,5 @@ defineExpose({ element, values });
 </template>
 
 <style scoped>
-.settings-configuration-groups { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--acorn-space-2xl); min-inline-size: 0; }
+.settings-configuration-groups { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--acorn-space-12); min-inline-size: 0; }
 </style>

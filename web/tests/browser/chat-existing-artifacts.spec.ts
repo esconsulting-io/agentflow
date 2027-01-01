@@ -253,7 +253,7 @@ test('file, image and report downloads use scoped saved resources', async ({ con
     firstExport.resolve();
     const exportFeedback = report.locator('acorn-inline-alert[data-acorn-report-region="Report export feedback"]');
     await expect(exportFeedback).toBeVisible();
-    await expect(exportFeedback).toHaveAttribute('tone', 'critical');
+    await expect(exportFeedback).toHaveAttribute('tone', 'danger');
     for (const format of ['PDF', 'DOCX']) {
       await exportButton.click();
       const download = page.waitForEvent('download');

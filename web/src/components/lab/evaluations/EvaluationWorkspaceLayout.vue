@@ -88,14 +88,11 @@ function closeConversation() {
 
 <style scoped>
 .evaluation-work-area {
-  --acorn-split-layout-expanded-inset: var(--acorn-space-sm);
-  --acorn-split-layout-expanded-background: var(--acorn-app-subtle-background);
-  --acorn-split-layout-border-color: var(--acorn-app-border-color);
+  --acorn-split-layout-expanded-inset: var(--acorn-space-2);
 }
 .evaluation-conversation-workspace[view="companion"],
 .evaluation-run-workspace.is-promoted {
   --acorn-split-layout-expanded-inset: 0;
-  --acorn-split-layout-border-color: var(--acorn-app-surface-background);
 }
 .evaluation-companion-content {
   display: flex;

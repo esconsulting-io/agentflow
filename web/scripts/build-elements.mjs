@@ -1,6 +1,6 @@
 import { build } from "vite";
 import ts from "typescript";
-import { copyFile, readFile, writeFile } from "node:fs/promises";
+import { cp, copyFile, readFile, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import compileScreens from "@vitejs/plugin-vue";
@@ -11,10 +11,11 @@ const workspace = JSON.parse(await readFile(join(root, "workspace-package.json")
 const outDir = resolve(root, "dist/elements");
 const entries = ["workspace", "chat", "conversation", "runtime", "vanilla", "vue", "chat-binding", "react", "react-chat"];
 const externals = [...Object.keys(app.dependencies), "react", "react-dom"].filter(name =>
-  !["vue", "@es-agentflow/acorn-ui-agentflow", "@es-agentflow/acorn-ui-vue"].includes(name));
-const peers = ["@es-agentflow/sdk", "@es-agentflow/acorn-ui-agentflow", "@es-agentflow/acorn-ui-core",
+  !["vue", "@es-agentflow/acorn-ui-vue"].includes(name));
+const peers = ["@es-agentflow/sdk", "@es-agentflow/acorn-ui-core",
   "@es-agentflow/acorn-ui-elements", "@es-agentflow/acorn-ui-tokens"];
-const dependencies = Object.fromEntries(Object.entries(app.dependencies).filter(([name]) => externals.includes(name) && !peers.includes(name)));
+const optionalPeers = ["@es-agentflow/acorn-ui-vue", "@es-agentflow/acorn-ui-react", "@es-agentflow/acorn-ui-map-geography"];
+const dependencies = Object.fromEntries(Object.entries(app.dependencies).filter(([name]) => externals.includes(name) && !peers.includes(name) && !optionalPeers.includes(name)));
 
 await build({
   root, configFile: false, publicDir: false,
@@ -33,7 +34,7 @@ await build({
           if (/\/node_modules\/(?:vue|@vue)\//.test(id)) this.error("Bundled Vue runtime in " + chunk.fileName);
         }
         for (const source of [...chunk.imports, ...chunk.dynamicImports]) {
-          if (/^(vue|@vue\/.*|@es-agentflow\/acorn-ui-vue|@es-agentflow\/acorn-ui-agentflow)$/.test(source)) {
+          if (/^(vue|@vue\/.*|@es-agentflow\/acorn-ui-vue)$/.test(source)) {
             this.error("Framework import in native element dependency: " + chunk.fileName);
           }
         }
@@ -62,13 +63,15 @@ for (const name of entries) {
   if (!source) throw new Error("Missing public entry " + name);
   const result = program.emit(source, (path, data) => {
     if (basename(path) !== name + ".d.ts") throw new Error("Unexpected public declaration: " + path);
-    ts.sys.writeFile(join(outDir, basename(path)), data.replaceAll('"../lib/sign-in-client"', '"./sign-in-client"').replaceAll('"@vue/runtime-core"', '"vue"').replace(/^import ".*\.css";\n/gm, ""));
+    ts.sys.writeFile(join(outDir, basename(path)), data.replaceAll("../../integration/dist/", "./integration/").replaceAll('"../lib/sign-in-client"', '"./sign-in-client"').replaceAll('"@vue/runtime-core"', '"vue"').replace(/^import ".*\.css";\n/gm, ""));
   });
   if (result.emitSkipped || result.diagnostics.length) throw new Error(result.diagnostics.map(d => d.messageText).join("\n"));
 }
 program.emit(program.getSourceFile(join(root, "src/lib/sign-in-client.ts")), (_, data) => {
   ts.sys.writeFile(join(outDir, "sign-in-client.d.ts"), data);
 });
+await cp(join(root, "integration/dist"), join(outDir, "integration"), { recursive: true });
+await copyFile(join(root, "integration/NOTICE"), join(outDir, "integration/NOTICE"));
 for (const name of ["LICENSE", "NOTICE"]) await copyFile(join(root, "..", name), join(outDir, name));
 await copyFile(join(root, "examples/element-hosts/README.md"), join(outDir, "README.md"));
 await writeFile(join(outDir, "package.json"), JSON.stringify({
@@ -76,10 +79,17 @@ await writeFile(join(outDir, "package.json"), JSON.stringify({
   exports: {
     ...Object.fromEntries(Object.entries({
       ...Object.fromEntries(entries.map(name => [name, name])),
+      "vue/conversation": "integration/index", "react/conversation": "integration/react",
+      vite: "integration/vite",
       "vanilla/chat": "chat", "vue/chat": "chat-binding", "react/chat": "react-chat",
     }).map(([path, name]) => ["./" + path, { types: "./" + name + ".d.ts", import: "./" + name + ".js" }])),
+    "./package.json": "./package.json",
     "./styles.css": "./styles.css",
+    "./conversation/styles.css": "./integration/styles.css",
+    "./map-geography-manifest.json": "./integration/map-geography-manifest.json",
   },
   dependencies,
-  peerDependencies: Object.fromEntries(peers.map(name => [name, app.dependencies[name]])),
+  peerDependencies: Object.fromEntries([...peers, ...optionalPeers].map(name =>
+    [name, app.dependencies[name] ?? app.devDependencies[name]])),
+  peerDependenciesMeta: Object.fromEntries(optionalPeers.map(name => [name, { optional: true }])),
 }, null, 2) + "\n");

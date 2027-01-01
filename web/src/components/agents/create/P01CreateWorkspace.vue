@@ -186,7 +186,7 @@ if (props.region === "overlays") {
         :recovery-focus="dialogRecovery?.retryButton" :return-focus="store.dialogReturn" @close="closeCreationDialog"
         @change="changeIdentity" @create="create">
         <LoadingStatus v-if="store.creating && idle" message="Preparing agent defaults…" />
-        <AcornInlineAlert v-if="store.notice || uncertain" tone="critical" announcement="assertive">
+        <AcornInlineAlert v-if="store.notice || uncertain" tone="danger" announcement="assertive">
           <div data-acorn-inline-alert-message><p>{{ store.notice ?? creationMessages.uncertain }}</p></div>
           <div v-if="uncertain" data-acorn-inline-alert-actions>
             <template v-if="store.candidates.length">
