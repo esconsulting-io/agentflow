@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 import type { WorkbookReaderElement } from '@es-agentflow/acorn-ui-elements';
 import { expect, test, vi } from 'vitest';
 import { projectChatArtifact } from '../src/lib/live-chat-workspace-view.js';

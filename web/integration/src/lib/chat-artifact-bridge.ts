@@ -100,7 +100,6 @@ export function createArtifactBridge<T>(
         binding = record;
         bindings.set(key, record);
       } else binding.update(context);
-      // Reserving the header would suppress the built-in JSON download for these read-only tables.
       const actionPlacement = slot !== undefined && (type === 'data_dictionary' || type === 'entity_brief') ? undefined : 'header';
       return { ...fallback, body: { kind: 'prepared', actionPlacement, mount: binding.mount } };
     },

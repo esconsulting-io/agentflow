@@ -54,7 +54,6 @@ function cellInput(input: string) {
   if (input.startsWith("'")) return { value: input.slice(1) };
   if (!input) return { value: null };
   if (/^(true|false)$/i.test(input)) return { value: input.toLowerCase() === 'true' };
-  // Preserve identifiers with leading zeros and integers beyond JS precision as text.
   if (/^[+-]?(?:(?:0|[1-9]\d*)(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(input)) {
     const value = Number(input);
     if (Number.isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value))) return { value };
@@ -103,7 +102,6 @@ function mountWorkbook(body: HTMLElement, actions: HTMLElement, initial: ChatArt
         stack.push({title,sheets:inputs});
         if (stack.length > 20) stack.shift();
         history.revision = revision;
-        // A second edit can arrive before the conversation refresh publishes the accepted revision.
         if(content!==undefined && source===next) update({...next,workbookRevision:revision,content});
       },next.workbookRevision);
     };

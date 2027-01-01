@@ -28,7 +28,6 @@ acorn-panel > acorn-box:has(> .chat-document-attachment) { --acorn-box-inset: 0p
   block-size: min(24rem, 42dvh);
 }
 @media (max-width: 560px) {
-  /* Account for the second line of worksheet controls on narrow screens. */
   [data-acorn-chat-inline-media] > div > .chat-spreadsheet-artifact:has([data-acorn-workbook-grid]) {
     block-size: min(26rem, 50dvh);
   }

@@ -3,7 +3,6 @@ import type { DialogElement } from '@es-agentflow/acorn-ui-elements';
 import { artifactIconControl } from './chat-saved-artifact-files.js';
 import type { ChatArtifact } from './live-chat.js';
 
-/** Bind a decision to the revision the user opened. The server recalculates before accepting it. */
 export function worksheetManager(body: HTMLElement, signal: AbortSignal) {
   registerBox();
   registerDialog();
