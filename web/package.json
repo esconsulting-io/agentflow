@@ -50,10 +50,10 @@
   "dependencies": {
     "@auth0/auth0-spa-js": "2.29.0",
     "@es-agentflow/sdk": "3.0.0-rc.4165",
-    "@es-agentflow/acorn-ui-core": "1.0.4",
-    "@es-agentflow/acorn-ui-elements": "1.0.4",
-    "@es-agentflow/acorn-ui-tokens": "1.0.4",
-    "@es-agentflow/acorn-ui-vue": "1.0.4",
+    "@es-agentflow/acorn-ui-core": "1.0.5",
+    "@es-agentflow/acorn-ui-elements": "1.0.5",
+    "@es-agentflow/acorn-ui-tokens": "1.0.5",
+    "@es-agentflow/acorn-ui-vue": "1.0.5",
     "@expo-google-fonts/noto-sans": "0.4.2",
     "@expo-google-fonts/noto-sans-math": "0.4.2",
     "@expo-google-fonts/noto-sans-symbols": "0.4.1",
@@ -69,11 +69,11 @@
     "papaparse": "5.7.1",
     "vue": "3.5.45",
     "zod": "4.6.7",
-    "@es-agentflow/acorn-ui-map-geography": "1.0.4"
+    "@es-agentflow/acorn-ui-map-geography": "1.0.5"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "1.66.0",
-    "@es-agentflow/acorn-ui-lint": "1.0.4",
+    "@es-agentflow/acorn-ui-lint": "1.0.5",
     "@eslint/js": "10.0.1",
     "@playwright/test": "1.65.0",
     "@types/js-yaml": "4.0.9",
@@ -96,7 +96,7 @@
     "vue-eslint-parser": "10.4.2",
     "vue-tsc": "3.3.14",
     "wrangler": "4.154.0",
-    "@es-agentflow/acorn-ui-react": "1.0.4",
+    "@es-agentflow/acorn-ui-react": "1.0.5",
     "esbuild": "0.28.2",
     "jsdom": "29.1.1",
     "vitest": "5.1.2",
@@ -104,17 +104,17 @@
   },
   "pnpm": {
     "overrides": {
-      "@es-agentflow/acorn-ui-core": "1.0.4",
-      "@es-agentflow/acorn-ui-tokens": "1.0.4",
-      "@es-agentflow/acorn-ui-elements": "1.0.4",
-      "@es-agentflow/acorn-ui-vue": "1.0.4",
-      "@es-agentflow/acorn-ui-lint": "1.0.4",
+      "@es-agentflow/acorn-ui-core": "1.0.5",
+      "@es-agentflow/acorn-ui-tokens": "1.0.5",
+      "@es-agentflow/acorn-ui-elements": "1.0.5",
+      "@es-agentflow/acorn-ui-vue": "1.0.5",
+      "@es-agentflow/acorn-ui-lint": "1.0.5",
       "dompurify": "3.5.1",
       "papaparse": "$papaparse",
       "cross-spawn": "7.1.2",
       "ws@8": "8.23.2",
-      "@es-agentflow/acorn-ui-react": "1.0.4",
-      "@es-agentflow/acorn-ui-map-geography": "1.0.4"
+      "@es-agentflow/acorn-ui-react": "1.0.5",
+      "@es-agentflow/acorn-ui-map-geography": "1.0.5"
     },
     "patchedDependencies": {
       "@openpresentation/opf-pptx@0.40.0": "patches/@openpresentation__opf-pptx@0.40.0.patch"
