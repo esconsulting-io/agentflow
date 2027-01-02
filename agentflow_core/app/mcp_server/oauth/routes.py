@@ -361,6 +361,15 @@ async def _upstream_callback(request: Request, *, callback_path: str) -> Respons
             status_code=status.HTTP_403_FORBIDDEN,
         )
     redirect_uri, state = txn["redirect_uri"], txn.get("state")
+    # Another callback may still be valid after a policy or metadata change. Check the one the user chose.
+    if not redirect_uri_allowed_by_policy(redirect_uri, config.allowed_redirect_uris):
+        return error_page("The redirect_uri is no longer permitted.")
+    try:
+        client = await resolve_client(txn["client_id"], allowed_redirect_uris=config.allowed_redirect_uris)
+    except ClientError as exc:
+        return error_page(exc.description)
+    if not redirect_uri_matches_registration(redirect_uri, client.redirect_uris):
+        return error_page("The redirect_uri is not registered for this client.")
 
     def deny(description: str, *, error: str = "access_denied") -> RedirectResponse:
         return _redirect_error(config, redirect_uri=redirect_uri, state=state, error=error, description=description)
@@ -383,10 +392,6 @@ async def _upstream_callback(request: Request, *, callback_path: str) -> Respons
         )
         return deny("This agent is not available to your account")
 
-    try:
-        client = await resolve_client(txn["client_id"], allowed_redirect_uris=config.allowed_redirect_uris)
-    except ClientError as exc:
-        return error_page(exc.description)
     requested_scopes = set(txn["scope"].split())
     if MCP_SCOPE in requested_scopes:
         requested_scopes.remove(MCP_SCOPE)
@@ -468,6 +473,8 @@ async def consent(request: Request) -> Response:
             status_code=status.HTTP_403_FORBIDDEN,
         )
     redirect_uri, state = ticket["redirect_uri"], ticket.get("state")
+    if not redirect_uri_allowed_by_policy(redirect_uri, config.allowed_redirect_uris):
+        return error_page("The redirect_uri is no longer permitted.")
     decision = params["decision"]
     if decision not in ("approve", "deny"):
         return error_page("The approval decision is missing.")
