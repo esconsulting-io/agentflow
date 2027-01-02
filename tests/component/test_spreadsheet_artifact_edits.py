@@ -204,12 +204,31 @@ async def test_shared_agent_and_native_edits_recalculate_and_failed_candidates_n
     await ArtifactService.update_artifact_content_for_user(current.id, native, "user-edit", "writer")
     assert current.content["calculation"]["sheets"][1]["cells"]["B1"]["value"] == 1000
     assert len(writes) == 2
-    broken = editable_artifact_content("spreadsheet", current.content)
+    broken = deepcopy(editable_artifact_content("spreadsheet", current.content))
     broken["sheets"][1]["cells"]["B1"]["formula"] = "=1/0"
     with pytest.raises(ArtifactContentValidationError) as failure:
         await ArtifactService.update_artifact_content_for_user(current.id, broken, "user-edit", "writer")
     assert len(writes) == 2
     assert "Calculation rejected" in failure.value.feedback
+
+    # A new tab starts truly blank. Saving or removing it preserves other sheets and cached formulas.
+    added = deepcopy(editable_artifact_content("spreadsheet", current.content))
+    added["sheets"].append({"name": "Notes", "cells": {}})
+    await ArtifactService.update_artifact_content_for_user(current.id, added, "user-edit", "writer")
+    book = load_workbook(BytesIO(base64.b64decode(current.content["calculation"]["xlsx_base64"])), data_only=True)
+    assert book.sheetnames == ["Inputs", "Forecast", "Notes"]
+    assert book["Notes"]["A1"].value is None
+    assert book["Forecast"]["B1"].value == 1000
+
+    before = canonical_json_hash(current.content)
+    for remaining in ([], added["sheets"][1:]):
+        with pytest.raises(ArtifactContentValidationError):
+            await ArtifactService.update_artifact_content_for_user(
+                current.id, {**added, "sheets": remaining}, "user-edit", "writer"
+            )
+        assert canonical_json_hash(current.content) == before
+    await ArtifactService.update_artifact_content_for_user(current.id, native, "user-edit", "writer")
+    assert [sheet["name"] for sheet in current.content["calculation"]["sheets"]] == ["Inputs", "Forecast"]
 
 
 @pytest.mark.parametrize("output_format", ["xlsx", "csv"])

@@ -1,3 +1,4 @@
+export { default as AcornReferenceTable } from './components/chat/ReferenceTable.vue';
 export { default as AgentFlowConversation } from './components/chat/AgentFlowConversation.vue';
 export { default as LiveChatSurface } from './components/chat/LiveChatSurface.vue';
 export { default as ChatSurface } from './components/chat/ChatSurface.vue';

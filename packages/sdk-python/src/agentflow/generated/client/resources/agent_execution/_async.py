@@ -17,9 +17,9 @@ from ..._operations import (
     OPERATION_152,
     OPERATION_162,
     OPERATION_166,
-    OPERATION_298,
-    OPERATION_299,
-    OPERATION_300,
+    OPERATION_302,
+    OPERATION_303,
+    OPERATION_304,
 )
 from ..._runtime.client.client import AsyncClientCore
 from ...options import UNSET, RequestOptions
@@ -321,7 +321,7 @@ class AsyncAgentExecutionResource:
         """
         return (
             await self._core.execute(
-                OPERATION_298,
+                OPERATION_302,
                 (conversation_id,),
                 body=body,
                 media_type=media_type,
@@ -382,7 +382,7 @@ class AsyncAgentExecutionResource:
         """
         return (
             await self._core.execute(
-                OPERATION_299,
+                OPERATION_303,
                 (conversation_id, message_id),
                 body=body,
                 media_type=media_type,
@@ -441,7 +441,7 @@ class AsyncAgentExecutionResource:
         """
         return (
             await self._core.execute(
-                OPERATION_300,
+                OPERATION_304,
                 (conversation_id, message_id),
                 body=body,
                 media_type=media_type,
@@ -716,7 +716,7 @@ class AsyncAgentExecutionWithResponse:
         Call POST /api/v1/conversations/{conversation_id}/turns.
         """
         return await self._core.execute(
-            OPERATION_298,
+            OPERATION_302,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -779,7 +779,7 @@ class AsyncAgentExecutionWithResponse:
         Call POST /api/v1/conversations/{conversation_id}/turns/{message_id}/regenerate.
         """
         return await self._core.execute(
-            OPERATION_299,
+            OPERATION_303,
             (conversation_id, message_id),
             body=body,
             media_type=media_type,
@@ -842,7 +842,7 @@ class AsyncAgentExecutionWithResponse:
         Call POST /api/v1/conversations/{conversation_id}/turns/{message_id}/retry.
         """
         return await self._core.execute(
-            OPERATION_300,
+            OPERATION_304,
             (conversation_id, message_id),
             body=body,
             media_type=media_type,
@@ -981,7 +981,7 @@ class AsyncAgentExecutionWithRawResponse:
         Call POST /api/v1/conversations/{conversation_id}/turns.
         """
         return await self._core.execute_raw(
-            OPERATION_298,
+            OPERATION_302,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -1005,7 +1005,7 @@ class AsyncAgentExecutionWithRawResponse:
         Call POST /api/v1/conversations/{conversation_id}/turns/{message_id}/regenerate.
         """
         return await self._core.execute_raw(
-            OPERATION_299,
+            OPERATION_303,
             (conversation_id, message_id),
             body=body,
             media_type=media_type,
@@ -1029,7 +1029,7 @@ class AsyncAgentExecutionWithRawResponse:
         Call POST /api/v1/conversations/{conversation_id}/turns/{message_id}/retry.
         """
         return await self._core.execute_raw(
-            OPERATION_300,
+            OPERATION_304,
             (conversation_id, message_id),
             body=body,
             media_type=media_type,
@@ -1168,7 +1168,7 @@ class AsyncAgentExecutionWithStreamingResponse:
         Call POST /api/v1/conversations/{conversation_id}/turns.
         """
         return self._core.stream(
-            OPERATION_298,
+            OPERATION_302,
             (conversation_id,),
             body=body,
             media_type=media_type,
@@ -1192,7 +1192,7 @@ class AsyncAgentExecutionWithStreamingResponse:
         Call POST /api/v1/conversations/{conversation_id}/turns/{message_id}/regenerate.
         """
         return self._core.stream(
-            OPERATION_299,
+            OPERATION_303,
             (conversation_id, message_id),
             body=body,
             media_type=media_type,
@@ -1216,7 +1216,7 @@ class AsyncAgentExecutionWithStreamingResponse:
         Call POST /api/v1/conversations/{conversation_id}/turns/{message_id}/retry.
         """
         return self._core.stream(
-            OPERATION_300,
+            OPERATION_304,
             (conversation_id, message_id),
             body=body,
             media_type=media_type,

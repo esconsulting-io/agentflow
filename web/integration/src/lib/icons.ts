@@ -157,6 +157,7 @@ const chatArtifactIcons: ReadonlyMap<string, TablerIconName> = new Map([
   ['spreadsheet', 'table'],
   ['warehouse_query_result', 'database'],
   ['python_execution_result', 'terminal'],
+  ['runtime_result', 'terminal'],
   ['model_council', 'users'],
   ['model_election', 'users'],
   ['automation', 'bolt'],

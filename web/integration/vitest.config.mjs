@@ -1,6 +1,6 @@
 import vue from '@vitejs/plugin-vue';
 
-const dom = 'integration/tests/{conversation-header,chat-sparkline,chat-document-reader,chat-quiz,vue-artifact-renderers,chat-timeline}.test.ts';
+const dom = 'integration/tests/{chat-spreadsheet-artifact,conversation-header,chat-sparkline,chat-document-reader,chat-quiz,vue-artifact-renderers,chat-timeline}.test.ts';
 export default {
   plugins: [vue()],
   test: {

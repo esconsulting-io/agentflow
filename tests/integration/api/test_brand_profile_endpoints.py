@@ -461,7 +461,13 @@ async def test_regenerate_overwrites_profile(admin_client, public_website):
     assert body["social_links"] == [{"label": "LinkedIn", "url": "https://linkedin.com/company/acme"}]
     assert body["company_links"] == [{"label": "About", "url": "https://example.com/about"}]
     assert body["hero_image_url"] == "https://example.com/hero.png"
-    assert body["design_tokens"] == {"radius_px": [8], "spacing_px": [16], "shadow_tokens": []}
+    assert body["design_tokens"] == {
+        "radius_px": [8],
+        "spacing_px": [16],
+        "shadow_tokens": [],
+        "website_samples": [],
+        "website_images": [],
+    }
 
     db = await get_database()
     async with db.async_session_factory() as session:

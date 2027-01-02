@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { provideBrandFonts } from "../../lib/brand-fonts";
 import { onBeforeUnmount, ref } from 'vue';
 import { AcornButton, AcornHeading, AcornMainWorkArea, AcornSplitLayout, AcornSurfaceHeader, type AcornSplitLayoutRef } from '@es-agentflow/acorn-ui-vue';
 import { createSdkChatRepository, retireSdkChatSession } from '../../lib/sdk-chat-repository';
@@ -8,6 +9,7 @@ import LiveChatSurface from './LiveChatSurface.vue';
 import './chat.css';
 
 const props = defineProps<{ workspace: AuthenticatedWorkspace }>();
+provideBrandFonts(() => props.workspace.agentflow);
 const emit = defineEmits<{ 'sign-out': [] }>();
 const repository = createSdkChatRepository({
   client: props.workspace.agentflow, session: props.workspace.agentflow, verifiedTenantRole: 'member', canTestInAgentLab: false,

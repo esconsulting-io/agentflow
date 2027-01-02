@@ -1,6 +1,7 @@
 # Only the files that `pnpm install`, the Acorn release check and `pnpm build:node` read.
 *
 !package.json
+!patches
 !pnpm-lock.yaml
 !.npmrc
 !index.html

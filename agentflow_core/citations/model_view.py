@@ -32,6 +32,8 @@ def model_visible_tool_result(result: Any, *, tool_name: str | None) -> Any:
     the same bytes. Callers pass only successful results: a failed call's error
     payload reaches the model as the error it is.
     """
+    if tool_name == "preview_presentation" and isinstance(result, dict):
+        return {key: value for key, value in result.items() if key != "images"}
     if tool_name == "read_mcp_resource" and isinstance(result, dict) and "contents" in result:
         return model_facing_resource_result(result)
     if isinstance(result, dict) and result.get("type") == "mcp_tool_result":

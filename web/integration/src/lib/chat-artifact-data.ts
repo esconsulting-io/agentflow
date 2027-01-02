@@ -28,7 +28,7 @@ export const preparedChatArtifactTypes: ReadonlySet<string> = new Set([
 
 export const nativeChatArtifactTypes: ReadonlySet<string> = new Set([
   'draft_plan', 'draft_task', 'draft_linear_issue', 'tasks_table', 'automation',
-  'python_execution_result', 'model_council', 'model_election',
+  'python_execution_result', 'runtime_result', 'model_council', 'model_election',
   ...inlineMediaKinds, 'map', 'email_thread', 'message_history',
   ...chatDatasetKinds,
   ...preparedChatArtifactTypes,
@@ -91,10 +91,10 @@ export function savedArtifactFile(type: string, content: Record<string, unknown>
 
 export function artifactLoadingShape(type: string) {
   if (type === 'metric' || type === 'kpi_card') return 'kpi';
-  if (type === 'map' || type === 'sparkline') return type;
+  if (type === 'deck' || type === 'map' || type === 'sparkline') return type;
   if (type === 'chart' || type === 'word_cloud' || (isChatDatasetKind(type) && type !== 'table')) return 'chart';
   switch (type) {
-    case 'table': case 'spreadsheet': case 'data_dictionary':
+    case 'table': case 'spreadsheet': case 'data_dictionary': case 'change_results': case 'entity_brief':
     case 'tasks_table': case 'records_table': case 'warehouse_query_result': return 'table';
     case 'podcast_episode': return 'audio';
     case 'meetings': return 'meetings';
@@ -102,7 +102,7 @@ export function artifactLoadingShape(type: string) {
     case 'work_board': case 'record_list': case 'timeline': case 'quiz': return 'list';
     case 'draft_email': case 'draft_skill': case 'draft_agent': case 'draft_artifact_renderer':
     case 'draft_guardrail': case 'draft_knowledge_base': case 'draft_tool': case 'invitation_draft':
-    case 'message_draft': case 'work_item_draft': case 'entity_brief': case 'record_review': case 'report':
+    case 'message_draft': case 'work_item_draft': case 'record_review': case 'report':
     case 'automation_outline': case 'vote_summary': return 'document';
   }
 }

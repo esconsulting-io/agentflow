@@ -10,15 +10,20 @@ import type { ChatArtifact } from './live-chat.js';
 type AttachmentPreviewIdentity = FilePreviewIdentity & { mimeType?: string };
 
 export function downloadControl(doc: Document, label: string) {
+  const control = artifactIconControl(doc, label, 'download');
+  control.owner.dataset.acornArtifactExport = '';
+  return control;
+}
+
+export function artifactIconControl(doc: Document, label: string, name: Parameters<typeof renderTablerIcon>[0]) {
   const owner = doc.createElement('acorn-button') as ButtonElement;
-  owner.dataset.acornArtifactExport = '';
   owner.setAttribute('variant', 'ghost');
   owner.setAttribute('size', 'icon-sm');
   const button = doc.createElement('button');
   button.type = 'button';
   button.title = label;
   button.setAttribute('aria-label', label);
-  const icon = renderTablerIcon('download', doc);
+  const icon = renderTablerIcon(name, doc);
   icon.dataset.acornButtonIcon = 'start';
   button.append(icon);
   owner.append(button);

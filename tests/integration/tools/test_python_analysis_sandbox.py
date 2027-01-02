@@ -452,6 +452,57 @@ async def test_javascript_dataset_and_artifact(sandbox_tenant, cache):
     assert artifact.content["stdout"] == "2\n"
     assert artifact.content["result"] == 11
 
+    revised = await execute_code(
+        language="javascript",
+        code_result_id=artifact.id,
+        old_text="s+r.amount",
+        code="s+r.amount*2",
+        runtime=_runtime(sandbox_tenant),
+    )
+    assert revised["result"] == 22
+    assert revised["artifact_ids"] != [artifact.id]
+    assert (await ArtifactService.get_artifact(artifact.id)).content["result"] == 11
+
+
+async def test_javascript_revises_failed_source_and_preserves_shape_order(sandbox_tenant):
+    runtime = _runtime(sandbox_tenant)
+    source = """
+    const boxes = [{x:0.7,width:0.2,y:0.3},{x:0,width:0.2,y:0.1},{x:0.1,width:0.1,y:0.2}];
+    slideLayout.align(boxes, 'top');
+    result = slideLayout.distribute(boxes, 'horizontal');
+    """
+    with pytest.raises(ToolError, match="failed") as failed:
+        await execute_code(language="javascript", code=source, runtime=runtime)
+    prior = failed.value.details["artifact_ids"][0]
+    other = SandboxTenant(sandbox_tenant.id, f"conv_{uuid.uuid4().hex[:12]}")
+    with pytest.raises(ToolError, match="in this conversation"):
+        await execute_code(
+            language="javascript", code_result_id=prior, old_text="width:", code="height:", runtime=_runtime(other)
+        )
+    with pytest.raises(ToolError, match="exceeds 200000"):
+        await execute_code(
+            language="javascript",
+            code_result_id=prior,
+            old_text="width:",
+            code="x" * 70000,
+            replace_all=True,
+            runtime=runtime,
+        )
+    with pytest.raises(ToolError, match="found 3 times"):
+        await execute_code(
+            language="javascript", code_result_id=prior, old_text="width:", code="height:", runtime=runtime
+        )
+    revised = await execute_code(
+        language="javascript",
+        code_result_id=prior,
+        old_text="width:",
+        code="height:0.2,width:",
+        replace_all=True,
+        runtime=runtime,
+    )
+    assert [box["x"] for box in revised["result"]] == pytest.approx([0.7, 0, 0.4])
+    assert [box["y"] for box in revised["result"]] == [0.1, 0.1, 0.1]
+
 
 async def test_javascript_errors_and_isolation(sandbox_tenant):
     runtime = _runtime(sandbox_tenant)
@@ -489,3 +540,49 @@ async def test_javascript_invalid_program_or_result_is_a_failed_artifact(sandbox
     assert artifact.content["status"] == "error"
     assert artifact.content["error"]
     assert artifact.content["code"] == code
+
+
+@pytest.mark.parametrize("extension,language", [("ts", "typescript"), ("js", "javascript")])
+async def test_sugarbun_publishes_only_explicitly_shared_output(sandbox_tenant, extension, language):
+    from agentflow_core.models.executable import ExecutionContext
+    from agentflow_core.models.tool_data import ToolData
+    from agentflow_core.tools.tool_service import tool_runtime_from_data
+
+    spec = get_artifact_default("runtime_result")
+    assert spec is not None
+    await sync_resource_defaults(await get_database(), [], [spec], {})
+    data = ToolData(
+        is_public=True,
+        id="regional-orders",
+        name="regional_orders",
+        description="Order totals by region.",
+        function_code="export function regional_orders() { "
+        'return [{region:"North",orders:13},{region:"South",orders:11}]; }',
+        metadata={"module_s3_key": f"orders/module.{extension}"},
+        configuration={
+            "secure_execution": True,
+            "sandbox_mode": "sugarbun",
+            "execution_timeout": 30,
+            "export_name": "regional_orders",
+            "param_names": [],
+        },
+        source="toolkit",
+    )
+    tool = tool_runtime_from_data(data)
+    runtime = _runtime(sandbox_tenant)
+    rows = [{"region": "North", "orders": 13}, {"region": "South", "orders": 11}]
+    assert await tool._execute_live({}, ExecutionContext(call_id="private"), runtime, call_timeout=30) == rows
+    data.configuration["result_artifact"] = "runtime_result"
+    tool = tool_runtime_from_data(data)
+    published = await tool._execute_live({}, ExecutionContext(call_id="shared"), runtime, call_timeout=30)
+    [key] = published["artifact_ids"]
+    saved = await ArtifactService.get_artifact(key)
+    assert saved is not None and saved.conversation_id == sandbox_tenant.conversation_id
+    assert saved.artifact_type == "runtime_result" and published["result"] == rows
+    assert saved.content["execution_time"] >= 0
+    assert saved.content == {
+        "result": rows,
+        "language": language,
+        "status": "success",
+        "execution_time": saved.content["execution_time"],
+    }

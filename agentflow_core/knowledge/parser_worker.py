@@ -223,8 +223,11 @@ def _read_xlsx_snapshot(request: Request) -> Any:
 def _read_pptx(request: Request) -> Any:
     from agentflow_core.document_parsing.office_readers import (  # noqa: PLC0415  # LAYER-1[parser-worker]: load the selected reader dependencies only after applying resource limits
         _read_powerpoint_sync,
+        presentation_style,
     )
 
+    if request["options"].get("reference_style"):
+        return presentation_style(request["path"])
     return _read_powerpoint_sync(request["path"], package_max_bytes=request["package_max_bytes"])
 
 

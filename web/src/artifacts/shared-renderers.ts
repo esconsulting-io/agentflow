@@ -1,18 +1,20 @@
 import CodeExecutionResult, { codeExecutionResult } from './CodeExecutionResult.vue';
+import PresentationDeck from './PresentationDeck.vue';
+import { deck } from './deck';
 import { invitation } from './invitation';
 import ToolPreview, { toolDraft } from './ToolPreview.vue';
 import SkillPreview from './SkillPreview.vue';
 import { parseSkillDraft } from '../lib/responses/skills';
 import EmailDraft, { type PendingEmail } from './EmailDraft.vue';
-import type { ChatRepository } from '../../integration/dist/index.js';
+import { AcornReferenceTable, type ChatRepository } from '../../integration/dist/index.js';
 import RendererDraft from './RendererDraft.vue';
 import { z } from 'zod';
 import ResourceDraft from './ResourceDraft.vue';
-import ReferenceTable from './ReferenceTable.vue';
 import InvitationDraft from './InvitationDraft.vue';
 import Recommendations from './Recommendations.vue';
 import WorkItemDraft from './WorkItemDraft.vue';
-import { h } from 'vue';
+import { h, inject } from 'vue';
+import { brandFontKey } from '../lib/brand-fonts';
 import type { ChatArtifactRenderers } from '../../integration/dist/index.js';
 
 const addresses = z.union([z.string(), z.array(z.string())]).nullish();
@@ -64,7 +66,8 @@ const dictionary = z.object({
 const brief = z.object({
   title: z.string().optional(),
   summary: z.string().trim().min(1),
-  rows: z.array(z.object({ signal: z.string().min(1), value: z.union([z.string(), z.number()]), source: z.string() }).transform(({ signal, value, source }) => ({ name: signal, value: String(value), detail: source }))),
+  rows: z.array(z.object({ signal: z.string().min(1), value: z.union([z.string(), z.number()]), source: z.string(), source_url: z.string().optional() })
+    .transform(({ signal, value, source, source_url }) => ({ name: signal, value: String(value), detail: source, sourceUrl: source_url }))),
 });
 const workItemDraft = z.object({
   subject: z.string().min(1), details: z.string(), assignees: z.string().default(''), priority: z.enum(['', 'high', 'medium', 'low']).default(''),
@@ -74,9 +77,11 @@ const recommendation = z.object({ action: z.string().min(1), reason: z.string().
 const recommendations = z.object({ rows: z.array(recommendation) });
 
 export function sharedArtifactRenderers(repository: ChatRepository) {
+  const loadBrandFonts = inject(brandFontKey, undefined);
   const drafts = new Map<string, PendingEmail>();
   return {
     code_execution_result: ({ artifact, headerStatus }) => h(CodeExecutionResult, { run: codeExecutionResult.parse(artifact.content), headerStatus }),
+    deck: ({ artifact, headerActions, resolveFigure }) => h(PresentationDeck, { loadBrandFonts, key: artifact.id, headerActions, resolveFigure, value: deck.parse(artifact.content) }),
     work_item_draft: ({ artifact, headerStatus, saveWorkItemDraft, signal }) => h(WorkItemDraft, { draft: workItemDraft.parse(artifact.content), headerStatus, saveWorkItemDraft, signal }),
     draft_tool: ({ artifact, headerStatus }) => h(ToolPreview, { headerStatus, draft: toolDraft.parse(artifact.content), state: artifact.artifactState }),
     draft_skill: ({ artifact, headerStatus }) => h(SkillPreview, { headerStatus, draft: parseSkillDraft(artifact.content), state: artifact.artifactState, title: artifact.title }),
@@ -92,8 +97,8 @@ export function sharedArtifactRenderers(repository: ChatRepository) {
           knowledgeBase: knowledgeBaseDraft.parse(artifact.content).definition, title: artifact.title, state: artifact.artifactState }),
     draft_guardrail: ({ artifact, headerStatus, headerActions, reviewResourceDraft, signal }) => h(ResourceDraft, { headerStatus, headerActions, review: reviewResourceDraft, signal, guardrail: guardrailDraft.parse(artifact.content).definition, title: artifact.title, state: artifact.artifactState }),
     draft_agent: ({ artifact, headerStatus, headerActions, reviewResourceDraft, signal }) => h(ResourceDraft, { headerStatus, headerActions, review: reviewResourceDraft, signal, agent: agentDraft.parse(artifact.content).definition, title: artifact.title, state: artifact.artifactState }),
-    data_dictionary: ({ artifact }) => h(ReferenceTable, { variant: 'fields', ...dictionary.parse(artifact.content) }),
-    entity_brief: ({ artifact }) => h(ReferenceTable, { variant: 'evidence', ...brief.parse(artifact.content) }),
+    data_dictionary: ({ artifact }) => h(AcornReferenceTable, { variant: 'fields', ...dictionary.parse(artifact.content) }),
+    entity_brief: ({ artifact }) => h(AcornReferenceTable, { variant: 'evidence', ...brief.parse(artifact.content) }),
     invitation_draft: ({ artifact, saveInvitationDraft, signal }) => h(InvitationDraft, { draft: invitation.parse(artifact.content), saveInvitationDraft, signal }),
     action_list: ({ artifact }) => h(Recommendations, recommendations.parse(artifact.content)),
   } satisfies ChatArtifactRenderers;

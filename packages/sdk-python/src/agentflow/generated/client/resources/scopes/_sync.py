@@ -9,7 +9,7 @@ from contextlib import AbstractContextManager
 from functools import cached_property
 from typing import Literal
 
-from ..._operations import OPERATION_486
+from ..._operations import OPERATION_490
 from ..._runtime.client.client import ClientCore
 from ...options import UNSET, RequestOptions
 from ...responses import RawResponse, Response
@@ -54,7 +54,7 @@ class ScopesResource:
         Call GET /api/v1/scopes/options.
         """
         return self._core.execute(
-            OPERATION_486,
+            OPERATION_490,
             (provider_id, level_id, parent_level_id, parent_value, q),
             options=options,
             response_media_type=response_media_type,
@@ -84,7 +84,7 @@ class ScopesWithResponse:
         Call GET /api/v1/scopes/options.
         """
         return self._core.execute(
-            OPERATION_486,
+            OPERATION_490,
             (provider_id, level_id, parent_level_id, parent_value, q),
             options=options,
             response_media_type=response_media_type,
@@ -114,7 +114,7 @@ class ScopesWithRawResponse:
         Call GET /api/v1/scopes/options.
         """
         return self._core.execute_raw(
-            OPERATION_486,
+            OPERATION_490,
             (provider_id, level_id, parent_level_id, parent_value, q),
             options=options,
             response_media_type=response_media_type,
@@ -144,7 +144,7 @@ class ScopesWithStreamingResponse:
         Call GET /api/v1/scopes/options.
         """
         return self._core.stream(
-            OPERATION_486,
+            OPERATION_490,
             (provider_id, level_id, parent_level_id, parent_value, q),
             options=options,
             response_media_type=response_media_type,
