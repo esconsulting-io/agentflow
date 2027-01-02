@@ -207,6 +207,7 @@ async def test_create_conversation_defaults_to_main_agent_db_id(monkeypatch) -> 
     create_conversation.assert_awaited_once()
     assert create_conversation.await_args.kwargs["agent_id"] == "main-agent-db-id"
     assert response.conversation.agent_id == "main-agent-db-id"
+    assert response.conversation.access_level == "owner"
 
 
 async def test_create_conversation_rejects_missing_default_agent_db_id(monkeypatch) -> None:
@@ -310,6 +311,7 @@ async def test_create_conversation_uses_default_agent_id_for_origin_dedupe(monke
     get_or_create.assert_awaited_once()
     assert get_or_create.await_args.kwargs["agent_id"] == "main-agent-db-id"
     assert response.conversation.agent_id == "main-agent-db-id"
+    assert response.conversation.access_level == "owner"
 
 
 async def test_count_conversation_inbox_returns_aggregate_buckets(monkeypatch) -> None:

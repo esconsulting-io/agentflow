@@ -179,6 +179,8 @@ async def test_nested_execution_keeps_durable_order_across_incremental_reads_and
     ("grant", "partition", "require_grant", "missing", "allowed"),
     [
         ("viewer", "partition-a", True, False, True),
+        ("owner", "partition-a", True, False, True),
+        ("editor", "partition-a", True, False, True),
         ("revoked", "partition-a", True, False, False),
         ("other-user", "partition-a", True, False, False),
         ("tenant", "partition-a", True, False, True),
@@ -214,7 +216,8 @@ async def test_timeline_only_reads_contents_after_matching_grant_and_runtime_par
                     conversation_id=conversation_id,
                     grantee_type="tenant" if grant == "tenant" else "user",
                     grantee_id="*" if grant == "tenant" else "other-user" if grant == "other-user" else user_id,
-                    access_level="viewer",
+                    access_level=grant if grant in ("owner", "editor") else "viewer",
+                    grant_source="owner" if grant == "owner" else None,
                     revoked_at=datetime(2026, 1, 1) if grant == "revoked" else None,
                 )
             )
@@ -241,6 +244,8 @@ async def test_timeline_only_reads_contents_after_matching_grant_and_runtime_par
         assert (actual is not None) is allowed
         if actual is not None:
             assert actual.conversation.id == conversation_id
+            expected_level = grant if grant in ("owner", "editor") else "viewer"
+            assert actual.conversation.access_level == (expected_level if require_grant else None)
             assert actual.parts == []
             assert actual.conversation.has_active_generation is False
         assert counts == {"sql": 6 if allowed else 1, "checkouts": 1}
@@ -388,7 +393,7 @@ async def test_timeline_preserves_filtered_data_with_one_lease_and_decodes_after
         )
         await session.commit()
     try:
-        expected_conversation = await ConversationStore(db).get_conversation(conversation_id)
+        expected_conversation = await ConversationStore(db).get_conversation(conversation_id, user_id=user_id)
         expected = (
             await ExecutionMetricStore(db).get_conversation_metrics(conversation_id),
             await AttachmentStore(db).get_conversation_attachments(conversation_id),
