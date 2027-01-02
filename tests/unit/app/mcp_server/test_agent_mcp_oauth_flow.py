@@ -699,20 +699,30 @@ async def test_removing_a_redirect_during_sign_in_blocks_that_destination(
     assert world.store.created == 0
 
 
-async def test_callback_refuses_a_destination_removed_from_the_client_document(
-    world: _World, cimd_document: dict[str, Any]
+@pytest.mark.parametrize("stage", ["callback", "approve", "deny"])
+async def test_sign_in_refuses_a_destination_removed_from_the_client_document(
+    world: _World, cimd_document: dict[str, Any], stage: str
 ) -> None:
     async with _browser() as browser:
         params = _authorize_params(CLAUDE_CLIENT_ID, redirect_uri=CLAUDE_CALLBACK)
         started = await browser.get("/oauth/authorize", params=params)
+        callback_params = {"code": "login-code", "state": _query(started.headers["location"])["state"]}
+        ticket = None
+        if stage != "callback":
+            page = await browser.get(OIDC_CALLBACK, params=callback_params)
+            ticket = _consent_ticket(page.text)
+
         cimd_document["redirect_uris"] = [LOOPBACK_REDIRECT]
         clients.cimd_cache.clear()
-        response = await browser.get(
-            OIDC_CALLBACK, params={"code": "login-code", "state": _query(started.headers["location"])["state"]}
-        )
+        if ticket is None:
+            response = await browser.get(OIDC_CALLBACK, params=callback_params)
+        else:
+            response = await browser.post("/oauth/consent", data={"ticket": ticket, "decision": stage})
+
     assert response.status_code == 400
     assert "location" not in response.headers
     assert "not registered" in response.text
+    assert world.store.created == 0
 
 
 async def test_unexposed_resource_is_denied_after_login(world: _World) -> None:

@@ -227,6 +227,17 @@ _AUTHORIZE_PARAMS: Final = (
 )
 
 
+async def _revalidate_redirect(config: OAuthServerConfig, client_id: str, redirect_uri: str) -> ClientRegistration:
+    # Metadata and deployment policy can change independently while login or consent is open.
+    # Another callback may still qualify, so always check the one this browser chose.
+    if not redirect_uri_allowed_by_policy(redirect_uri, config.allowed_redirect_uris):
+        raise ClientError("The redirect_uri is no longer permitted.")
+    client = await resolve_client(client_id, allowed_redirect_uris=config.allowed_redirect_uris)
+    if not redirect_uri_matches_registration(redirect_uri, client.redirect_uris):
+        raise ClientError("The redirect_uri is not registered for this client.")
+    return client
+
+
 @router.get(AUTHORIZE_PATH)
 async def authorize(request: Request) -> Response:
     config = load_oauth_server_config()
@@ -361,15 +372,10 @@ async def _upstream_callback(request: Request, *, callback_path: str) -> Respons
             status_code=status.HTTP_403_FORBIDDEN,
         )
     redirect_uri, state = txn["redirect_uri"], txn.get("state")
-    # Another callback may still be valid after a policy or metadata change. Check the one the user chose.
-    if not redirect_uri_allowed_by_policy(redirect_uri, config.allowed_redirect_uris):
-        return error_page("The redirect_uri is no longer permitted.")
     try:
-        client = await resolve_client(txn["client_id"], allowed_redirect_uris=config.allowed_redirect_uris)
+        client = await _revalidate_redirect(config, txn["client_id"], redirect_uri)
     except ClientError as exc:
         return error_page(exc.description)
-    if not redirect_uri_matches_registration(redirect_uri, client.redirect_uris):
-        return error_page("The redirect_uri is not registered for this client.")
 
     def deny(description: str, *, error: str = "access_denied") -> RedirectResponse:
         return _redirect_error(config, redirect_uri=redirect_uri, state=state, error=error, description=description)
@@ -473,8 +479,10 @@ async def consent(request: Request) -> Response:
             status_code=status.HTTP_403_FORBIDDEN,
         )
     redirect_uri, state = ticket["redirect_uri"], ticket.get("state")
-    if not redirect_uri_allowed_by_policy(redirect_uri, config.allowed_redirect_uris):
-        return error_page("The redirect_uri is no longer permitted.")
+    try:
+        await _revalidate_redirect(config, ticket["client_id"], redirect_uri)
+    except ClientError as exc:
+        return error_page(exc.description)
     decision = params["decision"]
     if decision not in ("approve", "deny"):
         return error_page("The approval decision is missing.")
