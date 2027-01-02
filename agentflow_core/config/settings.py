@@ -1288,6 +1288,11 @@ class Settings(AuthSettings):
         ),
     )
 
+    DECISION_INBOX_ENABLED: StrictEnvBool = Field(
+        default=False,
+        description="Enable the personal decision inbox API and its MCP resource.",
+    )
+
     # Agent-as-MCP-server: each opted-in agent is served at {AGENT_MCP_PUBLIC_BASE_URL}/mcp/x/{public_id}.
     # AgentFlow is the OAuth authorization server for those URLs (issuer = AGENT_MCP_PUBLIC_BASE_URL) and signs
     # its own audience-bound access tokens; the OIDC provider (AGENT_MCP_OIDC_*) is only the upstream user login.

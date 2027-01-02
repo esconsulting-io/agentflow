@@ -1972,8 +1972,74 @@ class NonblockingQuestion(Base):
             "AND answer_part_id IS NOT NULL AND answered_at IS NOT NULL)",
             name="check_nonblocking_question_answer_complete",
         ),
+        Index("idx_nonblocking_questions_user_created", "user_id", "created_at", "id"),
+        Index(
+            "idx_nonblocking_questions_user_pending",
+            "user_id",
+            "created_at",
+            "id",
+            postgresql_where=sa.text("status = 'pending'"),
+        ),
         Index("idx_nonblocking_questions_conversation", "conversation_id"),
         Index("idx_nonblocking_questions_answer_part", "answer_part_id", unique=True),
+    )
+
+
+class DecisionRequest(Base):
+    """An external request for the signed-in person in this tenant."""
+
+    __tablename__ = "decision_requests"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(512), info={"fk_exempt": "External principal"})
+    title: Mapped[str] = mapped_column(String(200))
+    context: Mapped[str | None] = mapped_column(String(4000))
+    questions: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    recommended_option_id: Mapped[str | None] = mapped_column(String(64), info={"fk_exempt": "Option inside questions"})
+    source: Mapped[str] = mapped_column(String(80))
+    link: Mapped[str | None] = mapped_column(Text)
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    client_id: Mapped[str | None] = mapped_column(Text, info={"fk_exempt": "External client identifier"})
+    idempotency_key: Mapped[str] = mapped_column(String(200))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16), server_default="pending")
+    answers: Mapped[dict[str, str] | None] = mapped_column(JSONB(none_as_null=True))
+    responder: Mapped[str | None] = mapped_column(String(512))
+    answered_via: Mapped[str | None] = mapped_column(String(8))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "idempotency_key", name="uq_decision_requests_user_key"),
+        CheckConstraint(
+            "jsonb_typeof(questions) = 'array' AND jsonb_array_length(questions) = 1 "
+            'AND questions @> \'[{"id":"choice"}]\'::jsonb',
+            name="check_decision_requests_choice",
+        ),
+        CheckConstraint(
+            "status IN ('pending', 'answered', 'skipped', 'withdrawn')", name="check_decision_requests_status"
+        ),
+        CheckConstraint(
+            "(status = 'pending' AND answers IS NULL AND responder IS NULL AND answered_via IS NULL "
+            "AND closed_at IS NULL)"
+            " OR (closed_at IS NOT NULL AND responder IS NOT NULL AND responder = user_id "
+            "AND answered_via IS NOT NULL AND answered_via IN ('mcp', 'rest') AND ("
+            "(status = 'answered' AND answers IS NOT NULL AND jsonb_typeof(answers) = 'object' "
+            "AND answers ? 'choice' AND answers - 'choice' = '{}'::jsonb "
+            "AND jsonb_typeof(answers->'choice') = 'string')"
+            " OR (status = 'skipped' AND answers IS NOT NULL AND answers = '{}'::jsonb)"
+            " OR (status = 'withdrawn' AND answers IS NULL)))",
+            name="check_decision_requests_outcome",
+        ),
+        Index("idx_decision_requests_user_created", "user_id", "created_at", "id"),
+        Index(
+            "idx_decision_requests_user_pending",
+            "user_id",
+            "created_at",
+            "id",
+            postgresql_where=sa.text("status = 'pending'"),
+        ),
+        Index("idx_decision_requests_closed", "closed_at", "id", postgresql_where=sa.text("closed_at IS NOT NULL")),
     )
 
 
@@ -6051,15 +6117,16 @@ class AgentMcpExposure(Base):
 
 
 class AgentMcpGrant(Base):
-    """One user's OAuth grant for one MCP client on one agent exposure URL."""
+    """One user's OAuth grant for one client and one resource."""
 
     __tablename__ = "agent_mcp_grants"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    agent_id: Mapped[str] = mapped_column(
-        String(255), ForeignKey("agent_mcp_exposures.agent_id", ondelete="CASCADE"), nullable=False, index=True
+    resource_kind: Mapped[str] = mapped_column(String(16), server_default="agent")
+    agent_id: Mapped[str | None] = mapped_column(
+        String(255), ForeignKey("agent_mcp_exposures.agent_id", ondelete="CASCADE"), index=True
     )
-    public_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    public_id: Mapped[str | None] = mapped_column(String(32))
     user_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     # The verified issuer ``user_id`` belongs to, without a trailing slash. NULL: not proven yet.
     login_issuer: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -6082,6 +6149,12 @@ class AgentMcpGrant(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
+        CheckConstraint(
+            "resource_kind IN ('agent', 'inbox') AND "
+            "((resource_kind = 'agent' AND agent_id IS NOT NULL AND public_id IS NOT NULL) OR "
+            "(resource_kind = 'inbox' AND agent_id IS NULL AND public_id IS NULL))",
+            name="check_agent_mcp_grants_resource",
+        ),
         UniqueConstraint("code_hash", name="uq_agent_mcp_grants_code_hash"),
         UniqueConstraint("refresh_token_hash", name="uq_agent_mcp_grants_refresh_token_hash"),
         CheckConstraint(
