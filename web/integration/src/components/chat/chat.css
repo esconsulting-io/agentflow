@@ -27,11 +27,6 @@ acorn-panel > acorn-box:has(> .chat-document-attachment) { --acorn-box-inset: 0p
 [data-acorn-chat-inline-media] > div > .chat-spreadsheet-artifact:has([data-acorn-workbook-grid]) {
   block-size: min(24rem, 42dvh);
 }
-@media (max-width: 560px) {
-  [data-acorn-chat-inline-media] > div > .chat-spreadsheet-artifact:has([data-acorn-workbook-grid]) {
-    block-size: min(26rem, 50dvh);
-  }
-}
 [data-acorn-artifact-fullscreen] [data-acorn-dialog-body]:has(.chat-spreadsheet-artifact) {
   display: flex;
   flex-direction: column;
