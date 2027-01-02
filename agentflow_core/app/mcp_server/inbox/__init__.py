@@ -1,0 +1,1 @@
+"""Decision inbox MCP App."""
