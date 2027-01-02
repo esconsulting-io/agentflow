@@ -14,9 +14,10 @@ from agentflow_core import ToolRuntimeContext, tool
 from agentflow_core.agents.nonblocking_questions import create_nonblocking_question
 from agentflow_core.exceptions import ToolError
 from agentflow_core.models.executable import Event, EventMetadata, EventType
-from agentflow_core.models.question_models import QuestionItem, QuestionRequest
+from agentflow_core.models.question_models import QuestionItem, QuestionRequest, agent_question_item
 from agentflow_core.observability.enhanced_logger import get_logger
 from agentflow_core.security.redaction import redact_text
+from agentflow_core.utils.principal_ref import parse_canonical_principal_id
 
 logger = get_logger()
 
@@ -41,10 +42,15 @@ def _require_conversation(runtime: ToolRuntimeContext) -> tuple[str, str, str]:
     conversation_id = runtime.conversation.conversation_id
     user_id = runtime.identity.user_id
     root_call_id = runtime.execution.root_call_id
-    if conversation_id is None or user_id is None or root_call_id is None:
+    if (
+        conversation_id is None
+        or user_id is None
+        or root_call_id is None
+        or parse_canonical_principal_id(user_id).kind != "human"
+    ):
         raise ToolError(
             tool_name="ask_question",
-            message="ask_question requires a persisted conversation and an authenticated user.",
+            message="ask_question requires a persisted conversation and a human user.",
             error_type="VALIDATION_ERROR",
         )
     return conversation_id, user_id, root_call_id
@@ -60,7 +66,6 @@ class QuestionPayload(TypedDict):
     prompt: Annotated[str, Field(min_length=1, max_length=_MAX_PROMPT_CHARS)]
     options: NotRequired[Annotated[list[QuestionOptionPayload], Field(max_length=_MAX_OPTIONS_PER_QUESTION)]]
     allow_multiple: NotRequired[bool]
-    allow_freeform: NotRequired[bool]
 
 
 def _validation_error(message: str, inputs: dict[str, Any]) -> ToolError:
@@ -83,7 +88,7 @@ def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionIt
     parsed: list[QuestionItem] = []
     for index, raw in enumerate(raw_questions):
         try:
-            parsed.append(QuestionItem.model_validate(raw))
+            parsed.append(agent_question_item(raw))
         except ValidationError as e:
             problems = "; ".join(
                 f"{'.'.join(str(loc) for loc in error['loc'])}: {error['msg']}" if error["loc"] else error["msg"]
@@ -111,9 +116,9 @@ def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionIt
         "Ask the user up to 3 structured questions in this conversation. Returns pending immediately; "
         "a response arrives as input to the same conversation, during ongoing work or in its next turn. "
         "Decide what can proceed while the answer is pending. Each questions[] item is an object "
-        "{id, prompt, options?, allow_multiple?, allow_freeform?}, never a bare string; ids are unique. "
-        "Ask only for missing information that materially affects the work. Use free text when the actual choices "
-        "are unknown. Continue independent work, "
+        "{id, prompt, options?, allow_multiple?}, never a bare string; ids are unique. "
+        "Ask only for missing information that materially affects the work. Users can always type an answer. "
+        "Omit options when the choices are unknown. Continue independent work, "
         "including drafts, while waiting. Do not repeat a skipped question or infer approval. "
         "Tool approvals are requested automatically."
     ),
