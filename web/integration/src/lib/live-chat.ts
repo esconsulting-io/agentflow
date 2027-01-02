@@ -302,7 +302,6 @@ function hasOpenQuestion(entry: ChatEntry): boolean {
  return entry.interaction?.type === 'question' && entry.interaction.state === 'open';
 }
 
-// A question can be answered in another client long after its turn has finished.
 function needsIdleUpdates(entry: ChatEntry): boolean {
  return !!entry.background || hasOpenQuestion(entry);
 }
@@ -938,7 +937,6 @@ export function createLiveChat(repository:ChatRepository,changed:()=>void,id:()=
      return;
     }
     if(previousReplies&&value.entries.some(entry=>entry.kind==='assistant'&&!previousReplies.has(entry.id))){
-     // Complete the artifact action. Any outstanding questions need a watcher without its deadline.
      changeStream=true;
      notify();
      return;
