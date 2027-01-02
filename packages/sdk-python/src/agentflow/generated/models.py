@@ -982,6 +982,25 @@ class AgentVersionSummary(BaseModel):
     superseded_by_user_id: str | None = Field(..., title='Superseded By User Id')
 
 
+class Answer(RootModel[constr(min_length=1, max_length=4000)]):
+    root: constr(min_length=1, max_length=4000)
+
+
+Answers = TypeAliasType(
+    "Answers", Annotated[list[Answer], Field(max_length=4000, min_length=1)]
+)
+
+
+class AnswerDecision(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    answers: (
+        dict[constr(min_length=1), constr(min_length=1, max_length=4000) | Answers]
+        | None
+    ) = Field(None, title='Answers')
+
+
 class AppearanceSettings(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -3110,6 +3129,19 @@ class DecisionItemProgress(BaseModel):
     status: Status15 = Field(..., title='Status')
 
 
+class DecisionKind(StrEnum):
+    agent_question = 'agent_question'
+    request = 'request'
+
+
+class DecisionOption(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    id: constr(min_length=1, max_length=64) = Field(..., title='Id')
+    label: constr(min_length=1, max_length=120) = Field(..., title='Label')
+
+
 class DecisionProgress(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -3156,6 +3188,13 @@ class DecisionRetry(BaseModel):
     request_id: constr(
         pattern=r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
     ) = Field(..., title='Request Id')
+
+
+class DecisionStatus(StrEnum):
+    pending = 'pending'
+    answered = 'answered'
+    skipped = 'skipped'
+    withdrawn = 'withdrawn'
 
 
 class DelegatedExecutionTarget(BaseModel):
@@ -7380,6 +7419,11 @@ class QuestionAnswerReceipt(BaseModel):
     responder: str = Field(..., title='Responder')
     status: Status45 = Field(..., title='Status')
     success: Literal[True] = Field(..., title='Success')
+
+
+class QuestionOption(BaseModel):
+    id: constr(min_length=1) = Field(..., title='Id')
+    label: constr(min_length=1) = Field(..., title='Label')
 
 
 class QuestionResponseRequest(BaseModel):
@@ -15691,6 +15735,53 @@ class ApiV1ConversationsConversationIdTurnsMessageIdRetryPostResponse(RootModel[
     root: str
 
 
+class ApiV1DecisionRequestsGetQueryStatusParameter(StrEnum):
+    pending = 'pending'
+    closed = 'closed'
+    all = 'all'
+
+
+ApiV1DecisionRequestsGetQueryLimitParameter = TypeAliasType(
+    "ApiV1DecisionRequestsGetQueryLimitParameter",
+    Annotated[Annotated[int, Field(ge=1, le=200)], Field(..., title='Limit')],
+)
+
+
+ApiV1DecisionRequestsGetQueryCursorParameter = TypeAliasType(
+    "ApiV1DecisionRequestsGetQueryCursorParameter",
+    Annotated[
+        Annotated[str, Field(max_length=4096)] | None, Field(..., title='Cursor')
+    ],
+)
+
+
+ApiV1DecisionRequestsDecisionIdGetPathDecisionIdParameter = TypeAliasType(
+    "ApiV1DecisionRequestsDecisionIdGetPathDecisionIdParameter",
+    Annotated[
+        Annotated[str, Field(min_length=36, max_length=36)],
+        Field(..., description='Canonical decision UUID', title='Decision Id'),
+    ],
+)
+
+
+ApiV1DecisionRequestsDecisionIdAnswerPostPathDecisionIdParameter = TypeAliasType(
+    "ApiV1DecisionRequestsDecisionIdAnswerPostPathDecisionIdParameter",
+    Annotated[
+        Annotated[str, Field(min_length=36, max_length=36)],
+        Field(..., description='Canonical decision UUID', title='Decision Id'),
+    ],
+)
+
+
+ApiV1DecisionRequestsDecisionIdWithdrawPostPathDecisionIdParameter = TypeAliasType(
+    "ApiV1DecisionRequestsDecisionIdWithdrawPostPathDecisionIdParameter",
+    Annotated[
+        Annotated[str, Field(min_length=36, max_length=36)],
+        Field(..., description='Canonical decision UUID', title='Decision Id'),
+    ],
+)
+
+
 ApiV1DocumentsAttachmentCitationTextGetQueryFileIdParameter = TypeAliasType(
     "ApiV1DocumentsAttachmentCitationTextGetQueryFileIdParameter",
     Annotated[UUID, Field(..., title='File Id')],
@@ -20260,6 +20351,26 @@ class ConversationUpdateFrame(BaseModel):
     type: Literal['conversation_update'] = Field(..., title='Type')
 
 
+class CreateDecision(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    context: constr(max_length=4000) | None = Field(None, title='Context')
+    due_at: AwareDatetime | None = Field(None, title='Due At')
+    idempotency_key: constr(min_length=1, max_length=200) = Field(
+        ..., title='Idempotency Key'
+    )
+    link: constr(min_length=1, max_length=2048) | None = Field(None, title='Link')
+    options: list[DecisionOption] = Field(
+        ..., max_length=6, min_length=2, title='Options'
+    )
+    recommended_option_id: constr(min_length=1, max_length=64) | None = Field(
+        None, title='Recommended Option Id'
+    )
+    source: constr(min_length=1, max_length=80) = Field(..., title='Source')
+    title: constr(min_length=1, max_length=200) = Field(..., title='Title')
+
+
 class CustomApiOperationRequest(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -22197,6 +22308,14 @@ class ProviderBatchRecoveryListResponse(BaseModel):
     total: int = Field(..., title='Total')
 
 
+class QuestionItem(BaseModel):
+    allow_freeform: bool | None = Field(False, title='Allow Freeform')
+    allow_multiple: bool | None = Field(False, title='Allow Multiple')
+    id: constr(min_length=1) = Field(..., title='Id')
+    options: list[QuestionOption] | None = Field(None, title='Options')
+    prompt: constr(min_length=1) = Field(..., title='Prompt')
+
+
 class QuestionRepetitionSummary(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -23487,6 +23606,35 @@ class DataObjectMentionConfig(BaseModel):
     subtitle_fields: list[str] | None = Field(
         None, max_length=3, title='Subtitle Fields'
     )
+
+
+class Decision(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    answers: dict[str, str | list[str]] | None = Field(..., title='Answers')
+    closed_at: AwareDatetime | None = Field(..., title='Closed At')
+    context: str | None = Field(..., title='Context')
+    conversation_id: str | None = Field(..., title='Conversation Id')
+    conversation_title: str | None = Field(..., title='Conversation Title')
+    created_at: AwareDatetime = Field(..., title='Created At')
+    due_at: AwareDatetime | None = Field(..., title='Due At')
+    id: str = Field(..., title='Id')
+    kind: DecisionKind
+    link: str | None = Field(..., title='Link')
+    questions: list[QuestionItem] = Field(..., title='Questions')
+    recommended_option_id: str | None = Field(..., title='Recommended Option Id')
+    source: str = Field(..., title='Source')
+    status: DecisionStatus
+    title: str = Field(..., title='Title')
+
+
+class DecisionPage(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+    )
+    decisions: list[Decision] = Field(..., title='Decisions')
+    next_cursor: str | None = Field(..., title='Next Cursor')
 
 
 class DecisionResponse(BaseModel):

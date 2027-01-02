@@ -1,10 +1,11 @@
 """Personal decision inbox HTTP operations."""
 
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Awaitable, Callable
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Query, Response, Security
+from fastapi import APIRouter, Depends, Path, Query, Request, Response, Security
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 
 from agentflow_core.app.api_errors import ApiError, api_error_responses
 from agentflow_core.app.authorization import HUMAN_USER, authorize
@@ -21,20 +22,38 @@ from agentflow_core.decision_requests.models import (
     DecisionPage,
     InboxContext,
 )
+from agentflow_core.error_codes import ErrorCode
 from agentflow_core.identity.principal import AuthenticatedPrincipal
 
 
-def _require_enabled() -> None:
-    if not settings.DECISION_INBOX_ENABLED:
-        disabled = DecisionInboxDisabled()
-        raise ApiError(disabled.status_code, disabled.code, disabled.message)
+class _DecisionRoute(APIRoute):
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        handler = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            if not settings.DECISION_INBOX_ENABLED:
+                disabled = DecisionInboxDisabled()
+                raise ApiError(disabled.status_code, disabled.code, disabled.code.description)
+            try:
+                response = await handler(request)
+            except RequestValidationError:
+                # Field locations include user-supplied map keys and extra fields.
+                code = ErrorCode.DECISION_REQUEST_INVALID
+                status = 400 if self.endpoint is answer_decision else 422
+                raise ApiError(status, code, code.description) from None
+            except DecisionError as exc:
+                raise ApiError(exc.status_code, exc.code, exc.code.description) from None
+            response.headers["Cache-Control"] = "no-store"
+            return response
+
+        return handle
 
 
 router = APIRouter(
     prefix="/decision-requests",
     tags=["decision-requests"],
-    dependencies=[Depends(_require_enabled)],
-    responses=api_error_responses(400, 401, 403, 404),
+    route_class=_DecisionRoute,
+    responses=api_error_responses(400, 401, 403, 404, 503),
 )
 _actor = authorize(HUMAN_USER, principal=Security(get_current_principal, scopes=[MACHINE_AGENT_CHAT_SCOPE]))
 
@@ -49,14 +68,6 @@ Context = Annotated[InboxContext, Depends(_context)]
 DecisionId = Annotated[str, Path(description="Canonical decision UUID", min_length=36, max_length=36)]
 
 
-@contextmanager
-def _errors() -> Iterator[None]:
-    try:
-        yield
-    except DecisionError as exc:
-        raise ApiError(exc.status_code, exc.code, exc.message) from None
-
-
 @router.get("", response_model=DecisionPage)
 async def list_decisions(
     ctx: Context,
@@ -65,8 +76,7 @@ async def list_decisions(
     cursor: Annotated[str | None, Query(max_length=4096)] = None,
 ) -> DecisionPage:
     """List pending decisions oldest first, or closed and full history newest first."""
-    with _errors():
-        return await service.list_decisions(ctx, status=status, limit=limit, cursor=cursor)
+    return await service.list_decisions(ctx, status=status, limit=limit, cursor=cursor)
 
 
 @router.post(
@@ -77,8 +87,7 @@ async def list_decisions(
 )
 async def create_decision(ctx: Context, payload: CreateDecision, response: Response) -> Decision:
     """Ask the current user to choose an option or type an answer."""
-    with _errors():
-        decision, created = await service.create_decision(ctx, payload)
+    decision, created = await service.create_decision(ctx, payload)
     if not created:
         response.status_code = 200
     return decision
@@ -86,19 +95,17 @@ async def create_decision(ctx: Context, payload: CreateDecision, response: Respo
 
 @router.get("/{decision_id}", response_model=Decision)
 async def get_decision(ctx: Context, decision_id: DecisionId) -> Decision:
-    with _errors():
-        return await service.get_decision(ctx, decision_id)
+    """Read one of the current user's decisions and its answer, if available."""
+    return await service.get_decision(ctx, decision_id)
 
 
 @router.post("/{decision_id}/answer", response_model=Decision, responses=api_error_responses(409))
 async def answer_decision(ctx: Context, decision_id: DecisionId, payload: AnswerDecision) -> Decision:
     """Answer a waiting decision. Send an empty object to skip. An answer never approves a tool."""
-    with _errors():
-        return await service.answer_decision(ctx, decision_id, payload.answers)
+    return await service.answer_decision(ctx, decision_id, payload.answers)
 
 
 @router.post("/{decision_id}/withdraw", response_model=Decision, responses=api_error_responses(409))
 async def withdraw_decision(ctx: Context, decision_id: DecisionId) -> Decision:
     """Withdraw a pending external request."""
-    with _errors():
-        return await service.withdraw_decision(ctx, decision_id)
+    return await service.withdraw_decision(ctx, decision_id)

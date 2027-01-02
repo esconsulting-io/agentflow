@@ -4497,6 +4497,76 @@ def retry_failed_conversation_turn_api_v1_conversations__conversation_id__turns_
 
 `resources/agent_execution/_sync.py` also declares overloads of the method, which narrow its body or its result by the media types a call chooses.
 
+### `client.decision_requests.list_decisions_api_v1_decision_requests_get`
+
+`GET /api/v1/decision-requests`, operation reference `/paths/~1api~1v1~1decision-requests/get`
+
+```python
+def list_decisions_api_v1_decision_requests_get(
+    *,
+    status: models.ApiV1DecisionRequestsGetQueryStatusParameter | UNSET = UNSET,
+    limit: int = 50,
+    cursor: str | None | UNSET = UNSET,
+    response_media_type: Literal['application/json'] | None = None,
+    options: RequestOptions | None = None,
+) -> ListDecisionsApiV1DecisionRequestsGetResponse: ...
+```
+
+### `client.decision_requests.create_decision_api_v1_decision_requests_post`
+
+`POST /api/v1/decision-requests`, operation reference `/paths/~1api~1v1~1decision-requests/post`, request body as `body=` only (`application/json`)
+
+```python
+def create_decision_api_v1_decision_requests_post(
+    *,
+    body: models.CreateDecision,
+    media_type: Literal['application/json'] | None = None,
+    response_media_type: Literal['application/json'] | None = None,
+    options: RequestOptions | None = None,
+) -> CreateDecisionApiV1DecisionRequestsPostResponse: ...
+```
+
+### `client.decision_requests.get_decision_api_v1_decision_requests__decision_id__get`
+
+`GET /api/v1/decision-requests/{decision_id}`, operation reference `/paths/~1api~1v1~1decision-requests~1{decision_id}/get`
+
+```python
+def get_decision_api_v1_decision_requests__decision_id__get(
+    *,
+    decision_id: str,
+    response_media_type: Literal['application/json'] | None = None,
+    options: RequestOptions | None = None,
+) -> GetDecisionApiV1DecisionRequestsDecisionIdGetResponse: ...
+```
+
+### `client.decision_requests.answer_decision_api_v1_decision_requests__decision_id__answer_post`
+
+`POST /api/v1/decision-requests/{decision_id}/answer`, operation reference `/paths/~1api~1v1~1decision-requests~1{decision_id}~1answer/post`, request body as `body=` only (`application/json`)
+
+```python
+def answer_decision_api_v1_decision_requests__decision_id__answer_post(
+    *,
+    decision_id: str,
+    body: models.AnswerDecision,
+    media_type: Literal['application/json'] | None = None,
+    response_media_type: Literal['application/json'] | None = None,
+    options: RequestOptions | None = None,
+) -> AnswerDecisionApiV1DecisionRequestsDecisionIdAnswerPostResponse: ...
+```
+
+### `client.decision_requests.withdraw_decision_api_v1_decision_requests__decision_id__withdraw_post`
+
+`POST /api/v1/decision-requests/{decision_id}/withdraw`, operation reference `/paths/~1api~1v1~1decision-requests~1{decision_id}~1withdraw/post`
+
+```python
+def withdraw_decision_api_v1_decision_requests__decision_id__withdraw_post(
+    *,
+    decision_id: str,
+    response_media_type: Literal['application/json'] | None = None,
+    options: RequestOptions | None = None,
+) -> WithdrawDecisionApiV1DecisionRequestsDecisionIdWithdrawPostResponse: ...
+```
+
 ### `client.delegation_events.cancel_event_binding_api_v1_delegation_events_cancel_post`
 
 `POST /api/v1/delegation-events/cancel`, operation reference `/paths/~1api~1v1~1delegation-events~1cancel/post`, request body as `body=` only (`application/json`)
@@ -12985,6 +13055,91 @@ credentials fail before sending. `auth_challenge_less_401` is the explicit gener
     "operation": "agent_execution.retry_failed_conversation_turn_api_v1_conversations__conversation_id__turns__message_id__retry_post",
     "method": "POST",
     "path": "/api/v1/conversations/{conversation_id}/turns/{message_id}/retry",
+    "retry_safety": "method_default",
+    "idempotency": null,
+    "retry_after_ms_header": null,
+    "should_retry_header": null,
+    "security": [
+      {
+        "HTTPBearer": [
+          "agentflow:agent:chat"
+        ]
+      }
+    ],
+    "auth_challenge_less_401": false
+  },
+  {
+    "operation": "decision_requests.list_decisions_api_v1_decision_requests_get",
+    "method": "GET",
+    "path": "/api/v1/decision-requests",
+    "retry_safety": "method_default",
+    "idempotency": null,
+    "retry_after_ms_header": null,
+    "should_retry_header": null,
+    "security": [
+      {
+        "HTTPBearer": [
+          "agentflow:agent:chat"
+        ]
+      }
+    ],
+    "auth_challenge_less_401": false
+  },
+  {
+    "operation": "decision_requests.create_decision_api_v1_decision_requests_post",
+    "method": "POST",
+    "path": "/api/v1/decision-requests",
+    "retry_safety": "method_default",
+    "idempotency": null,
+    "retry_after_ms_header": null,
+    "should_retry_header": null,
+    "security": [
+      {
+        "HTTPBearer": [
+          "agentflow:agent:chat"
+        ]
+      }
+    ],
+    "auth_challenge_less_401": false
+  },
+  {
+    "operation": "decision_requests.get_decision_api_v1_decision_requests__decision_id__get",
+    "method": "GET",
+    "path": "/api/v1/decision-requests/{decision_id}",
+    "retry_safety": "method_default",
+    "idempotency": null,
+    "retry_after_ms_header": null,
+    "should_retry_header": null,
+    "security": [
+      {
+        "HTTPBearer": [
+          "agentflow:agent:chat"
+        ]
+      }
+    ],
+    "auth_challenge_less_401": false
+  },
+  {
+    "operation": "decision_requests.answer_decision_api_v1_decision_requests__decision_id__answer_post",
+    "method": "POST",
+    "path": "/api/v1/decision-requests/{decision_id}/answer",
+    "retry_safety": "method_default",
+    "idempotency": null,
+    "retry_after_ms_header": null,
+    "should_retry_header": null,
+    "security": [
+      {
+        "HTTPBearer": [
+          "agentflow:agent:chat"
+        ]
+      }
+    ],
+    "auth_challenge_less_401": false
+  },
+  {
+    "operation": "decision_requests.withdraw_decision_api_v1_decision_requests__decision_id__withdraw_post",
+    "method": "POST",
+    "path": "/api/v1/decision-requests/{decision_id}/withdraw",
     "retry_safety": "method_default",
     "idempotency": null,
     "retry_after_ms_header": null,

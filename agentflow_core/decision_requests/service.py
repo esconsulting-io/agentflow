@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 
 from pydantic import ValidationError
 import sqlalchemy as sa
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentflow_core.agents.nonblocking_questions import answer_nonblocking_question
@@ -29,6 +30,7 @@ from agentflow_core.decision_requests.errors import (
     DecisionInvalid,
     DecisionLimitExceeded,
     DecisionNotFound,
+    DecisionUnavailable,
 )
 from agentflow_core.decision_requests.models import (
     AnswerDecision,
@@ -86,6 +88,10 @@ def _owner(ctx: InboxContext) -> Iterator[str]:
     except DecisionError:
         _record(ctx, "refused")
         raise
+    except SQLAlchemyError:
+        # Database exceptions can include SQL parameters, including free text and answers.
+        _record(ctx, "failed")
+        raise DecisionUnavailable from None
     except Exception:
         _record(ctx, "failed")
         raise
@@ -100,7 +106,9 @@ def _check_id(decision_id: str) -> None:
 
 
 async def _admit(session: AsyncSession, user_id: str) -> None:
-    pending = sa.select(sa.func.count()).where(DecisionRequest.user_id == user_id, DecisionRequest.status == "pending")
+    pending = sa.select(sa.func.count()).where(
+        DecisionRequest.user_id == user_id, DecisionRequest.status == storage.PENDING
+    )
     recent = sa.select(sa.func.count()).where(
         DecisionRequest.user_id == user_id,
         DecisionRequest.created_at >= sa.func.statement_timestamp() - timedelta(minutes=1),
@@ -183,6 +191,18 @@ async def _answer_chat(
         raise DecisionConflict
     if answers is None:
         raise DecisionInvalid
+    # The chat renderer expands option IDs to labels. Accept each selection once
+    # and at most one custom entry, including after chat strips freeform text.
+    for item in question.questions:
+        selection = answers.get(item.id)
+        if not isinstance(selection, list):
+            continue
+        if len(selection) > len(item.options) + 1:
+            raise DecisionInvalid
+        selected = {value.strip() for value in selection}
+        option_ids = {option.id for option in item.options}
+        if len(selected) != len(selection) or len(selected - option_ids) > 1:
+            raise DecisionInvalid
     if ctx.principal.runtime_budget_context is None:
         raise DecisionForbidden
     try:
@@ -226,7 +246,7 @@ async def _close(ctx: InboxContext, decision_id: str, answers: dict[str, Questio
                     .where(
                         DecisionRequest.user_id == user_id,
                         DecisionRequest.id == decision_id,
-                        DecisionRequest.status == "pending",
+                        DecisionRequest.status == storage.PENDING,
                     )
                     .values(
                         status=status,

@@ -8,11 +8,20 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentflow_core.database.conversation_grant_store import ConversationGrantStore
-from agentflow_core.database.migration_models import Agent, Conversation, DecisionRequest, NonblockingQuestion
+from agentflow_core.database.migration_models import (
+    Agent,
+    Conversation,
+    ConversationPart,
+    DecisionRequest,
+    NonblockingQuestion,
+)
 from agentflow_core.decision_requests.errors import DecisionInvalid, DecisionNotFound
 from agentflow_core.decision_requests.models import Decision, DecisionFilter, DecisionPage, InboxContext
 from agentflow_core.listing_cursor import decode_keyset_cursor, encode_keyset_cursor, listing_context
-from agentflow_core.models.question_models import QuestionItem, agent_question_item
+from agentflow_core.models.question_models import agent_question_item
+
+# The static predicate must match both partial indexes even on generic prepared plans.
+PENDING = sa.literal_column("'pending'")
 
 
 def _requests(user_id: str) -> sa.Select:
@@ -61,6 +70,12 @@ def _questions(user_id: str) -> sa.Select:
         .where(
             q.user_id == user_id,
             Conversation.live(),
+            # A question can arrive ahead of the tool part. Only a known superseded turn retires it.
+            ~sa.exists().where(
+                ConversationPart.call_id == q.call_id,
+                ConversationPart.conversation_id == q.conversation_id,
+                ConversationPart.replaced_at.is_not(None),
+            ),
             Conversation.scope_partition_key.is_(None),
             ConversationGrantStore.conversation_grant_exists(user_id=user_id, required_access_level="editor"),
         )
@@ -81,29 +96,39 @@ def _decision(row: sa.RowMapping) -> Decision:
 
 
 def external_decision(row: DecisionRequest) -> Decision:
-    return Decision(
-        id=row.id,
-        kind="request",
-        status=row.status,
-        title=row.title,
-        context=row.context,
-        questions=[QuestionItem.model_validate(item) for item in row.questions],
-        recommended_option_id=row.recommended_option_id,
-        source=row.source,
-        link=row.link,
-        due_at=row.due_at,
-        conversation_id=None,
-        conversation_title=None,
-        answers=row.answers,
-        created_at=row.created_at,
-        closed_at=row.closed_at,
+    """Project a just-written row with the same public fields as a listing."""
+    return Decision.model_validate(
+        {
+            "kind": "request",
+            "conversation_id": None,
+            "conversation_title": None,
+            "id": row.id,
+            "title": row.title,
+            "status": row.status,
+            "context": row.context,
+            "questions": row.questions,
+            "recommended_option_id": row.recommended_option_id,
+            "source": row.source,
+            "link": row.link,
+            "due_at": row.due_at,
+            "answers": row.answers,
+            "created_at": row.created_at,
+            "closed_at": row.closed_at,
+        }
     )
 
 
 async def read_question(session: AsyncSession, user_id: str, decision_id: str, *, lock: bool = False) -> Decision:
     stmt = _questions(user_id).where(NonblockingQuestion.id == decision_id)
     if lock:
-        # Lock the question first, like the chat transition that later bumps conversation activity.
+        # Serialize against deletion and regeneration before locking the child. KEY SHARE
+        # stays compatible with chat's counter and activity writes. Recheck in a fresh
+        # statement after any wait so we see a concurrent revoke or replaced part.
+        parent = stmt.with_only_columns(Conversation.id, maintain_column_froms=True).with_for_update(
+            read=True, key_share=True, of=Conversation
+        )
+        if await session.scalar(parent) is None:
+            raise DecisionNotFound
         stmt = stmt.with_for_update(of=NonblockingQuestion)
     row = (await session.execute(stmt)).mappings().one_or_none()
     if row is None:
@@ -151,9 +176,9 @@ async def page(
     def branch(stmt: sa.Select) -> sa.Select:
         columns = stmt.selected_columns
         if oldest:
-            stmt = stmt.where(columns.status == "pending")
+            stmt = stmt.where(columns.status == PENDING)
         elif status == "closed":
-            stmt = stmt.where(columns.status != "pending")
+            stmt = stmt.where(columns.status != PENDING)
         if position is not None:
             key = sa.tuple_(columns.created_at, columns.id, columns.kind)
             stmt = stmt.where(key > position if oldest else key < position)
