@@ -98,6 +98,7 @@ for (const { type, sample } of cases) {
         const port = view.locator('acorn-table');
         const firstCell = port.getByText(scrollEdges[0], { exact: true });
         await expect(firstCell).toBeInViewport();
+        await page.evaluate(() => document.fonts.ready);
         await expect(view.getByRole('button', { name: /^Show all columns/ })).toHaveCount(0);
         await expect(port).toHaveAttribute('data-acorn-table-scroll-fades', 'right');
         await port.evaluate(el => { el.scrollLeft = (el.scrollWidth - el.clientWidth) / 2; });

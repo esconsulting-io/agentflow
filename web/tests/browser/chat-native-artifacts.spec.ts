@@ -278,7 +278,7 @@ test('saved media previews render inline and other saved artifacts open native p
       }
     }
     await revealPreview('Renewal podcast');
-    const podcast = transcript.locator('article[data-media-kind="podcast_episode"]');
+    const podcast = transcript.locator('[data-acorn-chat-inline-media]').filter({ has: page.locator('article[data-media-kind="podcast_episode"]') });
     await expect(podcast.locator('audio')).toHaveAttribute('src', /^blob:/);
     await expect(podcast.getByRole('button', { name: 'Download MP3', exact: true })).toBeEnabled();
     expect(audioReads).toBe(2);
