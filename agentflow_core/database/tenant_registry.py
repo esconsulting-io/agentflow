@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator, Callable
 import contextlib
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from dataclasses import dataclass, field
+import logging
 import threading
 import time
 from typing import Protocol
@@ -263,7 +264,7 @@ class TenantDatabaseRegistry:
                 self._entries[tenant_name] = entry
                 self.instances[tenant_name] = database
                 published_entry = entry
-            logger.info(
+            logger.debug(
                 f"Tenant database initialized: {tenant_name}",
                 event="database.registry.tenant_initialized",
                 data={"managed_registry_enabled": self.settings.enabled},
@@ -485,7 +486,8 @@ class TenantDatabaseRegistry:
                 safe_increment("database.registry.dispose", tags=[f"reason:{reason}"], include_tenant=False)
                 if reason != "shutdown":
                     safe_increment("database.registry.eviction", tags=[f"reason:{reason}"], include_tenant=False)
-                logger.info(
+                logger.log(
+                    logging.DEBUG if reason == "capacity" else logging.INFO,
                     "Tenant database disposed",
                     event="database.registry.tenant_disposed",
                     data={"reason": reason},
