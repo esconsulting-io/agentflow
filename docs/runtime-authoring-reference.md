@@ -2,6 +2,11 @@
 
 ## Agent and tool contracts
 
+- **Questions for a person** use `ask_question` in a persisted conversation with an authenticated human owner.
+  A scheduler must supply a verified human delegation. Pass one to three questions with distinct IDs, prompts,
+  optional choices and optional `allow_multiple`. Users can always type an answer. The tool returns pending
+  immediately. Continue independent work and handle the answer or skip in the original chat. Never convert a
+  decision into a tool approval. See the [decision inbox runbook](operations/decision-inbox.md).
 - **Agent registration**: `agentflow_core/bundled/agents/__init__.py` discovers decorated bundled classes and registers their configured names with `AgentFactory` at startup.
 - **@sub_agent**: Parameter is `parents=` (names of parent agent(s) that can invoke this sub-agent). Base class is `SubAgent`, not `Agent`.
 - **@tool runtime**: Code-defined tools may not use `**kwargs`; declare a required keyword-only
@@ -147,6 +152,8 @@ agent is not chatted with, run, delegated to, or assignable as a sub-agent; Main
 | `agentflow_core/app/endpoints/document_viewer.py` | Canonical document viewer for KB documents and uploaded attachments |
 | `agentflow_core/app/endpoints/artifact_action_routes.py` | Specialized artifact action routes (podcast_episode) |
 | `agentflow_core/app/mcp_server/` | Agent-as-MCP-server (`/mcp/x/{public_id}`, gated by `AGENT_MCP_SERVER_ENABLED`); read tools plus opt-in `ask_agent` run as the user via their stored upstream session (`delegation.py`); AgentFlow is the OAuth server (`oauth/`), the configured OIDC provider only the upstream login ([settings](authentication.md#agent-mcp-sign-in)) |
+| `agentflow_core/decision_requests/` | Personal inbox service and contracts for REST and MCP. Only external requests live in `decision_requests`. Chat answers go through `agents/nonblocking_questions.py`. |
+| `agentflow_core/app/mcp_server/inbox/` | Inbox tools and packaged card at `/mcp/inbox`. Requires both `DECISION_INBOX_ENABLED` and `AGENT_MCP_SERVER_ENABLED` and a grant for this resource. |
 | `agentflow_core/agents/artifact_follow_up.py` | Hidden root-agent follow-up trigger for `EventAction(triggers_follow_up=True)` |
 | `agentflow_core/artifacts/html_safety.py` | Sandbox-contract validation for `html_canvas` / `motion_html_canvas` artifacts |
 | `agentflow_core/agents/root_agent_follow_up_service.py` | Shared root-agent follow-up helper (deterministic seed, idempotent re-run) |

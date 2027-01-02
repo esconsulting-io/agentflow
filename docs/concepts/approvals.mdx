@@ -186,6 +186,10 @@ await client.approvals.respond(
 
 ## Non-blocking user elicitation (`ask_question`)
 
+The user can always type an answer, including when the agent offers choices. With the
+[decision inbox](/concepts/decision-inbox) enabled, a person can answer a pending agent question from
+another client. The original chat receives the same answer.
+
 When an agent needs clarification, preferences, or structured input from a person rather than approval for a side effect, it calls the built-in `ask_question` tool. Clients submit the user's answer through `POST /api/v1/questions/{question_id}/respond`:
 
 ```bash
