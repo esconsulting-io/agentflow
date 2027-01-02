@@ -115,6 +115,7 @@ FLAGS: dict[str, Flag] = {
     "CUSTOMER_TOOLKITS_ENABLED": Flag("capability", "tenant-managed customer toolkit endpoints"),
     "ANTHROPIC_PRIOR_TURN_CACHE": Flag("capability", "extra Anthropic cache breakpoint on prior history"),
     "AGENT_MCP_SERVER_ENABLED": Flag("capability", "serve opted-in agents as MCP servers"),
+    "DECISION_INBOX_ENABLED": Flag("capability", "personal decision inbox over REST and MCP"),
     # --- development ---------------------------------------------------------------------------------------------
     "AGENTFLOW_ALLOW_INSECURE_CALLBACK_URL": Flag("development", "plain-http run-completion callbacks for local use"),
     "AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED": Flag("development", "deterministic sales dataset tools"),

@@ -119,7 +119,7 @@ Typed `Settings` fields, read once at startup through `agentflow_core.config.set
 | `DD_LLMOBS_CAPTURE_CONTENT` | bool | `False` | vendor | Capture raw prompt and tool content in Datadog LLM Observability spans; when off, traces are recorded without content. |
 | `DD_LLMOBS_ENABLED` | bool | `False` | vendor | Datadog LLM Observability; the runtime reads DD_LLMOBS_ENABLED directly from the environment. |
 | `DD_TRACE_ENABLED` | bool | `False` | vendor | Datadog APM tracing and DogStatsD metrics; the runtime reads DD_TRACE_ENABLED directly from the environment in the same boolean dialect. |
-| `DECISION_INBOX_ENABLED` | bool | `False` |  | Enable the personal decision inbox API and its MCP resource. |
+| `DECISION_INBOX_ENABLED` | bool | `False` | capability | Enable the personal decision inbox API and its MCP resource. |
 | `DETACHED_RUN_HARD_CEILING_SECONDS` | float | `21600` |  | Wall-clock ceiling in seconds since start after which a detached chat run is cancelled, even while it is still emitting. |
 | `DETACHED_RUN_IDLE_CANCEL_SECONDS` | float | `120` |  | Seconds a detached chat run (no SSE subscriber) may emit no events before it is cancelled; an inactivity timeout, not a duration cap. |
 | `DEV_AUTH_BYPASS` | bool | `False` | development | Development only: requests without a bearer token act as the mock dev user; startup fails outside local development. |
