@@ -229,7 +229,9 @@ async def answer_nonblocking_question(
         },
     )
     # A seq lost to a concurrent answer is a harmless gap in the conversation counter.
-    seq = await conversation_part_store.reserve_conversation_part_seq_block(record.conversation_id, block_size=1)
+    seq = await conversation_part_store.reserve_conversation_part_seq_block(
+        record.conversation_id, block_size=1, session=session
+    )
     if principal.runtime_budget_context is None:
         raise ValueError("Question answer follow-up requires the caller's trusted budget context")
     follow_up_payload = {
