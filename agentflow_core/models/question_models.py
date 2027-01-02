@@ -4,6 +4,7 @@ Question workflow models for structured user elicitation.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import TypeAlias
 import uuid
@@ -62,6 +63,15 @@ class QuestionItem(BaseModel):
         if not self.allow_freeform and len(self.options) < 2:
             raise ValueError("choice questions require at least 2 options unless allow_freeform is true")
         return self
+
+
+def agent_question_item(raw: Mapping[str, object]) -> QuestionItem:
+    """Agent questions always offer text, including choices saved before this policy."""
+    question = QuestionItem.model_validate({**raw, "allow_freeform": True})
+    # A prompt without choices renders one text field and submits a scalar.
+    if not question.options:
+        question.allow_multiple = False
+    return question
 
 
 class QuestionRequest(BaseModel):

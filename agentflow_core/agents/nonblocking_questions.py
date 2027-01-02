@@ -36,7 +36,13 @@ from agentflow_core.database.outbox_contract import HANDLER_QUESTION_ANSWER_FOLL
 from agentflow_core.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from agentflow_core.execution.scoped_runtime import runtime_model_policy_overlay
 from agentflow_core.identity.principal import AuthenticatedPrincipal
-from agentflow_core.models.question_models import QuestionAnswer, QuestionItem, QuestionPermissionError, QuestionRequest
+from agentflow_core.models.question_models import (
+    QuestionAnswer,
+    QuestionItem,
+    QuestionPermissionError,
+    QuestionRequest,
+    agent_question_item,
+)
 from agentflow_core.models.system_events import (
     QUESTION_ANSWERS_METADATA_KEY,
     QUESTION_REQUEST_ID_METADATA_KEY,
@@ -106,7 +112,7 @@ def _record_from_row(row: Any) -> NonblockingQuestionRecord:
         user_id=row.user_id,
         call_id=row.call_id,
         root_call_id=row.root_call_id,
-        questions=tuple(QuestionItem.model_validate(question) for question in row.questions),
+        questions=tuple(agent_question_item(question) for question in row.questions),
         status=row.status,
         answers=row.answers,
         answer_part_id=row.answer_part_id,
