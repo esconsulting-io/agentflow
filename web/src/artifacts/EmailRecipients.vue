@@ -57,8 +57,8 @@ function paste(event: ClipboardEvent) {
   min-inline-size: 0;
   flex-wrap: wrap;
   align-items: center;
-  padding: var(--acorn-space-xs);
-  gap: var(--acorn-space-xs);
+  padding: var(--acorn-space-1);
+  gap: var(--acorn-space-1);
 }
 .recipients > .entry { flex: 1 1 2ch; min-inline-size: 0; }
 .recipients > .typing { flex-basis: 12ch; }

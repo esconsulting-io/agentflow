@@ -53,13 +53,13 @@ const budgetDonut = computed<ChartValue | null>(() => {
  if (spent === null || spent < 0 || limit === null || limit <= 0) return null;
  const recorded = Math.min(spent, limit);
  const usage = spent / limit;
- const recordedColor = usage >= 0.9 ? 'var(--acorn-badge-inline-danger-foreground)'
-  : usage >= 0.6 ? 'var(--acorn-badge-inline-warning-foreground)' : 'var(--acorn-chart-series-1)';
+ const recordedColor = usage >= 0.9 ? 'var(--acorn-danger-fg)'
+  : usage >= 0.6 ? 'var(--acorn-warning-fg)' : 'var(--acorn-chart-series-1)';
  return {
   series: [{ id: 'cost', label: 'Monthly cap' }],
   data: [
    { id: 'recorded', label: 'Recorded spend', values: { cost: recorded }, color: recordedColor },
-   { id: 'unrecorded', label: 'Cap not recorded as spend', values: { cost: limit - recorded }, color: 'var(--acorn-app-border-color)' },
+   { id: 'unrecorded', label: 'Cap not recorded as spend', values: { cost: limit - recorded }, color: 'var(--acorn-border)' },
   ],
  };
 });
@@ -107,7 +107,7 @@ watch(()=>props.message,async message=>{if(!message?.startsWith('Cap saved.'))re
   <LoadingStatus v-if="budgetStatus==='loading'||scoped&&policyStatus==='loading'" message="Loading budget settings…" />
   <AcornText v-else-if="budgetStatus==='unavailable'" size="sm"><p>Budget settings are unavailable in this workspace.</p></AcornText>
   <template v-else-if="notEnrolled"><AcornText size="sm"><p>No organization budget is active this month. If chat budget enforcement is on, requests outside an account need an active organization budget.</p></AcornText></template>
-  <template v-else-if="unavailable"><AcornInlineAlert tone="critical" announcement="assertive" actions-layout="inline"><div data-acorn-inline-alert-message><AcornText size="sm"><p>Budget enforcement unavailable. {{budgetError||policyError}}</p></AcornText></div><div data-acorn-inline-alert-actions><AcornButton variant="secondary" size="sm"><button ref="reloadButton" type="button" @click="reloadBudget">Retry budget</button></AcornButton></div></AcornInlineAlert></template>
+  <template v-else-if="unavailable"><AcornInlineAlert tone="danger" announcement="assertive" actions-layout="inline"><div data-acorn-inline-alert-message><AcornText size="sm"><p>Budget enforcement unavailable. {{budgetError||policyError}}</p></AcornText></div><div data-acorn-inline-alert-actions><AcornButton variant="secondary" size="sm"><button ref="reloadButton" type="button" @click="reloadBudget">Retry budget</button></AcornButton></div></AcornInlineAlert></template>
   <template v-else-if="budget">
    <AcornMetric v-if="!editing" :label="mutation.phase.value==='unknown'?'Last confirmed cap':'Effective monthly cap'" :formatted-value="costExactMoney(cap,budget.primary_budget.effective_cap_usd_exact)"/>
    <template v-if="!explicitKnown"><AcornText size="sm"><p>Reload saved budget settings before editing.</p></AcornText><AcornButton variant="secondary" size="sm"><button ref="reloadButton" type="button" :disabled="busy||unresolved" @click="reloadBudget">Reload budget settings</button></AcornButton></template>

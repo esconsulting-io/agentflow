@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 
-export const toolCreateButton = (page: Page) => page.getByRole('button', { name: 'Create', exact: true });
+export const toolCreateButton = (page: Page) => page.getByRole('button', { name: 'Create tool', exact: true });
 export async function toolCreationMenu(page: Page) {
   await toolCreateButton(page).click();
   return page.getByRole('menu', { name: 'Create tool', exact: true });

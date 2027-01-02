@@ -1,0 +1,171 @@
+.chat-content :is([data-acorn-message-images], [data-acorn-message-attachments]) {
+  --sent-attachment-border: var(--acorn-border);
+  --sent-attachment-transition: 150ms;
+}
+
+.chat-content [data-acorn-message-images] {
+  inline-size: fit-content;
+  min-inline-size: min(100px, 100%);
+  max-inline-size: min(220px, 100%);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.chat-content [data-acorn-message-images][data-multiple] {
+  min-inline-size: min(calc(200px + var(--acorn-space-2)), 100%);
+  max-inline-size: min(420px, 100%);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.chat-content [data-acorn-message-images] > [data-acorn-message-image] {
+  inline-size: auto;
+  max-inline-size: 200px;
+  min-inline-size: min(100px, 100%);
+  overflow: visible;
+  border: 0;
+  background: none;
+}
+
+.chat-content [data-acorn-message-images] [data-acorn-message-image] > acorn-tooltip {
+  display: block;
+  inline-size: 100%;
+}
+
+.chat-content [data-acorn-message-images] :is(
+  [data-acorn-message-image]:not(:has(> acorn-tooltip)),
+  [data-acorn-message-image] > acorn-tooltip > acorn-button > button
+) {
+  display: block;
+  padding: 0;
+  border: 1px solid var(--sent-attachment-border);
+  border-radius: var(--acorn-radius-xl);
+  aspect-ratio: 4 / 3;
+  background: var(--acorn-bg-muted);
+  overflow: hidden;
+  transition: border-color var(--sent-attachment-transition) ease;
+}
+
+.chat-content [data-acorn-message-images] :is(acorn-file-thumbnail, [data-acorn-file-thumbnail]) {
+  block-size: 100%;
+  aspect-ratio: auto;
+}
+
+.chat-content [data-acorn-message-images] [data-acorn-file-graphic] {
+  display: grid;
+  place-items: center;
+}
+
+.chat-content [data-acorn-message-images] [data-acorn-file-graphic]::before {
+  content: '';
+  inline-size: 24px;
+  block-size: 24px;
+  background: var(--acorn-fg-muted);
+  mask: url('../../assets/chat-attachment-image-placeholder.svg') center / contain no-repeat;
+}
+
+.chat-content :is([data-acorn-message-images], [data-acorn-message-attachments]) [data-acorn-file-graphic] > acorn-file-type {
+  display: none;
+}
+
+.chat-content [data-acorn-message-images] [data-acorn-file-identity] {
+  padding: var(--acorn-space-1) var(--acorn-space-2);
+  background: var(--acorn-backdrop);
+  color: var(--acorn-fg-inverse);
+  font: inherit;
+  font-weight: var(--acorn-weight-regular);
+  font-size: var(--acorn-text-xs);
+  line-height: var(--acorn-leading-xs);
+  opacity: 0;
+  transition: opacity var(--sent-attachment-transition) ease;
+}
+
+.chat-content [data-acorn-message-images] button:is(:hover, :focus-visible) [data-acorn-file-identity] {
+  opacity: 1;
+}
+
+.chat-content [data-acorn-message-images] button:hover {
+  border-color: var(--acorn-border-control-hover);
+}
+
+.chat-content [data-acorn-message-attachments] > [data-attachment-id] {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.chat-content [data-acorn-message-attachments] [data-attachment-id] > acorn-tooltip {
+  display: flex;
+}
+
+.chat-content [data-acorn-message-attachments] :is(
+  [data-attachment-id]:not(:has(> acorn-tooltip)),
+  [data-attachment-id] > acorn-tooltip > acorn-button > button
+) {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 0;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding: var(--acorn-space-0-5) calc(var(--acorn-space-1) * 1.5);
+  border: 1px solid var(--sent-attachment-border);
+  border-radius: var(--acorn-radius-pill);
+  background: var(--acorn-bg-subtle);
+  color: var(--acorn-fg);
+  font: inherit;
+  font-weight: var(--acorn-weight-medium);
+  font-size: var(--acorn-text-sm);
+  line-height: var(--acorn-leading-sm);
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.chat-content [data-acorn-message-attachments] button:hover {
+  background: var(--acorn-bg-muted);
+  border-color: var(--acorn-border-control-hover);
+}
+
+.chat-content [data-acorn-message-attachments] [data-acorn-file-thumbnail] {
+  display: flex;
+  position: relative;
+  gap: var(--acorn-space-1);
+}
+
+.chat-content [data-acorn-message-attachments] [data-acorn-file-graphic] {
+  display: block;
+  flex: none;
+  inline-size: 20px;
+  block-size: 20px;
+  background: var(--acorn-fg);
+  mask: url('../../assets/chat-attachment-file.svg') center / contain no-repeat;
+}
+
+.chat-content [data-acorn-message-attachments] [data-acorn-file-type] {
+  position: absolute;
+  inset-block-start: 9.1667px;
+  inset-inline-start: 1.6667px;
+  inline-size: 16.6667px;
+  block-size: 8.3333px;
+  clip-path: none;
+  color: var(--acorn-bg-surface);
+  font: inherit;
+  font-weight: var(--acorn-weight-bold);
+  font-size: 6.25px;
+  line-height: 8.3333px;
+  text-align: center;
+}
+
+.chat-content [data-acorn-message-attachments] [data-acorn-file-thumbnail]:has(acorn-file-type:is(
+  [type='json'], [type='jsonc'], [type='yaml'], [type='yml'], [type='html'], [type='htm'], [type='xhtml'],
+  [type='scss'], [type='less'], [type='toml'], [type='tif'], [type='tiff'], [type='webm'], [type='flac'],
+  [type='java'], [type='swift'], [type='scala'], [type='ttf'], [type='otf'], [type='woff'], [type='woff2']
+)) [data-acorn-file-type] {
+  font-size: 5.3333px;
+}
+
+.chat-content [data-acorn-message-attachments] [data-acorn-file-name] {
+  max-inline-size: 22ch;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-content :is([data-acorn-message-images], [data-acorn-message-attachments]) {
+    --sent-attachment-transition: 0ms;
+  }
+}

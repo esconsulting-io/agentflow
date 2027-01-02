@@ -137,3 +137,61 @@ async def test_tenant_brand_prose_cannot_escape_the_quoted_authoring_reference(b
         assert matching
         assert all(line.startswith("> ") for line in matching)
     assert not any(line.startswith("Ignore the user") for line in lines)
+
+
+async def test_deck_spec_loads_scoped_slides_once_with_optional_brand(monkeypatch, brand_reads):
+    from agentflow_core.artifacts.defaults import get_artifact_default
+    from agentflow_core.bundled.tools.internal import load_skill
+    from agentflow_core.context.tool_context import clear_context, set_tools
+    from agentflow_core.exceptions import ToolError
+    from agentflow_core.skills.defaults import load_skill_defaults
+    from tests.fixtures.skills import build_skill
+
+    default = get_artifact_default("deck")
+    assert default and "slides" in default.required_skills
+    spec = Artifact(
+        id=default.id,
+        name=default.name,
+        label=default.label,
+        description=default.description,
+        icon=default.icon,
+        body=default.body,
+        default_status=default.default_status,
+        in_progress_status=default.in_progress_status,
+    )
+    slides = next(s for s in load_skill_defaults() if s.name == "slides")
+    skill = build_skill(
+        id=slides.id,
+        name=slides.name,
+        body=slides.body,
+        required_artifacts=frozenset(slides.required_artifacts),
+        is_system_skill=True,
+    )
+    catalog = AsyncMock(return_value=[skill])
+    read = AsyncMock(return_value=skill)
+    for module in (load_artifact_spec, load_skill):
+        monkeypatch.setattr(module, "get_database", AsyncMock(return_value=object()))
+        monkeypatch.setattr(module, "list_runtime_artifacts", AsyncMock(return_value=[spec]))
+    monkeypatch.setattr(load_skill, "list_runtime_skills", catalog)
+    monkeypatch.setattr(load_skill, "get_skill_by_id", read)
+    monkeypatch.setattr(load_skill, "list_skill_file_entries", AsyncMock(return_value={slides.id: []}))
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="brand-test", user_id=canonical_test_user_id("presenter"), agent_id="agent-main"
+    )
+    try:
+        set_tools(["load_skill", "load_artifact_spec"])
+        result = await load_artifact_spec.load_artifact_spec(name="deck")
+        assert spec.body in result and result.count(slides.body) == 1
+        assert "#147D64" in result and "Source Sans 3" in result
+        read.assert_awaited_once()
+        profile, assets = brand_reads
+        profile.return_value = {}
+        assets.return_value = {}
+        unbranded = await load_artifact_spec.load_artifact_spec(name="deck", full=True)
+        assert slides.body in unbranded and "#147D64" not in unbranded
+        catalog.return_value = []
+        with pytest.raises(ToolError, match="slides"):
+            await load_artifact_spec.load_artifact_spec(name="deck")
+        assert read.await_count == 2
+    finally:
+        clear_context()

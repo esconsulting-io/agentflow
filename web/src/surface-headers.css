@@ -60,7 +60,7 @@ acorn-heading:has(> :is([data-acorn-dialog-title], [data-acorn-confirmation-dial
 
     & > [data-acorn-heading-icon] {
       display: inline-block;
-      margin-inline-end: var(--acorn-space-sm);
+      margin-inline-end: var(--acorn-space-2);
       vertical-align: middle;
     }
   }

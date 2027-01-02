@@ -126,14 +126,14 @@ async function reload() { if (await builder.reload()) void refocus(() => props.h
         headingLevel: 4,
         description: 'This workspace’s AgentFlow connection has no prompt block support.',
       }" />
-      <AcornInlineAlert v-else-if="failed && failure" tone="critical" announcement="assertive">
+      <AcornInlineAlert v-else-if="failed && failure" tone="danger" announcement="assertive">
         <div data-acorn-inline-alert-message><p>{{ failure.part === 'library' ? 'Couldn’t load the block library.' : 'Couldn’t load the prompt settings.' }} {{ failure.reason }}</p></div>
         <div data-acorn-inline-alert-actions><AcornButton variant="secondary" size="sm" :loading="ui.retrying"><button type="button" @click="builder.load()">Retry loading</button></AcornButton></div>
       </AcornInlineAlert>
 
       <template v-else-if="ready">
         <!-- The conflict's one message, with its action and the result of that action. -->
-        <AcornInlineAlert v-if="conflict" :key="`conflict-${ui.refusals}`" tone="critical" announcement="assertive">
+        <AcornInlineAlert v-if="conflict" :key="`conflict-${ui.refusals}`" tone="danger" announcement="assertive">
           <div data-acorn-inline-alert-message><p>{{ ui.reload === 'error' ? 'Couldn’t reload prompt blocks. The saved prompt changed after you opened Prompt Builder, and your changes here are unchanged.' : (nothingSaved ? 'The saved prompt changed after you opened Prompt Builder. Nothing was saved. Reloading replaces your Prompt Builder changes.' : 'The saved prompt changed after you opened Prompt Builder. Reloading replaces your Prompt Builder changes.') }}</p></div>
           <div data-acorn-inline-alert-actions><AcornButton variant="secondary" size="sm" :loading="ui.reload === 'loading'"><button id="p10-reload" type="button" :disabled="ui.reload === 'loading' || busy" @click="reload">Reload prompt blocks</button></AcornButton></div>
         </AcornInlineAlert>
@@ -241,7 +241,7 @@ async function reload() { if (await builder.reload()) void refocus(() => props.h
                 <!-- Why AgentFlow cannot preview this draft. Nothing was sent, so this is not an error. -->
                 <AcornText v-if="previewBlocked" size="sm"><p :id="`${id}-blocked`">{{ previewBlocked }}</p></AcornText>
                 <!-- One alert at a time: a refresh that failed, or else a preview that is out of date. -->
-                <AcornInlineAlert v-if="ui.previewStatus === 'error' && !previewBlocked" tone="critical" announcement="assertive">
+                <AcornInlineAlert v-if="ui.previewStatus === 'error' && !previewBlocked" tone="danger" announcement="assertive">
                   <div data-acorn-inline-alert-message><p>Couldn’t generate the preview. {{ ui.previewReason }}</p></div>
                 </AcornInlineAlert>
                 <AcornInlineAlert v-else-if="ui.preview && previewStale" tone="warning" announcement="polite"><div data-acorn-inline-alert-message><p>{{ previewBlocked ? 'The draft changed after this preview was made.' : 'The draft changed after this preview was made. Generate a new preview to update it.' }}</p></div></AcornInlineAlert>
@@ -264,32 +264,32 @@ async function reload() { if (await builder.reload()) void refocus(() => props.h
 <style scoped>
 /* Arrangement only: where the builder's parts sit. Every control, text style and color is Acorn's. */
 .p10 { display: flex; flex-direction: column; min-inline-size: 0; min-block-size: 0; container-type: inline-size; }
-.p10 > :not(.p10-tabs) { margin: var(--acorn-space-sm) var(--acorn-space-md); }
+.p10 > :not(.p10-tabs) { margin: var(--acorn-space-2) var(--acorn-space-4); }
 .p10-tabs, .p10-tabs > [data-acorn-tabs-panels] { display: flex; flex-direction: column; flex: 1; min-block-size: 0; }
 .p10-tabs > [data-acorn-tabs-panels] > section:not([data-acorn-tabs-inactive]) { display: flex; flex: 1; min-block-size: 0; overflow: auto; }
-.p10-tabs > [data-acorn-tabs-list] { margin-inline: var(--acorn-space-md); }
-.p10-head { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: var(--acorn-space-sm) var(--acorn-space-md); min-inline-size: 0; }
-.p10-intro { display: grid; gap: var(--acorn-space-xs); min-inline-size: 0; }
+.p10-tabs > [data-acorn-tabs-list] { margin-inline: var(--acorn-space-4); }
+.p10-head { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: var(--acorn-space-2) var(--acorn-space-4); min-inline-size: 0; }
+.p10-intro { display: grid; gap: var(--acorn-space-1); min-inline-size: 0; }
 .p10-waiting:empty, .p10-create:empty, .p10-created:empty { display: none; }
 .p10-build { display: grid; flex: 1; grid-auto-rows: max-content; min-inline-size: 0; align-content: start; overflow-wrap: anywhere; }
-.p10-build > section, .p10-preview { padding: var(--acorn-space-md); }
+.p10-build > section, .p10-preview { padding: var(--acorn-space-4); }
 .p10-library { max-block-size: min(24rem, 45dvh); overflow: auto; }
 @container (min-width: 39rem) {
   .p10-build { grid-template-columns: minmax(15rem, 2fr) minmax(0, 3fr); grid-template-rows: minmax(0, 1fr); }
   .p10-build > section { overflow: auto; overscroll-behavior: contain; }
   .p10-library { max-block-size: none; }
 }
-.p10-column, .p10-lane, .p10-preview { display: grid; gap: var(--acorn-space-md); align-content: start; min-inline-size: 0; }
+.p10-column, .p10-lane, .p10-preview { display: grid; gap: var(--acorn-space-4); align-content: start; min-inline-size: 0; }
 .p10-preview { flex: 1; }
-.p10-search { display: grid; gap: var(--acorn-space-xs); min-inline-size: 0; }
+.p10-search { display: grid; gap: var(--acorn-space-1); min-inline-size: 0; }
 .p10-row { display: flex; min-inline-size: 0; }
-.p10-list { display: grid; gap: var(--acorn-space-sm); }
+.p10-list { display: grid; gap: var(--acorn-space-2); }
 /* A library row: the choice, and its View at the row's middle. */
-.p10-choice-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--acorn-space-sm); min-inline-size: 0; }
+.p10-choice-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--acorn-space-2); min-inline-size: 0; }
 .p10-row-note { grid-column: 1 / -1; min-inline-size: 0; }
-.p10-choice { display: grid; gap: var(--acorn-space-xs); min-inline-size: 0; }
-.p10-choice-name { display: flex; flex-wrap: wrap; align-items: center; gap: var(--acorn-space-xs) var(--acorn-space-sm); min-inline-size: 0; }
-.p10-fixed { display: flex; flex-wrap: wrap; align-items: center; gap: var(--acorn-space-sm); min-inline-size: 0; }
+.p10-choice { display: grid; gap: var(--acorn-space-1); min-inline-size: 0; }
+.p10-choice-name { display: flex; flex-wrap: wrap; align-items: center; gap: var(--acorn-space-1) var(--acorn-space-2); min-inline-size: 0; }
+.p10-fixed { display: flex; flex-wrap: wrap; align-items: center; gap: var(--acorn-space-2); min-inline-size: 0; }
 /* Prompt text keeps its line breaks, at a readable measure (as Block Preview shows it). */
 .p10-text { white-space: pre-wrap; overflow-wrap: anywhere; max-inline-size: 80ch; }
 </style>

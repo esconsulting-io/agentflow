@@ -11,15 +11,30 @@ from typing import Literal
 
 from agentflow.generated import models
 
-from ..._operations import OPERATION_225, OPERATION_226, OPERATION_227, OPERATION_228
+from ..._operations import (
+    OPERATION_225,
+    OPERATION_226,
+    OPERATION_227,
+    OPERATION_228,
+    OPERATION_229,
+    OPERATION_230,
+    OPERATION_231,
+    OPERATION_232,
+)
 from ..._runtime.client.client import AsyncClientCore
+from ...bodies import AsyncMultipartBody
 from ...options import RequestOptions
 from ...responses import AsyncRawResponse, Response
+from ...types import JSONValue
 from ...types.brand import (
+    DeleteBrandMediaApiV1BrandMediaKindNameDeleteResponse,
     GetBrandProfileEndpointApiV1BrandProfileGetResponse,
+    ListBrandMediaApiV1BrandMediaGetResponse,
+    PresentationFontsApiV1BrandFontsGetResponse,
     PutBrandProfileEndpointApiV1BrandProfilePutResponse,
     RegenerateBrandProfileEndpointApiV1BrandProfileRegeneratePostResponse,
     ResetBrandProfileEndpointApiV1BrandProfileResetPostResponse,
+    UploadBrandMediaApiV1BrandMediaKindPostResponse,
 )
 
 
@@ -46,6 +61,86 @@ class AsyncBrandResource:
         """The same operations, returning blocks that send each call on entry and stream its response."""
         return AsyncBrandWithStreamingResponse(self._core)
 
+    async def presentation_fonts_api_v1_brand_fonts_get(
+        self,
+        *,
+        family: list[str],
+        limit: int = 8,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> PresentationFontsApiV1BrandFontsGetResponse:
+        """
+        Call GET /api/v1/brand-fonts.
+        """
+        return (
+            await self._core.execute(
+                OPERATION_225,
+                (family, limit),
+                options=options,
+                response_media_type=response_media_type,
+            )
+        ).data
+
+    async def list_brand_media_api_v1_brand_media_get(
+        self,
+        *,
+        limit: int = 1000,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> ListBrandMediaApiV1BrandMediaGetResponse:
+        """
+        Call GET /api/v1/brand-media.
+        """
+        return (
+            await self._core.execute(
+                OPERATION_226,
+                (limit,),
+                options=options,
+                response_media_type=response_media_type,
+            )
+        ).data
+
+    async def upload_brand_media_api_v1_brand_media__kind__post(
+        self,
+        *,
+        kind: models.ApiV1BrandMediaKindPostPathKindParameter,
+        body: AsyncMultipartBody[JSONValue],
+        media_type: Literal['multipart/form-data'] | None = None,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> UploadBrandMediaApiV1BrandMediaKindPostResponse:
+        """
+        Call POST /api/v1/brand-media/{kind}.
+        """
+        return (
+            await self._core.execute(
+                OPERATION_227,
+                (kind,),
+                body=body,
+                media_type=media_type,
+                options=options,
+                response_media_type=response_media_type,
+            )
+        ).data
+
+    async def delete_brand_media_api_v1_brand_media__kind___name__delete(
+        self,
+        *,
+        kind: models.ApiV1BrandMediaKindNameDeletePathKindParameter,
+        name: str,
+        options: RequestOptions | None = None,
+    ) -> DeleteBrandMediaApiV1BrandMediaKindNameDeleteResponse:
+        """
+        Call DELETE /api/v1/brand-media/{kind}/{name}.
+        """
+        return (
+            await self._core.execute(
+                OPERATION_228,
+                (kind, name),
+                options=options,
+            )
+        ).data
+
     async def get_brand_profile_endpoint_api_v1_brand_profile_get(
         self,
         *,
@@ -57,7 +152,7 @@ class AsyncBrandResource:
         """
         return (
             await self._core.execute(
-                OPERATION_225,
+                OPERATION_229,
                 (),
                 options=options,
                 response_media_type=response_media_type,
@@ -77,7 +172,7 @@ class AsyncBrandResource:
         """
         return (
             await self._core.execute(
-                OPERATION_226,
+                OPERATION_230,
                 (),
                 body=body,
                 media_type=media_type,
@@ -97,7 +192,7 @@ class AsyncBrandResource:
         """
         return (
             await self._core.execute(
-                OPERATION_227,
+                OPERATION_231,
                 (),
                 options=options,
                 response_media_type=response_media_type,
@@ -115,7 +210,7 @@ class AsyncBrandResource:
         """
         return (
             await self._core.execute(
-                OPERATION_228,
+                OPERATION_232,
                 (),
                 options=options,
                 response_media_type=response_media_type,
@@ -131,6 +226,78 @@ class AsyncBrandWithResponse:
         super().__init__()
         self._core = core
 
+    async def presentation_fonts_api_v1_brand_fonts_get(
+        self,
+        *,
+        family: list[str],
+        limit: int = 8,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> Response[PresentationFontsApiV1BrandFontsGetResponse]:
+        """
+        Call GET /api/v1/brand-fonts.
+        """
+        return await self._core.execute(
+            OPERATION_225,
+            (family, limit),
+            options=options,
+            response_media_type=response_media_type,
+        )
+
+    async def list_brand_media_api_v1_brand_media_get(
+        self,
+        *,
+        limit: int = 1000,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> Response[ListBrandMediaApiV1BrandMediaGetResponse]:
+        """
+        Call GET /api/v1/brand-media.
+        """
+        return await self._core.execute(
+            OPERATION_226,
+            (limit,),
+            options=options,
+            response_media_type=response_media_type,
+        )
+
+    async def upload_brand_media_api_v1_brand_media__kind__post(
+        self,
+        *,
+        kind: models.ApiV1BrandMediaKindPostPathKindParameter,
+        body: AsyncMultipartBody[JSONValue],
+        media_type: Literal['multipart/form-data'] | None = None,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> Response[UploadBrandMediaApiV1BrandMediaKindPostResponse]:
+        """
+        Call POST /api/v1/brand-media/{kind}.
+        """
+        return await self._core.execute(
+            OPERATION_227,
+            (kind,),
+            body=body,
+            media_type=media_type,
+            options=options,
+            response_media_type=response_media_type,
+        )
+
+    async def delete_brand_media_api_v1_brand_media__kind___name__delete(
+        self,
+        *,
+        kind: models.ApiV1BrandMediaKindNameDeletePathKindParameter,
+        name: str,
+        options: RequestOptions | None = None,
+    ) -> Response[DeleteBrandMediaApiV1BrandMediaKindNameDeleteResponse]:
+        """
+        Call DELETE /api/v1/brand-media/{kind}/{name}.
+        """
+        return await self._core.execute(
+            OPERATION_228,
+            (kind, name),
+            options=options,
+        )
+
     async def get_brand_profile_endpoint_api_v1_brand_profile_get(
         self,
         *,
@@ -141,7 +308,7 @@ class AsyncBrandWithResponse:
         Call GET /api/v1/brand-profile.
         """
         return await self._core.execute(
-            OPERATION_225,
+            OPERATION_229,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -159,7 +326,7 @@ class AsyncBrandWithResponse:
         Call PUT /api/v1/brand-profile.
         """
         return await self._core.execute(
-            OPERATION_226,
+            OPERATION_230,
             (),
             body=body,
             media_type=media_type,
@@ -179,7 +346,7 @@ class AsyncBrandWithResponse:
         Call POST /api/v1/brand-profile/regenerate.
         """
         return await self._core.execute(
-            OPERATION_227,
+            OPERATION_231,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -195,7 +362,7 @@ class AsyncBrandWithResponse:
         Call POST /api/v1/brand-profile/reset.
         """
         return await self._core.execute(
-            OPERATION_228,
+            OPERATION_232,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -210,6 +377,78 @@ class AsyncBrandWithRawResponse:
         super().__init__()
         self._core = core
 
+    async def presentation_fonts_api_v1_brand_fonts_get(
+        self,
+        *,
+        family: list[str],
+        limit: int = 8,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> AsyncRawResponse:
+        """
+        Call GET /api/v1/brand-fonts.
+        """
+        return await self._core.execute_raw(
+            OPERATION_225,
+            (family, limit),
+            options=options,
+            response_media_type=response_media_type,
+        )
+
+    async def list_brand_media_api_v1_brand_media_get(
+        self,
+        *,
+        limit: int = 1000,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> AsyncRawResponse:
+        """
+        Call GET /api/v1/brand-media.
+        """
+        return await self._core.execute_raw(
+            OPERATION_226,
+            (limit,),
+            options=options,
+            response_media_type=response_media_type,
+        )
+
+    async def upload_brand_media_api_v1_brand_media__kind__post(
+        self,
+        *,
+        kind: models.ApiV1BrandMediaKindPostPathKindParameter,
+        body: AsyncMultipartBody[JSONValue],
+        media_type: Literal['multipart/form-data'] | None = None,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> AsyncRawResponse:
+        """
+        Call POST /api/v1/brand-media/{kind}.
+        """
+        return await self._core.execute_raw(
+            OPERATION_227,
+            (kind,),
+            body=body,
+            media_type=media_type,
+            options=options,
+            response_media_type=response_media_type,
+        )
+
+    async def delete_brand_media_api_v1_brand_media__kind___name__delete(
+        self,
+        *,
+        kind: models.ApiV1BrandMediaKindNameDeletePathKindParameter,
+        name: str,
+        options: RequestOptions | None = None,
+    ) -> AsyncRawResponse:
+        """
+        Call DELETE /api/v1/brand-media/{kind}/{name}.
+        """
+        return await self._core.execute_raw(
+            OPERATION_228,
+            (kind, name),
+            options=options,
+        )
+
     async def get_brand_profile_endpoint_api_v1_brand_profile_get(
         self,
         *,
@@ -220,7 +459,7 @@ class AsyncBrandWithRawResponse:
         Call GET /api/v1/brand-profile.
         """
         return await self._core.execute_raw(
-            OPERATION_225,
+            OPERATION_229,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -238,7 +477,7 @@ class AsyncBrandWithRawResponse:
         Call PUT /api/v1/brand-profile.
         """
         return await self._core.execute_raw(
-            OPERATION_226,
+            OPERATION_230,
             (),
             body=body,
             media_type=media_type,
@@ -256,7 +495,7 @@ class AsyncBrandWithRawResponse:
         Call POST /api/v1/brand-profile/regenerate.
         """
         return await self._core.execute_raw(
-            OPERATION_227,
+            OPERATION_231,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -272,7 +511,7 @@ class AsyncBrandWithRawResponse:
         Call POST /api/v1/brand-profile/reset.
         """
         return await self._core.execute_raw(
-            OPERATION_228,
+            OPERATION_232,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -287,6 +526,78 @@ class AsyncBrandWithStreamingResponse:
         super().__init__()
         self._core = core
 
+    def presentation_fonts_api_v1_brand_fonts_get(
+        self,
+        *,
+        family: list[str],
+        limit: int = 8,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> AbstractAsyncContextManager[AsyncRawResponse]:
+        """
+        Call GET /api/v1/brand-fonts.
+        """
+        return self._core.stream(
+            OPERATION_225,
+            (family, limit),
+            options=options,
+            response_media_type=response_media_type,
+        )
+
+    def list_brand_media_api_v1_brand_media_get(
+        self,
+        *,
+        limit: int = 1000,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> AbstractAsyncContextManager[AsyncRawResponse]:
+        """
+        Call GET /api/v1/brand-media.
+        """
+        return self._core.stream(
+            OPERATION_226,
+            (limit,),
+            options=options,
+            response_media_type=response_media_type,
+        )
+
+    def upload_brand_media_api_v1_brand_media__kind__post(
+        self,
+        *,
+        kind: models.ApiV1BrandMediaKindPostPathKindParameter,
+        body: AsyncMultipartBody[JSONValue],
+        media_type: Literal['multipart/form-data'] | None = None,
+        response_media_type: Literal['application/json'] | None = None,
+        options: RequestOptions | None = None,
+    ) -> AbstractAsyncContextManager[AsyncRawResponse]:
+        """
+        Call POST /api/v1/brand-media/{kind}.
+        """
+        return self._core.stream(
+            OPERATION_227,
+            (kind,),
+            body=body,
+            media_type=media_type,
+            options=options,
+            response_media_type=response_media_type,
+        )
+
+    def delete_brand_media_api_v1_brand_media__kind___name__delete(
+        self,
+        *,
+        kind: models.ApiV1BrandMediaKindNameDeletePathKindParameter,
+        name: str,
+        options: RequestOptions | None = None,
+    ) -> AbstractAsyncContextManager[AsyncRawResponse]:
+        """
+        Call DELETE /api/v1/brand-media/{kind}/{name}.
+        """
+        return self._core.stream(
+            OPERATION_228,
+            (kind, name),
+            options=options,
+        )
+
     def get_brand_profile_endpoint_api_v1_brand_profile_get(
         self,
         *,
@@ -297,7 +608,7 @@ class AsyncBrandWithStreamingResponse:
         Call GET /api/v1/brand-profile.
         """
         return self._core.stream(
-            OPERATION_225,
+            OPERATION_229,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -315,7 +626,7 @@ class AsyncBrandWithStreamingResponse:
         Call PUT /api/v1/brand-profile.
         """
         return self._core.stream(
-            OPERATION_226,
+            OPERATION_230,
             (),
             body=body,
             media_type=media_type,
@@ -333,7 +644,7 @@ class AsyncBrandWithStreamingResponse:
         Call POST /api/v1/brand-profile/regenerate.
         """
         return self._core.stream(
-            OPERATION_227,
+            OPERATION_231,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -349,7 +660,7 @@ class AsyncBrandWithStreamingResponse:
         Call POST /api/v1/brand-profile/reset.
         """
         return self._core.stream(
-            OPERATION_228,
+            OPERATION_232,
             (),
             options=options,
             response_media_type=response_media_type,

@@ -18,7 +18,7 @@ test('local/usage.diagnostics.spacing uses Acorn gaps on desktop and phone', asy
     const ruler = document.createElement('span');
     ruler.style.position = 'absolute';
     ruler.style.visibility = 'hidden';
-    ruler.style.width = gap === 'heading' ? 'var(--acorn-space-md)' : 'var(--acorn-space-xl)';
+    ruler.style.width = gap === 'heading' ? 'var(--acorn-space-4)' : 'var(--acorn-space-8)';
     element.append(ruler);
     const expected = ruler.getBoundingClientRect().width;
     ruler.remove();

@@ -377,6 +377,30 @@ test('plan editing sends a scoped step operation and reopening shows the saved p
   }
 });
 
+test('runtime tables keep both columns on mobile and omit private tool source', async ({ context, page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  const wire = sdkChatApi();
+  const id = 'art_aabbcc112233';
+  const title = 'TypeScript result';
+  wire.artifactTypes.set('runtime_result', 'inline');
+  wire.artifacts.set(id, {
+    id, conversation_id: savedChatId, artifact_type: 'runtime_result', state: {},
+    content: { language: 'typescript', status: 'success', execution_time: 0.012,
+      result: [{ orders: 13, region: 'North' }, { orders: 0, region: 'South' }] },
+  });
+  wire.messages.set(savedChatId, [{ id: 'reply', role: 'assistant',
+    content: `<artifact-marker type="runtime_result" id="${id}" title="${title}" stream_status="completed" />` }]);
+  const { close } = await connectLiveChat(context, page, wire);
+  try {
+    const reader = page.locator('acorn-python-execution-reader');
+    await expect(reader.getByRole('columnheader')).toHaveCount(2);
+    await expect(reader.getByRole('row').last()).toContainText('South');
+    await expect(reader.getByRole('row').last()).toContainText('0');
+    await expect(reader.getByRole('tab')).toHaveCount(0);
+    await expect(reader.getByText('Show all columns')).toHaveCount(0);
+  } finally { await close(); }
+});
+
 test('a narrow warehouse result keeps measures visible and sorts them numerically', async ({ context, page }) => {
   await page.setViewportSize({ width: 375, height: 800 });
   const wire = sdkChatApi();

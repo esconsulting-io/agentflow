@@ -264,7 +264,7 @@ function createArtifact() {
 html, body, #stage { block-size: 100%; }
 body { margin: 0; }
 .prototype-split { block-size: 100%; min-inline-size: 0; }
-.catalog-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--acorn-space-sm); }
-.catalog-tab-panel { padding-block-start: var(--acorn-space-md); }
-.catalog-content { padding-block-end: var(--acorn-space-2xl); }
+.catalog-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--acorn-space-2); }
+.catalog-tab-panel { padding-block-start: var(--acorn-space-4); }
+.catalog-content { padding-block-end: var(--acorn-space-12); }
 </style>

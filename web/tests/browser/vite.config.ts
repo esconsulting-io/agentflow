@@ -6,7 +6,7 @@ import type { Plugin, PreviewServer, ViteDevServer } from 'vite';
 import worker from "../../src/worker.ts";
 import { localPort } from "./local-origin.ts";
 import { costPreviewPlugin } from './cost-preview-plugin.ts';
-import { agentFlowConversationAssets } from '@es-agentflow/acorn-ui-agentflow/vite';
+import { agentFlowConversationAssets } from '../../integration/dist/vite.js';
 const localCacheDir = `/tmp/agentflow-local-vite-${localPort}`;
 
 // Two application modules are empty on purpose and exist to be replaced here: with them the

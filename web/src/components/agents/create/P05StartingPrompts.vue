@@ -228,5 +228,5 @@ if (props.region === "overlays") {
 <style scoped>
 .p05 { position: relative; min-inline-size: 0; }
 .p05-body { min-inline-size: 0; }
-.p05-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--acorn-space-sm); min-inline-size: 0; }
+.p05-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--acorn-space-2); min-inline-size: 0; }
 </style>

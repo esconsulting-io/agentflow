@@ -205,10 +205,10 @@ const narrowRows = computed(() => {
 </template>
 
 <style scoped>
-.retry-row { --acorn-stack-gap: var(--acorn-space-sm); align-items: center; }
+.retry-row { --acorn-stack-gap: var(--acorn-space-2); align-items: center; }
 .results { container-type: inline-size; }
 .number { text-align: end; }
-.candidate { --acorn-stack-gap: var(--acorn-space-xs); overflow-wrap: anywhere; }
+.candidate { --acorn-stack-gap: var(--acorn-space-1); overflow-wrap: anywhere; }
 .narrow { display: none; }
 @container (width < 36rem) {
   .wide { display: none; }

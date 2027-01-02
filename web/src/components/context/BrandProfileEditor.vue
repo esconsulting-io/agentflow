@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId } from "vue";
-import { AcornBadge, AcornButton, AcornForm, AcornInlineAlert, AcornMenu, AcornMenuItem, AcornStack, AcornTooltip } from "@es-agentflow/acorn-ui-vue";
+import { AcornButton, AcornForm, AcornInlineAlert, AcornMenu, AcornMenuItem, AcornStack, AcornTooltip } from "@es-agentflow/acorn-ui-vue";
 import type { MenuSelectDetail } from "@es-agentflow/acorn-ui-vue";
 import AppIcon from "../AppIcon.vue";
 import { AcornHeading, AcornText } from "../AcornTypography";
 import LoadingStatus from "../LoadingStatus.vue";
 import SettingsSection from "../settings/SettingsSection.vue";
 import UnsavedChangesFooter from "../settings/UnsavedChangesFooter.vue";
+import BrandMedia from "./BrandMedia.vue";
 import BrandProfileField from "./BrandProfileField.vue";
 import { holdStartupWhile } from "../../composables/startup-readiness";
 import { createBrandProfile, type BrandProfileReplacement, type BrandProfileRepository } from "../../lib/brand-profile";
@@ -52,7 +53,7 @@ const identity = ["company_name", "overview"] as const;
 const palette: readonly ProfileKey[] = ["colors", "color_blends", "color_usage_rules"];
 const groups: { title: string; fields: readonly ProfileKey[] }[] = [
   { title: "Color palette", fields: palette },
-  { title: "Typography and hierarchy", fields: ["typography", "hierarchy"] },
+  { title: "Typography", fields: ["typography", "hierarchy"] },
   { title: "Links and imagery", fields: ["social_links", "company_links", "hero_image_url"] },
   { title: "Design tokens", fields: ["design_tokens"] },
 ];
@@ -107,10 +108,6 @@ holdStartupWhile(() => phase.value === "loading");
           <AcornStack>
             <LoadingStatus v-if="phase === 'loading'" message="Loading brand profile…" />
             <template v-if="state.baseline && state.draft">
-              <div class="brand-profile-summary">
-                <AcornBadge size="sm">Tenant-wide</AcornBadge>
-                <AcornText size="sm" tone="secondary"><p>{{ date(state.baseline.version) }}</p></AcornText>
-              </div>
               <AcornText v-if="!state.baseline.websiteKnown" size="sm"><p>The saved website could not be verified. Reload this profile before regenerating.</p></AcornText>
               <AcornText v-else-if="!state.baseline.website" size="sm"><p>Save a website URL in Website and logos before regenerating.</p></AcornText>
               <div class="brand-profile-actions">
@@ -144,7 +141,7 @@ holdStartupWhile(() => phase.value === "loading");
               </div>
             </template>
             <AcornText v-if="status" size="sm" :tone="phase === 'saving' ? 'secondary' : undefined" :class="{ 'sr-only': phase === 'ready' }" role="status"><p>{{ status }}</p></AcornText>
-            <AcornInlineAlert v-if="error" :tone="phase === 'conflict' || phase === 'uncertain' ? 'warning' : 'critical'" announcement="assertive">
+            <AcornInlineAlert v-if="error" :tone="phase === 'conflict' || phase === 'uncertain' ? 'warning' : 'danger'" announcement="assertive">
               <div data-acorn-inline-alert-message>{{ error }}</div>
               <div v-if="phase === 'uncertain' || phase === 'error' && !state.baseline" data-acorn-inline-alert-actions>
                 <AcornButton v-if="phase === 'error'" variant="secondary" size="sm"><button type="button" :disabled="busy" @click="load">Retry loading brand profile</button></AcornButton>
@@ -155,9 +152,10 @@ holdStartupWhile(() => phase.value === "loading");
         </SettingsSection>
 
         <template v-if="state.draft">
+          <BrandMedia v-if="repository.media" :key="repository.key" :load="repository.media" :disabled="disabled" />
           <SettingsSection v-for="group in groups" :key="group.title" variant="card" :title="group.title" :heading-level="4">
             <div data-acorn-settings-rows>
-              <BrandProfileField v-for="key in group.fields" :key="palette.includes(key) ? key + ':' + paletteRevision : key" :node="node(key)" :path="node(key).label" :value="state.draft[key]" :disabled="disabled" :depth="5" :show-heading="key !== 'design_tokens'" :list-items="palette.includes(key)" @change="controller.edit(key, $event)" />
+              <BrandProfileField v-for="key in group.fields" :key="palette.includes(key) ? key + ':' + paletteRevision : key" :node="node(key)" :path="node(key).label" :value="state.draft[key]" :disabled="disabled" :depth="5" :show-heading="key !== 'design_tokens' && key !== 'colors'" @change="controller.edit(key, $event)" />
             </div>
           </SettingsSection>
         </template>
@@ -165,7 +163,7 @@ holdStartupWhile(() => phase.value === "loading");
         <SettingsSection v-if="state.current" variant="card" :title="state.current.version === null ? 'Current profile' : 'Current saved profile'" :heading-level="4">
           <AcornStack>
             <AcornText size="sm" tone="secondary"><p>{{ date(state.current.version) }}</p></AcornText>
-            <BrandProfileField v-for="key in brandProfileFields" :key="key" :node="node(key)" :path="'Current ' + node(key).label" :value="state.current.values[key]" :disabled="true" :depth="5" :list-items="palette.includes(key)" read-only />
+            <BrandProfileField v-for="key in brandProfileFields" :key="key" :node="node(key)" :path="'Current ' + node(key).label" :value="state.current.values[key]" :disabled="true" :depth="5" read-only />
             <AcornButton v-if="phase === 'uncertain' && state.checked" variant="secondary" size="sm"><button type="button" :disabled="busy" @click="adopt">{{ state.current.version === null ? 'Use current profile' : 'Use current saved profile' }}</button></AcornButton>
           </AcornStack>
         </SettingsSection>
@@ -177,6 +175,6 @@ holdStartupWhile(() => phase.value === "loading");
 </template>
 
 <style scoped>
-.brand-profile-sections { display: grid; gap: var(--acorn-space-2xl); }
-.brand-profile-actions, .brand-profile-summary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--acorn-space-sm); }
+.brand-profile-sections { display: grid; gap: var(--acorn-space-12); }
+.brand-profile-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--acorn-space-2); }
 </style>

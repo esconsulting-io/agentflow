@@ -66,7 +66,7 @@ onBeforeUnmount(() => request?.abort());
               <ul><li v-for="criterion in goal.criteria" :key="criterion.id">{{ criterion.title }} · {{ labels[criterion.status] }}</li></ul>
             </AcornText>
           </AcornStack>
-          <AcornInlineAlert v-else-if="failure" tone="critical" announcement="assertive">
+          <AcornInlineAlert v-else-if="failure" tone="danger" announcement="assertive">
             <div data-acorn-inline-alert-message><p>{{ failure === 'denied' ? 'Goal details are unavailable.' : 'Couldn’t load goal details.' }}</p></div>
             <div v-if="failure === 'error'" data-acorn-inline-alert-actions>
               <AcornButton variant="secondary" size="sm"><button type="button" @click="read">Try again</button></AcornButton>

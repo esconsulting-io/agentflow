@@ -122,6 +122,33 @@ async function closeArtifact(page: Page, type: keyof typeof artifacts) {
   await expect(opener(page, type)).toBeFocused();
 }
 
+test('workbooks keep scrolling inside the reader and expose the last column on narrow screens', async ({ context, page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const wire = fixture(['spreadsheet']);
+  wire.artifactTypes.set('spreadsheet', 'inline');
+  const { close } = await connectLiveChat(context, page, wire);
+  try {
+    const reader = page.locator('acorn-workbook-reader');
+    const viewport = reader.locator('[data-acorn-workbook-viewport]');
+    await expect(reader.getByRole('grid')).toBeVisible();
+    await expect(reader.getByRole('tab', { name: 'Forecast' })).toBeInViewport();
+    const expand = page.getByRole('button', { name: 'Expand Renewal workbook' });
+    await expect(expand).toBeInViewport();
+    const top = (await reader.boundingBox())!.y;
+    await expand.hover();
+    for (const action of [expand, page.getByRole('button', { name: 'Download XLSX' })]) {
+      const bounds = (await action.boundingBox())!;
+      expect(top - bounds.y - bounds.height).toBeGreaterThanOrEqual(8);
+    }
+    expect((await reader.boundingBox())!.y).toBe(top);
+    await expect(reader.getByRole('button', { name: /Show all columns/ })).toHaveCount(0);
+    await expect(viewport).toHaveAttribute('data-acorn-table-scroll-fades', /right/);
+    await viewport.evaluate(node => { node.scrollLeft = node.scrollWidth; });
+    await expect(viewport).toHaveAttribute('data-acorn-table-scroll-fades', /left/);
+    await expect(viewport).not.toHaveAttribute('data-acorn-table-scroll-fades', /right/);
+  } finally { await close(); }
+});
+
 test('saved visual artifacts and workbooks open Acorn viewers from the live timeline', async ({ context, page }) => {
   const types = ['chart', 'sparkline', 'timeline', 'quiz', 'kpi_card', 'word_cloud', 'youtube_video', 'meetings', 'spreadsheet'] as const;
   await context.route('https://i.ytimg.com/**', route => route.fulfill({ body: png, contentType: 'image/png' }));
@@ -253,7 +280,7 @@ test('file, image and report downloads use scoped saved resources', async ({ con
     firstExport.resolve();
     const exportFeedback = report.locator('acorn-inline-alert[data-acorn-report-region="Report export feedback"]');
     await expect(exportFeedback).toBeVisible();
-    await expect(exportFeedback).toHaveAttribute('tone', 'critical');
+    await expect(exportFeedback).toHaveAttribute('tone', 'danger');
     for (const format of ['PDF', 'DOCX']) {
       await exportButton.click();
       const download = page.waitForEvent('download');
@@ -432,5 +459,150 @@ test('HTML canvas cannot read a figure from another conversation', async ({page,
   try {
     await expect(page.getByText('A referenced artifact is unavailable in this conversation.')).toBeVisible();
     await expect(page.getByRole('button', {name: 'Download HTML canvas'})).toBeDisabled();
+  } finally { await close(); }
+});
+test('worksheet changes save only authored inputs and guard destructive changes', async ({ context, page }) => {
+  const wire = fixture(['spreadsheet']);
+  const id = 'saved-spreadsheet';
+  const original = artifacts.spreadsheet.content;
+  const title = artifacts.spreadsheet.title;
+  let revision = '2026-12-24T12:00:00Z';
+  const saved = (content: unknown) => ({ id, conversation_id: savedChatId, artifact_type: 'spreadsheet', content_hash: revision, updated_at: revision, content, state: {} });
+  wire.artifacts.set(id, saved({ title, ...original }));
+  const writes: unknown[] = [];
+  const { close } = await connectLiveChat(context, page, wire);
+  try {
+    await context.route('**/artifacts/saved-spreadsheet/content', async route => {
+      const body = route.request().postDataJSON();
+      writes.push(body);
+      if (body.expectedUpdatedAt !== revision) return route.fulfill({ status: 409, json: { detail: 'Workbook changed' } });
+      revision = writes.length === 1 ? '2026-12-24T12:01:00Z' : '2026-12-24T12:02:00Z';
+      const sheets = body.content.sheets.map(({ name }: { name: string }) => name === 'Forecast'
+        ? original.calculation.sheets[0] : { name, row_count: 1, column_count: 1, cells: {} });
+      const updated = saved({ ...body.content, calculation: { sheets } });
+      wire.artifacts.set(id, updated);
+      await route.fulfill({ json: updated });
+    });
+    await waitForChatComposer(page);
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    const open = button('Open Renewal workbook');
+    const manage = button('Manage worksheets');
+    const notes = page.getByRole('tab', { name: 'Notes' });
+    await open.click();
+    await manage.click();
+    await expect(button('Delete Forecast')).toHaveCount(0);
+    const input = page.getByRole('textbox', { name: 'New worksheet name' });
+    await input.fill('forecast');
+    await input.press('Enter');
+    await expect(page.getByText('A worksheet already has this name.')).toBeVisible();
+    await input.fill('Notes');
+    await button('Add worksheet').click();
+    await expect(notes).toBeVisible();
+    expect(writes).toEqual([{ content: { title, sheets: [...original.sheets, { name: 'Notes', cells: {} }] }, expectedUpdatedAt: '2026-12-24T12:00:00Z' }]);
+    await button('Close artifact').click();
+    await open.click();
+    await notes.click();
+    await manage.click();
+    await button('Delete Notes').click();
+    await button('Cancel').click();
+    await expect(notes).toBeVisible();
+    expect(writes).toHaveLength(1);
+    await manage.click();
+    await button('Delete Notes').click();
+    await button('Delete worksheet').click();
+    await expect(page.getByRole('tab', { name: 'Forecast' })).toHaveAttribute('aria-selected', 'true');
+    await expect(notes).toHaveCount(0);
+    expect(writes[1]).toEqual({ content: { title, sheets: original.sheets }, expectedUpdatedAt: '2026-12-24T12:01:00Z' });
+
+    revision = '2026-12-24T12:03:00Z';
+    await manage.click();
+    await input.fill('Outdated');
+    await button('Add worksheet').click();
+    await expect(page.getByText(/Couldn’t confirm the new worksheet/)).toBeVisible();
+    await page.getByRole('dialog', { name: 'Check the workbook' }).getByRole('button', { name: 'Close', exact: true }).last().click();
+    await expect(page.getByRole('tab', { name: 'Forecast' })).toBeVisible();
+    await expect(page.getByRole('tab', { name: 'Outdated' })).toHaveCount(0);
+    expect(writes).toHaveLength(3);
+  } finally { await close(); }
+});
+
+test('spreadsheet sorts and filters visible rows while editing original coordinates and preserving formulas', async ({ context, page }) => {
+  const wire = fixture(['spreadsheet']);
+  const id = 'saved-spreadsheet', title = 'Renewal workbook';
+  const cells = {
+    A1: { value: 'Region' }, B1: { value: 'Sales' }, A2: { value: 'West' }, B2: { value: 100, number_format: '$#,##0' },
+    A3: { value: 'East' }, B3: { value: 120 }, A4: { value: 'Spain' }, B4: { value: 10 },
+    A5: { value: 'Total' }, B5: { formula: '=SUM(B2:B4)' },
+  };
+  function saved(amount: number, revision: string) {
+    const inputs = { ...cells, B2: { ...cells.B2, value: amount } };
+    const calculated = { ...inputs, B2: { value: amount, display: '$' + amount }, B5: { value: amount + 130 } };
+    return {
+      id, conversation_id: savedChatId, artifact_type: 'spreadsheet', updated_at: revision, content_hash: revision, state: {},
+      content: { title, sheets: [{ name: 'Forecast', cells: inputs }],
+        calculation: { sheets: [{ name: 'Forecast', row_count: 5, column_count: 2, cells: calculated }] } },
+    };
+  }
+  const revision = '2026-12-24T12:00:00Z';
+  wire.artifacts.set(id, saved(100, revision));
+  const { close } = await connectLiveChat(context, page, wire);
+  try {
+    const writes: unknown[] = [];
+    await context.route('**/artifacts/saved-spreadsheet/content', async route => {
+      writes.push(route.request().postDataJSON());
+      const result = saved(150, '2026-12-24T12:01:00Z');
+      wire.artifacts.set(id, result);
+      await route.fulfill({ json: result });
+    });
+    await waitForChatComposer(page);
+    const panel = await openArtifact(page, 'spreadsheet');
+    const reader = panel.locator('acorn-workbook-reader');
+    const cell = (address: string) => reader.locator('[data-acorn-workbook-cell="' + address + '"]');
+    await cell('A2').hover();
+    await page.mouse.down();
+    await cell('B4').hover();
+    await page.mouse.up();
+    await expect(reader.locator('td[aria-selected=true]')).toHaveCount(6);
+    await expect(reader.getByRole('status').filter({ hasText: 'Sum 230' })).toBeVisible();
+    const action = (name: string) => reader.getByRole('button', { name, exact: true }).click();
+    await cell('B2').click();
+    await page.keyboard.press('Control+Space');
+    await expect(reader.getByLabel('Selected cell', { exact: true })).toHaveValue('B1:B5');
+    await cell('B2').click();
+    await action('Freeze panes');
+    await action('Freeze at B2');
+    await action('Sort and filter column B');
+    await action('Sort descending');
+    await action('Sort and filter column A');
+    await reader.getByRole('checkbox', { name: 'Spain' }).uncheck();
+    await action('Apply');
+    const rows = reader.locator('[data-acorn-workbook-grid] > tbody > tr');
+    await expect(rows).toHaveCount(4);
+    await action('Sort and filter column B');
+    await reader.getByRole('combobox', { name: 'Filter by' }).click();
+    await page.getByRole('option', { name: 'Less than' }).click();
+    await reader.getByLabel('Value', { exact: true }).fill('110');
+    await action('Apply');
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(1)).toContainText('West');
+    await action('Sort and filter column B');
+    await action('Clear filter');
+    await expect(rows).toHaveCount(4);
+    await expect(rows.nth(3)).toContainText('West');
+    const viewport = reader.locator('[data-acorn-workbook-viewport]');
+    const left = (await cell('A1').boundingBox())!.x;
+    await viewport.evaluate(el => { el.scrollLeft = 180; });
+    await expect.poll(async () => (await cell('A1').boundingBox())!.x).toBeCloseTo(left);
+    await viewport.evaluate(el => { el.scrollLeft = 0; });
+    await cell('B2').click();
+    await page.keyboard.type('150');
+    await expect(cell('B2').getByRole('textbox')).toHaveValue('150');
+    await expect(reader.getByRole('textbox', { name: 'Formula bar' })).toHaveValue('150');
+    await reader.getByRole('textbox', { name: 'Edit B2' }).press('Enter');
+    await expect(cell('B5')).toHaveText('280');
+    await expect(rows.nth(2)).toContainText('West');
+    expect(writes).toEqual([{ expectedUpdatedAt: revision, content: { title, sheets: [
+      { name: 'Forecast', cells: { ...cells, B2: { value: 150, number_format: '$#,##0' } } },
+    ] } }]);
   } finally { await close(); }
 });

@@ -71,7 +71,7 @@ defineExpose({focusHeading:()=>heading.value?.focus({preventScroll:true}),get re
  <AcornSplitLayout ref="split" class="chat-workspace" :view="panelOpen ? narrow ? 'companion' : 'split' : 'primary'" primary-label="Conversation" :companion-label="panelLabel" @split-dismiss-request="$event.preventDefault();close()">
   <template #primary><AcornMainWorkArea width="full" inset="none" class="chat-main" variant="shell-navigation" landmark="standalone" main-content-scroll="none" section-navigation-hidden>
    <template #surface-header><AcornSurfaceHeader><div slot="heading" class="chat-heading"><AcornButton variant="ghost" size="sm"><button type="button" aria-label="Open navigation" :aria-expanded="menuOpen" @click="emit('open-navigation',$event.currentTarget as HTMLButtonElement)"><AppIcon name="navigation.menu" data-acorn-button-icon="start" /></button></AcornButton><AcornHeading size="sm"><h1 id="chat-heading" ref="heading" tabindex="-1">Chat</h1></AcornHeading></div><AcornButton slot="actions" variant="ghost" size="sm"><button type="button" aria-label="New conversation" @click="controller.newConversation()">New conversation</button></AcornButton></AcornSurfaceHeader></template>
-   <template #main-content><div class="chat-content"><AcornBox v-if="skillState?.message"><AcornInlineAlert tone="critical" announcement="assertive"><div data-acorn-inline-alert-message>{{skillState.message}}</div></AcornInlineAlert></AcornBox><div ref="target" class="chat-conversation">
+   <template #main-content><div class="chat-content"><AcornBox v-if="skillState?.message"><AcornInlineAlert tone="danger" announcement="assertive"><div data-acorn-inline-alert-message>{{skillState.message}}</div></AcornInlineAlert></AcornBox><div ref="target" class="chat-conversation">
     <Teleport v-if="workflow" :to="workflow.transcript">
       <li v-if="startingSkillConversation" class="acorn-chat-workflow__progress-row" data-centered>
         <div class="chat-loading-status" role="status">
@@ -89,7 +89,7 @@ defineExpose({focusHeading:()=>heading.value?.focus({preventScroll:true}),get re
    <div slot="actions" ref="actions">
      <AcornButton v-if="artifactState.selected && !artifactState.selected.draft && !artifactState.selected.finalized && artifactState.selected.canSave && !artifactState.recovery" variant="primary" size="sm" :loading="artifactState.draftActionBusy"><button type="button" :disabled="artifactState.draftActionBusy" @click="artifactController.finalizeMalformed()">Create</button></AcornButton>
    </div>
-   <AcornBox v-if="state.message && (!session || state.message !== sessionState?.message)"><AcornInlineAlert tone="critical" announcement="assertive"><div data-acorn-inline-alert-message>{{ state.message }}</div></AcornInlineAlert></AcornBox>
+   <AcornBox v-if="state.message && (!session || state.message !== sessionState?.message)"><AcornInlineAlert tone="danger" announcement="assertive"><div data-acorn-inline-alert-message>{{ state.message }}</div></AcornInlineAlert></AcornBox>
    <AcornBox v-if="artifactState.selectionRequest" :class="{'chat-loading-panel':artifactState.loading}">
      <div v-if="artifactState.loading" class="chat-loading-status" role="status">
        <AcornLoadingIndicator />

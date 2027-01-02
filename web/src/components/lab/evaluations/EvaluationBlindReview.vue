@@ -63,7 +63,7 @@ const answer = computed(() => {
 watchEffect(() => { if (current.value) complete.value = false; }, { flush: "sync" });
 </script>
 <template>
-  <AcornMainContent variant="constrained">
+  <AcornMainContent width="constrained">
     <AcornStack>
       <AcornHeading size="xl"><h1 ref="heading" tabindex="-1">Blind review</h1></AcornHeading>
       <AcornButton variant="secondary" size="sm"><button type="button" @click="$emit('close')">{{ source === "human" && reviewed && !current && !run.is_holdout ? 'View judge agreement' : 'Back to run details' }}</button></AcornButton>
@@ -80,7 +80,7 @@ watchEffect(() => { if (current.value) complete.value = false; }, { flush: "sync
       <LoadingStatus v-else-if="!reviewed" message="Loading reviews…" />
       <template v-else-if="!current && source === 'ai'">
         <AcornText v-if="error" role="alert"><p>{{ error }}</p></AcornText>
-        <AcornStack direction="inline" gap="--acorn-space-sm">
+        <AcornStack direction="inline" gap="sm">
           <AcornButton size="sm" variant="secondary"><button type="button" :disabled="saving" @click="finish('holdout')">Reserve reviews for testing</button></AcornButton>
           <AcornButton size="sm"><button type="button" :disabled="saving" @click="finish('development')">Improve judge</button></AcornButton>
         </AcornStack>

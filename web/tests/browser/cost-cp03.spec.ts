@@ -9,13 +9,13 @@ test('local/cost.budget.inspect',async({page})=>{
  const donut = budgetMetrics(page).locator('acorn-chart');
  const slices = () => donut.evaluate(element => (element as ChartElement).value?.data.map(row => ({ amount: row.values.cost, color: row.color })));
  await expect.poll(slices).toEqual([
-  { amount: 80, color: 'var(--acorn-badge-inline-warning-foreground)' }, { amount: 45.5, color: 'var(--acorn-app-border-color)' },
+  { amount: 80, color: 'var(--acorn-warning-fg)' }, { amount: 45.5, color: 'var(--acorn-border)' },
  ]);
  api.records.reporting.primary_budget.recorded_monthly_cost_usd=150;api.records.reporting.primary_budget.recorded_monthly_cost_usd_exact='150';await page.reload();await showCostSection(page,'Monthly cap');await showCostSection(page,'This month');
  await expect(budgetMetrics(page).getByText('119.5%',{exact:true})).toBeVisible();
  await expect(budgetMetrics(page).getByRole('img',{name:'Recorded this month: $150.00',exact:true})).toBeVisible();
  await expect.poll(slices).toEqual([
-  { amount: 125.5, color: 'var(--acorn-badge-inline-danger-foreground)' }, { amount: 0, color: 'var(--acorn-app-border-color)' },
+  { amount: 125.5, color: 'var(--acorn-danger-fg)' }, { amount: 0, color: 'var(--acorn-border)' },
  ]);
 });
 test('local/cost.budget.unavailable',async({page})=>{

@@ -14,12 +14,12 @@ for (const [path, heading] of [['/configuration/agents', 'Agents'], ['/configura
     await page.goto(path);
     await expect(page.getByRole('heading', { name: heading, exact: true, level: 1 })).toBeVisible();
     const content = page.locator('acorn-main-content');
-    await expect(content).toHaveAttribute('variant', 'constrained');
+    await expect(content).toHaveJSProperty('width', 'constrained');
     const wide = await content.evaluate(host => {
       const frame = host.shadowRoot!.querySelector<HTMLElement>('.frame')!;
       return { host: host.getBoundingClientRect().width, frame: frame.getBoundingClientRect().width, padding: parseFloat(getComputedStyle(frame).paddingInlineStart), top: host.getBoundingClientRect().y };
     });
-    expect(wide.host).toBeGreaterThan(1536); expect(wide.frame).toBe(1536); expect(wide.padding).toBe(56);
+    expect(wide.host).toBeGreaterThan(1536); expect(wide.frame).toBe(1536); expect(wide.padding).toBe(48);
     if (heading === 'Agents') await expect(content.locator('acorn-collection')).toBeVisible();
     const header = page.locator('.agents-inner-work > [slot="surface-header"] acorn-surface-header');
     expect((await header.boundingBox())!.width).toBeGreaterThan(wide.frame);

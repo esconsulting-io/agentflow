@@ -192,6 +192,8 @@ test("main-app demo switcher is available expanded, compact and in a short mobil
   const drawer = page.locator("#agents-mobile-navigation");
   const body = drawer.locator("[data-acorn-drawer-body]");
   const fade = drawer.locator("header > acorn-surface-header [data-acorn-header-fade]");
+  await expect(drawer).toHaveCSS("transform", "none");
+  await expect.poll(() => body.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
   await expect(fade).toHaveCount(0);
   await body.evaluate(element => { element.scrollTop = 80; });
   await expect(fade).toBeVisible();

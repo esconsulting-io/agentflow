@@ -90,6 +90,6 @@ function decideRemove(event:CustomEvent<ConfirmationDialogActionDetail>) {
   </section>
  </AcornConfirmationDialog></Teleport>
 </template>
-<style scoped>.kb-files-controls{display:contents}.kb-files-table{min-inline-size:720px}.kb-file-name{inline-size:38%}.kb-file-kb{inline-size:22%}.kb-file-type,.kb-file-updated{inline-size:20%}.kb-file-delete-actions{display:flex;justify-content:flex-end;gap:var(--acorn-space-sm)}
+<style scoped>.kb-files-controls{display:contents}.kb-files-table{min-inline-size:720px}.kb-file-name{inline-size:38%}.kb-file-kb{inline-size:22%}.kb-file-type,.kb-file-updated{inline-size:20%}.kb-file-delete-actions{display:flex;justify-content:flex-end;gap:var(--acorn-space-2)}
 .kb-files-table[data-responsive-table-measuring] th[scope="row"] { min-inline-size: 11rem; }
 </style>

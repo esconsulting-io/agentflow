@@ -44,6 +44,6 @@ const qualityReport = computed(() => {
 .analytics-feedback-metrics {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
-  gap: var(--acorn-space-md);
+  gap: var(--acorn-space-4);
 }
 </style>

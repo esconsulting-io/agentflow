@@ -182,7 +182,7 @@ onBeforeUnmount(() => {
         <input type="text" readonly value="None">
       </AcornFormField>
     </AcornInput>
-    <AcornInlineAlert v-else-if="read === 'error'" tone="critical" announcement="assertive">
+    <AcornInlineAlert v-else-if="read === 'error'" tone="danger" announcement="assertive">
       <div data-acorn-inline-alert-message><p>Couldn’t load child agents.</p></div>
       <div data-acorn-inline-alert-actions>
         <AcornButton variant="secondary" size="sm"><button type="button" @click="retry">Retry child agents</button></AcornButton>
@@ -194,7 +194,7 @@ onBeforeUnmount(() => {
     </div>
     <AcornText v-if="current.pending && !pickerOpen" size="sm" role="status"><p>{{ pendingMessage }}</p></AcornText>
     <div v-if="current.error" ref="alert" tabindex="-1">
-      <AcornInlineAlert :key="current.error" :tone="current.unknown ? 'warning' : 'critical'" announcement="assertive">
+      <AcornInlineAlert :key="current.error" :tone="current.unknown ? 'warning' : 'danger'" announcement="assertive">
         <div data-acorn-inline-alert-message><p>{{ current.error }}</p></div>
         <div v-if="current.unknown" data-acorn-inline-alert-actions>
           <AcornButton variant="secondary" size="sm">
@@ -207,5 +207,5 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.child-loading { display: flex; flex-wrap: wrap; align-items: center; gap: var(--acorn-space-sm); }
+.child-loading { display: flex; flex-wrap: wrap; align-items: center; gap: var(--acorn-space-2); }
 </style>

@@ -9,11 +9,12 @@ FROM --platform=$BUILDPLATFORM node:24.22.3-slim@sha256:873f586f3794f52281bd039b
 WORKDIR /app
 RUN corepack enable pnpm
 COPY package.json pnpm-lock.yaml .npmrc ./
+COPY patches/ ./patches/
 # Every package, Acorn included, comes from the public npm registry, so the install needs no credentials. Package
-# scripts never run here.
+# lifecycle scripts are disabled. Compile Workspace explicitly once its source is in the image.
 RUN pnpm install --frozen-lockfile --ignore-scripts
 COPY . .
-RUN node scripts/ci/acorn-release.mjs --lockfile && pnpm build:node
+RUN node scripts/ci/acorn-release.mjs --lockfile && pnpm build:integration && pnpm build:node
 
 FROM node:24.22.3-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5
 

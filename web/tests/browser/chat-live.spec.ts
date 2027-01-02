@@ -156,14 +156,14 @@ test('saved SDK tool calls open under the agent title while the reply stays visi
  const tool = turn.locator('acorn-tool-call-reader');
  await expect(answer).toBeVisible({ timeout: 15_000 });
  const chat = page.locator('.acorn-chat-workflow--workspace:visible');
- await expect(chat).toHaveCSS('background-color', 'rgb(252, 252, 252)');
+ await expect(chat).toHaveCSS('background-color', 'rgb(248, 249, 250)');
  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
- await expect(chat).toHaveCSS('background-color', 'rgb(25, 25, 26)');
+ await expect(chat).toHaveCSS('background-color', 'rgb(30, 30, 33)');
  await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
- await expect(chat).toHaveCSS('background-color', 'rgb(252, 252, 252)');
+ await expect(chat).toHaveCSS('background-color', 'rgb(248, 249, 250)');
  await expect(chat.locator('.acorn-chat-workflow__composer-frame')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
- await expect(chat.locator('[data-acorn-message-bubble]')).toHaveCSS('background-color', 'rgb(243, 244, 246)');
- await expect(answer).toHaveCSS('color', 'rgb(31, 41, 55)');
+ await expect(chat.locator('[data-acorn-message-bubble]')).toHaveCSS('background-color', 'rgb(241, 243, 245)');
+ await expect(answer).toHaveCSS('color', 'rgb(17, 24, 39)');
  await expect(chat.getByText('Check the project notes', { exact: true })).toHaveCSS('font-size', '14px');
  await expect(answer).toHaveCSS('font-size', '14px');
  const markdown = turn.locator('acorn-markdown');
@@ -858,7 +858,7 @@ test('Chat selects a workspace specialist by display name and sends to its saved
 test('Chat keeps the agent name visible until the composer controls would wrap', async ({ context, page }) => {
  const wire = sdkChatApi();
  const root = wire.base.core.roots[0]!;
- const longName = 'Artifact Author Agent for Project Reports';
+ const longName = 'Project Report Author Agent';
  Object.assign(root, { display_name: longName, llm_config: { model: 'reasoning-model' } });
  wire.base.core.roots.push({
   ...root, id: '90000000-0000-4000-8000-000000000009', name: 'ResearchAgent', display_name: 'Research', can_be_chat_root: true,
@@ -881,7 +881,7 @@ test('Chat keeps the agent name visible until the composer controls would wrap',
  await expect(pickers).toHaveCSS('column-gap', '4px');
  for (const trigger of [agent, model]) {
   await expect(trigger).toHaveCSS('padding', '0px 8px');
-  await expect(trigger).toHaveCSS('min-block-size', '28px');
+  await expect(trigger).toHaveCSS('min-block-size', '32px');
   await expect(trigger).toHaveCSS('border-width', '0px');
   await expect(trigger).toHaveCSS('box-shadow', 'none');
  }

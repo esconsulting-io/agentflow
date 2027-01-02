@@ -5869,6 +5869,16 @@ export const routedViews = {
             scope: 'tenant',
           },
         },
+        'brand-library-form': {
+          name: 'Brand library',
+          kind: 'form',
+          files: ['src/components/context/BrandMedia.vue'],
+          facts: { task: 'edit', saves: 'itself', scope: 'tenant' },
+          modes: {
+            upload: { name: 'Upload brand imagery', facts: { entry: 'file-picker' } },
+            remove: { name: 'Remove a brand image', facts: { entry: 'inline-confirmation' } },
+          },
+        },
         'brand-profile-form': {
           name: 'Brand profile',
           kind: 'form',
@@ -5969,6 +5979,33 @@ export const routedViews = {
             denied: { name: 'Refuse unavailable tenant access', facts: { displays: 'access-denied', grants: 'unchanged' } },
           },
         },
+        'chat-goal-details': {
+          name: 'Goal details', kind: 'dialog',
+          files: ['integration/src/components/chat/ChatGoalDialog.vue'],
+          facts: { edits: 'read-only', task: 'inspect-conversation-goal' },
+          modes: {
+            read: { name: 'Read the objective and criteria', facts: { displays: 'goal-details' } },
+            failure: { name: 'Handle unavailable goal details', facts: { displays: 'read-error' } },
+          },
+        },
+        'chat-invitation-draft': {
+          name: 'Invitation draft', kind: 'form',
+          files: ['src/artifacts/InvitationDraft.vue'],
+          facts: { placement: 'inline', edits: 'invitation', saves: 'itself' },
+          modes: {
+            edit: { name: 'Edit an invitation draft', facts: { submit: 'save-draft' } },
+            failure: { name: 'Recover after a save failure', facts: { draft: 'preserved' } },
+          },
+        },
+        'chat-work-item-draft': {
+          name: 'Work item draft', kind: 'form',
+          files: ['src/artifacts/WorkItemDraft.vue'],
+          facts: { placement: 'inline', edits: 'work-item', saves: 'itself' },
+          modes: {
+            edit: { name: 'Edit a work item draft', facts: { submit: 'save-draft' } },
+            failure: { name: 'Recover after a save failure', facts: { draft: 'preserved' } },
+          },
+        },
         'chat-recommendations': {
           name: 'Recommendations', kind: 'collection',
           files: ['src/artifacts/Recommendations.vue', 'src/artifacts/renderers.ts'],
@@ -6016,18 +6053,19 @@ export const routedViews = {
         'chat-entity-brief': {
           name: 'Account or opportunity brief',
           kind: 'table',
-          files: ['src/artifacts/ReferenceTable.vue', 'src/artifacts/renderers.ts'],
-          facts: { task: 'review-evidence' },
+          files: ['src/artifacts/shared-renderers.ts', 'src/artifacts/renderers.ts'],
+          facts: { task: 'review-evidence', searchFrom: '9' },
           modes: {
             saved: { name: 'Read indicators and evidence', facts: { displays: 'indicator-value-source' } },
+            citation: { name: 'Open linked evidence', facts: { destination: 'new-tab' } },
             search: { name: 'Search evidence', facts: { filters: 'indicator-value-source' } },
           },
         },
         'chat-data-dictionary': {
           name: 'Data dictionary',
           kind: 'table',
-          files: ['src/artifacts/ReferenceTable.vue', 'src/artifacts/renderers.ts'],
-          facts: { task: 'read-field-definitions' },
+          files: ['src/artifacts/shared-renderers.ts', 'src/artifacts/renderers.ts'],
+          facts: { task: 'read-field-definitions', searchFrom: '9', compact: 'type-below-field' },
           modes: {
             saved: { name: 'Read fields and definitions', facts: { displays: 'field-type-and-definition' } },
             search: { name: 'Search fields', facts: { filters: 'name-type-definition' } },
@@ -6084,7 +6122,7 @@ export const routedViews = {
           name: 'Chat artifact companion', kind: 'panel',
           parent: 'chat-conversation-timeline',
           files: ['src/components/chat/ChatWorkspace.vue', 'src/components/chat/ChatSurface.vue', 'src/components/chat/LiveChatSurface.vue',
-            'src/lib/live-chat-workspace-view.ts', 'src/artifacts/ResourceDraft.vue'],
+            'src/lib/live-chat-workspace-view.ts', 'src/artifacts/ResourceDraft.vue', 'src/artifacts/PresentationDeck.vue'],
           facts: { task: 'review-artifact', opens: 'artifact-result' },
           modes: {
             'agent-draft': { name: 'Review and edit an agent definition', facts: { displays: 'agent-settings-and-resources', saves: 'reviewed-revision' } },
@@ -6093,6 +6131,18 @@ export const routedViews = {
             split: { name: 'Read an artifact beside the conversation', facts: { layout: 'split' } },
             expanded: { name: 'Widen an artifact beside the conversation', facts: { layout: 'wide-split' } },
             compact: { name: 'Read an artifact in the full work area', facts: { layout: 'companion-only' } },
+          },
+        },
+        'chat-presentation': {
+          name: 'Presentation viewer', kind: 'panel',
+          parent: 'chat-artifact-companion',
+          files: ['src/artifacts/PresentationDeck.vue'],
+          facts: { task: 'review-presentation' },
+          modes: {
+            deck: { name: 'Review a presentation', facts: { displays: 'slides-and-optional-speaker-notes', exports: 'pptx' } },
+            'deck-slides': { name: 'Navigate slides', facts: { navigation: 'thumbnails-arrows-slide-number-and-zoom' } },
+            'deck-all': { name: 'Scroll all slides', facts: { layout: 'continuous-with-page-breaks' } },
+            present: { name: 'Present slides full screen', facts: { hides: 'speaker-notes' } },
           },
         },
         'chat-mention-picker': {
@@ -6427,7 +6477,7 @@ export const routedViews = {
         },
         'chat-rename-dialog': {
     name: 'Rename conversation', kind: 'dialog',
-    files: ['src/components/chat/LiveChatSurface.vue', 'src/components/CreateDialog.vue'],
+    files: ['integration/src/components/chat/LiveChatSurface.vue', 'integration/src/components/CreateDialog.vue'],
     facts: { dialogPurpose: 'edit', edits: 'conversation-title', saves: 'sdk-conversation-title' },
     modes: {
         edit: { name: 'Edit the conversation name', facts: { requires: 'nonblank-title', dismissal: 'header-close-or-escape', discard: 'confirm-edits' } },

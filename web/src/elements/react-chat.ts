@@ -3,7 +3,7 @@ import {
   type ComponentType, type ReactPortal, type Ref,
 } from "react";
 import { createPortal } from "react-dom";
-import type { ChatArtifactRendererContext } from "@es-agentflow/acorn-ui-agentflow/conversation";
+import type { ChatArtifactRendererContext } from "../../integration/dist/conversation.js";
 import { domArtifactRenderer, registerChat, type AgentFlowChatElement, type ChatOptions } from "./chat";
 export type { AgentFlowChatElement, ChatOptions } from "./chat";
 

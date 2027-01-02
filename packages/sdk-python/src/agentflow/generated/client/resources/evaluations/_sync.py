@@ -12,10 +12,6 @@ from typing import Literal
 from agentflow.generated import models
 
 from ..._operations import (
-    OPERATION_309,
-    OPERATION_310,
-    OPERATION_311,
-    OPERATION_312,
     OPERATION_313,
     OPERATION_314,
     OPERATION_315,
@@ -29,10 +25,10 @@ from ..._operations import (
     OPERATION_323,
     OPERATION_324,
     OPERATION_325,
+    OPERATION_326,
     OPERATION_327,
     OPERATION_328,
     OPERATION_329,
-    OPERATION_330,
     OPERATION_331,
     OPERATION_332,
     OPERATION_333,
@@ -47,6 +43,10 @@ from ..._operations import (
     OPERATION_342,
     OPERATION_343,
     OPERATION_344,
+    OPERATION_345,
+    OPERATION_346,
+    OPERATION_347,
+    OPERATION_348,
 )
 from ..._runtime.client.client import ClientCore
 from ...options import UNSET, RequestOptions
@@ -126,7 +126,7 @@ class EvaluationsResource:
         Call GET /api/v1/evals.
         """
         return self._core.execute(
-            OPERATION_309,
+            OPERATION_313,
             (limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -142,7 +142,7 @@ class EvaluationsResource:
         Call GET /api/v1/evals/environments.
         """
         return self._core.execute(
-            OPERATION_310,
+            OPERATION_314,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -158,7 +158,7 @@ class EvaluationsResource:
         Call GET /api/v1/evals/monthly-budget.
         """
         return self._core.execute(
-            OPERATION_311,
+            OPERATION_315,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -177,7 +177,7 @@ class EvaluationsResource:
         Call GET /api/v1/evals/question-sets.
         """
         return self._core.execute(
-            OPERATION_312,
+            OPERATION_316,
             (limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -196,7 +196,7 @@ class EvaluationsResource:
         Call POST /api/v1/evals/question-sets.
         """
         return self._core.execute(
-            OPERATION_313,
+            OPERATION_317,
             (Idempotency_Key,),
             body=body,
             media_type=media_type,
@@ -216,7 +216,7 @@ class EvaluationsResource:
         Call GET /api/v1/evals/question-sets/page.
         """
         return self._core.execute(
-            OPERATION_314,
+            OPERATION_318,
             (limit, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -232,7 +232,7 @@ class EvaluationsResource:
         Call DELETE /api/v1/evals/question-sets/{question_set_id}.
         """
         return self._core.execute(
-            OPERATION_315,
+            OPERATION_319,
             (question_set_id,),
             options=options,
         ).data
@@ -248,7 +248,7 @@ class EvaluationsResource:
         Call GET /api/v1/evals/question-sets/{question_set_id}.
         """
         return self._core.execute(
-            OPERATION_316,
+            OPERATION_320,
             (question_set_id,),
             options=options,
             response_media_type=response_media_type,
@@ -267,7 +267,7 @@ class EvaluationsResource:
         Call PUT /api/v1/evals/question-sets/{question_set_id}.
         """
         return self._core.execute(
-            OPERATION_317,
+            OPERATION_321,
             (question_set_id,),
             body=body,
             media_type=media_type,
@@ -289,7 +289,7 @@ class EvaluationsResource:
         Call PUT /api/v1/evals/question-sets/{question_set_id}/questions/{item_id}.
         """
         return self._core.execute(
-            OPERATION_318,
+            OPERATION_322,
             (question_set_id, item_id),
             body=body,
             media_type=media_type,
@@ -308,7 +308,7 @@ class EvaluationsResource:
         Call GET /api/v1/evals/requests/{idempotency_key}.
         """
         return self._core.execute(
-            OPERATION_319,
+            OPERATION_323,
             (idempotency_key,),
             options=options,
             response_media_type=response_media_type,
@@ -325,7 +325,7 @@ class EvaluationsResource:
         Call POST /api/v1/evals/requests/{idempotency_key}/cancel.
         """
         return self._core.execute(
-            OPERATION_320,
+            OPERATION_324,
             (idempotency_key,),
             options=options,
             response_media_type=response_media_type,
@@ -344,7 +344,7 @@ class EvaluationsResource:
         Call GET /api/v1/evals/runs.
         """
         return self._core.execute(
-            OPERATION_321,
+            OPERATION_325,
             (limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -363,7 +363,7 @@ class EvaluationsResource:
         Call POST /api/v1/evals/runs.
         """
         return self._core.execute(
-            OPERATION_322,
+            OPERATION_326,
             (Idempotency_Key,),
             body=body,
             media_type=media_type,
@@ -383,7 +383,7 @@ class EvaluationsResource:
         Call GET /api/v1/evals/runs/page.
         """
         return self._core.execute(
-            OPERATION_323,
+            OPERATION_327,
             (limit, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -401,7 +401,7 @@ class EvaluationsResource:
         Call POST /api/v1/evals/runs/preflight.
         """
         return self._core.execute(
-            OPERATION_324,
+            OPERATION_328,
             (),
             body=body,
             media_type=media_type,
@@ -420,7 +420,7 @@ class EvaluationsResource:
         Call GET /api/v1/evals/runs/{run_id}.
         """
         return self._core.execute(
-            OPERATION_325,
+            OPERATION_329,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -437,7 +437,7 @@ class EvaluationsResource:
         Call POST /api/v1/evals/runs/{run_id}/cancel.
         """
         return self._core.execute(
-            OPERATION_327,
+            OPERATION_331,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -458,7 +458,7 @@ class EvaluationsResource:
         Call POST /api/v1/evals/runs/{run_id}/candidate-attempts/{attempt_id}/rerun.
         """
         return self._core.execute(
-            OPERATION_328,
+            OPERATION_332,
             (run_id, attempt_id, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -480,7 +480,7 @@ class EvaluationsResource:
         Call POST /api/v1/evals/runs/{run_id}/configurations/{candidate_position}/adopt.
         """
         return self._core.execute(
-            OPERATION_329,
+            OPERATION_333,
             (run_id, candidate_position),
             body=body,
             media_type=media_type,
@@ -502,7 +502,7 @@ class EvaluationsResource:
         Call POST /api/v1/evals/runs/{run_id}/configurations/{candidate_position}/apply.
         """
         return self._core.execute(
-            OPERATION_330,
+            OPERATION_334,
             (run_id, candidate_position),
             body=body,
             media_type=media_type,
@@ -525,7 +525,7 @@ class EvaluationsResource:
         Call POST /api/v1/evals/runs/{run_id}/configurations/{candidate_position}/validate.
         """
         return self._core.execute(
-            OPERATION_331,
+            OPERATION_335,
             (run_id, candidate_position, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -547,7 +547,7 @@ class EvaluationsResource:
         Call PUT /api/v1/evals/runs/{run_id}/judge-attempts/{attempt_id}/review.
         """
         return self._core.execute(
-            OPERATION_332,
+            OPERATION_336,
             (run_id, attempt_id),
             body=body,
             media_type=media_type,
@@ -568,7 +568,7 @@ class EvaluationsResource:
         Call POST /api/v1/evals/runs/{run_id}/judge-attempts/{judge_attempt_id}/rerun.
         """
         return self._core.execute(
-            OPERATION_333,
+            OPERATION_337,
             (run_id, judge_attempt_id, Idempotency_Key),
             options=options,
             response_media_type=response_media_type,
@@ -585,7 +585,7 @@ class EvaluationsResource:
         Call GET /api/v1/evals/runs/{run_id}/judge-calibration.
         """
         return self._core.execute(
-            OPERATION_334,
+            OPERATION_338,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -602,7 +602,7 @@ class EvaluationsResource:
         Call POST /api/v1/evals/runs/{run_id}/judge-holdout.
         """
         return self._core.execute(
-            OPERATION_335,
+            OPERATION_339,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -619,7 +619,7 @@ class EvaluationsResource:
         Call GET /api/v1/evals/runs/{run_id}/judge-reviews.
         """
         return self._core.execute(
-            OPERATION_336,
+            OPERATION_340,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -640,7 +640,7 @@ class EvaluationsResource:
         Call POST /api/v1/evals/runs/{run_id}/questions/{question_id}/rerun.
         """
         return self._core.execute(
-            OPERATION_337,
+            OPERATION_341,
             (run_id, question_id, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -662,7 +662,7 @@ class EvaluationsResource:
         Call POST /api/v1/evals/runs/{run_id}/rejudge.
         """
         return self._core.execute(
-            OPERATION_338,
+            OPERATION_342,
             (run_id, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -683,7 +683,7 @@ class EvaluationsResource:
         Call POST /api/v1/evals/runs/{run_id}/rejudge/preflight.
         """
         return self._core.execute(
-            OPERATION_339,
+            OPERATION_343,
             (run_id,),
             body=body,
             media_type=media_type,
@@ -702,7 +702,7 @@ class EvaluationsResource:
         Call GET /api/v1/evals/runs/{run_id}/report.
         """
         return self._core.execute(
-            OPERATION_340,
+            OPERATION_344,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -722,7 +722,7 @@ class EvaluationsResource:
         Call POST /api/v1/evals/runs/{run_id}/rerun-failed.
         """
         return self._core.execute(
-            OPERATION_341,
+            OPERATION_345,
             (run_id, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -743,7 +743,7 @@ class EvaluationsResource:
         Call POST /api/v1/evals/runs/{run_id}/rerun-failed/preflight.
         """
         return self._core.execute(
-            OPERATION_342,
+            OPERATION_346,
             (run_id,),
             body=body,
             media_type=media_type,
@@ -764,7 +764,7 @@ class EvaluationsResource:
         Call POST /api/v1/evals/runs/{run_id}/review-set.
         """
         return self._core.execute(
-            OPERATION_343,
+            OPERATION_347,
             (run_id,),
             body=body,
             media_type=media_type,
@@ -785,7 +785,7 @@ class EvaluationsResource:
         Call POST /api/v1/evals/{agent_id}/chat.
         """
         return self._core.execute(
-            OPERATION_344,
+            OPERATION_348,
             (agent_id,),
             body=body,
             media_type=media_type,
@@ -815,7 +815,7 @@ class EvaluationsWithResponse:
         Call GET /api/v1/evals.
         """
         return self._core.execute(
-            OPERATION_309,
+            OPERATION_313,
             (limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -831,7 +831,7 @@ class EvaluationsWithResponse:
         Call GET /api/v1/evals/environments.
         """
         return self._core.execute(
-            OPERATION_310,
+            OPERATION_314,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -847,7 +847,7 @@ class EvaluationsWithResponse:
         Call GET /api/v1/evals/monthly-budget.
         """
         return self._core.execute(
-            OPERATION_311,
+            OPERATION_315,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -866,7 +866,7 @@ class EvaluationsWithResponse:
         Call GET /api/v1/evals/question-sets.
         """
         return self._core.execute(
-            OPERATION_312,
+            OPERATION_316,
             (limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -885,7 +885,7 @@ class EvaluationsWithResponse:
         Call POST /api/v1/evals/question-sets.
         """
         return self._core.execute(
-            OPERATION_313,
+            OPERATION_317,
             (Idempotency_Key,),
             body=body,
             media_type=media_type,
@@ -905,7 +905,7 @@ class EvaluationsWithResponse:
         Call GET /api/v1/evals/question-sets/page.
         """
         return self._core.execute(
-            OPERATION_314,
+            OPERATION_318,
             (limit, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -923,7 +923,7 @@ class EvaluationsWithResponse:
         Call DELETE /api/v1/evals/question-sets/{question_set_id}.
         """
         return self._core.execute(
-            OPERATION_315,
+            OPERATION_319,
             (question_set_id,),
             options=options,
         )
@@ -941,7 +941,7 @@ class EvaluationsWithResponse:
         Call GET /api/v1/evals/question-sets/{question_set_id}.
         """
         return self._core.execute(
-            OPERATION_316,
+            OPERATION_320,
             (question_set_id,),
             options=options,
             response_media_type=response_media_type,
@@ -962,7 +962,7 @@ class EvaluationsWithResponse:
         Call PUT /api/v1/evals/question-sets/{question_set_id}.
         """
         return self._core.execute(
-            OPERATION_317,
+            OPERATION_321,
             (question_set_id,),
             body=body,
             media_type=media_type,
@@ -986,7 +986,7 @@ class EvaluationsWithResponse:
         Call PUT /api/v1/evals/question-sets/{question_set_id}/questions/{item_id}.
         """
         return self._core.execute(
-            OPERATION_318,
+            OPERATION_322,
             (question_set_id, item_id),
             body=body,
             media_type=media_type,
@@ -1005,7 +1005,7 @@ class EvaluationsWithResponse:
         Call GET /api/v1/evals/requests/{idempotency_key}.
         """
         return self._core.execute(
-            OPERATION_319,
+            OPERATION_323,
             (idempotency_key,),
             options=options,
             response_media_type=response_media_type,
@@ -1024,7 +1024,7 @@ class EvaluationsWithResponse:
         Call POST /api/v1/evals/requests/{idempotency_key}/cancel.
         """
         return self._core.execute(
-            OPERATION_320,
+            OPERATION_324,
             (idempotency_key,),
             options=options,
             response_media_type=response_media_type,
@@ -1043,7 +1043,7 @@ class EvaluationsWithResponse:
         Call GET /api/v1/evals/runs.
         """
         return self._core.execute(
-            OPERATION_321,
+            OPERATION_325,
             (limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -1062,7 +1062,7 @@ class EvaluationsWithResponse:
         Call POST /api/v1/evals/runs.
         """
         return self._core.execute(
-            OPERATION_322,
+            OPERATION_326,
             (Idempotency_Key,),
             body=body,
             media_type=media_type,
@@ -1082,7 +1082,7 @@ class EvaluationsWithResponse:
         Call GET /api/v1/evals/runs/page.
         """
         return self._core.execute(
-            OPERATION_323,
+            OPERATION_327,
             (limit, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -1100,7 +1100,7 @@ class EvaluationsWithResponse:
         Call POST /api/v1/evals/runs/preflight.
         """
         return self._core.execute(
-            OPERATION_324,
+            OPERATION_328,
             (),
             body=body,
             media_type=media_type,
@@ -1119,7 +1119,7 @@ class EvaluationsWithResponse:
         Call GET /api/v1/evals/runs/{run_id}.
         """
         return self._core.execute(
-            OPERATION_325,
+            OPERATION_329,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1136,7 +1136,7 @@ class EvaluationsWithResponse:
         Call POST /api/v1/evals/runs/{run_id}/cancel.
         """
         return self._core.execute(
-            OPERATION_327,
+            OPERATION_331,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1159,7 +1159,7 @@ class EvaluationsWithResponse:
         Call POST /api/v1/evals/runs/{run_id}/candidate-attempts/{attempt_id}/rerun.
         """
         return self._core.execute(
-            OPERATION_328,
+            OPERATION_332,
             (run_id, attempt_id, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -1183,7 +1183,7 @@ class EvaluationsWithResponse:
         Call POST /api/v1/evals/runs/{run_id}/configurations/{candidate_position}/adopt.
         """
         return self._core.execute(
-            OPERATION_329,
+            OPERATION_333,
             (run_id, candidate_position),
             body=body,
             media_type=media_type,
@@ -1207,7 +1207,7 @@ class EvaluationsWithResponse:
         Call POST /api/v1/evals/runs/{run_id}/configurations/{candidate_position}/apply.
         """
         return self._core.execute(
-            OPERATION_330,
+            OPERATION_334,
             (run_id, candidate_position),
             body=body,
             media_type=media_type,
@@ -1232,7 +1232,7 @@ class EvaluationsWithResponse:
         Call POST /api/v1/evals/runs/{run_id}/configurations/{candidate_position}/validate.
         """
         return self._core.execute(
-            OPERATION_331,
+            OPERATION_335,
             (run_id, candidate_position, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -1256,7 +1256,7 @@ class EvaluationsWithResponse:
         Call PUT /api/v1/evals/runs/{run_id}/judge-attempts/{attempt_id}/review.
         """
         return self._core.execute(
-            OPERATION_332,
+            OPERATION_336,
             (run_id, attempt_id),
             body=body,
             media_type=media_type,
@@ -1279,7 +1279,7 @@ class EvaluationsWithResponse:
         Call POST /api/v1/evals/runs/{run_id}/judge-attempts/{judge_attempt_id}/rerun.
         """
         return self._core.execute(
-            OPERATION_333,
+            OPERATION_337,
             (run_id, judge_attempt_id, Idempotency_Key),
             options=options,
             response_media_type=response_media_type,
@@ -1296,7 +1296,7 @@ class EvaluationsWithResponse:
         Call GET /api/v1/evals/runs/{run_id}/judge-calibration.
         """
         return self._core.execute(
-            OPERATION_334,
+            OPERATION_338,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1313,7 +1313,7 @@ class EvaluationsWithResponse:
         Call POST /api/v1/evals/runs/{run_id}/judge-holdout.
         """
         return self._core.execute(
-            OPERATION_335,
+            OPERATION_339,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1330,7 +1330,7 @@ class EvaluationsWithResponse:
         Call GET /api/v1/evals/runs/{run_id}/judge-reviews.
         """
         return self._core.execute(
-            OPERATION_336,
+            OPERATION_340,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1353,7 +1353,7 @@ class EvaluationsWithResponse:
         Call POST /api/v1/evals/runs/{run_id}/questions/{question_id}/rerun.
         """
         return self._core.execute(
-            OPERATION_337,
+            OPERATION_341,
             (run_id, question_id, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -1375,7 +1375,7 @@ class EvaluationsWithResponse:
         Call POST /api/v1/evals/runs/{run_id}/rejudge.
         """
         return self._core.execute(
-            OPERATION_338,
+            OPERATION_342,
             (run_id, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -1398,7 +1398,7 @@ class EvaluationsWithResponse:
         Call POST /api/v1/evals/runs/{run_id}/rejudge/preflight.
         """
         return self._core.execute(
-            OPERATION_339,
+            OPERATION_343,
             (run_id,),
             body=body,
             media_type=media_type,
@@ -1417,7 +1417,7 @@ class EvaluationsWithResponse:
         Call GET /api/v1/evals/runs/{run_id}/report.
         """
         return self._core.execute(
-            OPERATION_340,
+            OPERATION_344,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1439,7 +1439,7 @@ class EvaluationsWithResponse:
         Call POST /api/v1/evals/runs/{run_id}/rerun-failed.
         """
         return self._core.execute(
-            OPERATION_341,
+            OPERATION_345,
             (run_id, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -1462,7 +1462,7 @@ class EvaluationsWithResponse:
         Call POST /api/v1/evals/runs/{run_id}/rerun-failed/preflight.
         """
         return self._core.execute(
-            OPERATION_342,
+            OPERATION_346,
             (run_id,),
             body=body,
             media_type=media_type,
@@ -1483,7 +1483,7 @@ class EvaluationsWithResponse:
         Call POST /api/v1/evals/runs/{run_id}/review-set.
         """
         return self._core.execute(
-            OPERATION_343,
+            OPERATION_347,
             (run_id,),
             body=body,
             media_type=media_type,
@@ -1504,7 +1504,7 @@ class EvaluationsWithResponse:
         Call POST /api/v1/evals/{agent_id}/chat.
         """
         return self._core.execute(
-            OPERATION_344,
+            OPERATION_348,
             (agent_id,),
             body=body,
             media_type=media_type,
@@ -1534,7 +1534,7 @@ class EvaluationsWithRawResponse:
         Call GET /api/v1/evals.
         """
         return self._core.execute_raw(
-            OPERATION_309,
+            OPERATION_313,
             (limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -1550,7 +1550,7 @@ class EvaluationsWithRawResponse:
         Call GET /api/v1/evals/environments.
         """
         return self._core.execute_raw(
-            OPERATION_310,
+            OPERATION_314,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -1566,7 +1566,7 @@ class EvaluationsWithRawResponse:
         Call GET /api/v1/evals/monthly-budget.
         """
         return self._core.execute_raw(
-            OPERATION_311,
+            OPERATION_315,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -1585,7 +1585,7 @@ class EvaluationsWithRawResponse:
         Call GET /api/v1/evals/question-sets.
         """
         return self._core.execute_raw(
-            OPERATION_312,
+            OPERATION_316,
             (limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -1604,7 +1604,7 @@ class EvaluationsWithRawResponse:
         Call POST /api/v1/evals/question-sets.
         """
         return self._core.execute_raw(
-            OPERATION_313,
+            OPERATION_317,
             (Idempotency_Key,),
             body=body,
             media_type=media_type,
@@ -1624,7 +1624,7 @@ class EvaluationsWithRawResponse:
         Call GET /api/v1/evals/question-sets/page.
         """
         return self._core.execute_raw(
-            OPERATION_314,
+            OPERATION_318,
             (limit, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -1640,7 +1640,7 @@ class EvaluationsWithRawResponse:
         Call DELETE /api/v1/evals/question-sets/{question_set_id}.
         """
         return self._core.execute_raw(
-            OPERATION_315,
+            OPERATION_319,
             (question_set_id,),
             options=options,
         )
@@ -1656,7 +1656,7 @@ class EvaluationsWithRawResponse:
         Call GET /api/v1/evals/question-sets/{question_set_id}.
         """
         return self._core.execute_raw(
-            OPERATION_316,
+            OPERATION_320,
             (question_set_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1675,7 +1675,7 @@ class EvaluationsWithRawResponse:
         Call PUT /api/v1/evals/question-sets/{question_set_id}.
         """
         return self._core.execute_raw(
-            OPERATION_317,
+            OPERATION_321,
             (question_set_id,),
             body=body,
             media_type=media_type,
@@ -1697,7 +1697,7 @@ class EvaluationsWithRawResponse:
         Call PUT /api/v1/evals/question-sets/{question_set_id}/questions/{item_id}.
         """
         return self._core.execute_raw(
-            OPERATION_318,
+            OPERATION_322,
             (question_set_id, item_id),
             body=body,
             media_type=media_type,
@@ -1716,7 +1716,7 @@ class EvaluationsWithRawResponse:
         Call GET /api/v1/evals/requests/{idempotency_key}.
         """
         return self._core.execute_raw(
-            OPERATION_319,
+            OPERATION_323,
             (idempotency_key,),
             options=options,
             response_media_type=response_media_type,
@@ -1733,7 +1733,7 @@ class EvaluationsWithRawResponse:
         Call POST /api/v1/evals/requests/{idempotency_key}/cancel.
         """
         return self._core.execute_raw(
-            OPERATION_320,
+            OPERATION_324,
             (idempotency_key,),
             options=options,
             response_media_type=response_media_type,
@@ -1752,7 +1752,7 @@ class EvaluationsWithRawResponse:
         Call GET /api/v1/evals/runs.
         """
         return self._core.execute_raw(
-            OPERATION_321,
+            OPERATION_325,
             (limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -1771,7 +1771,7 @@ class EvaluationsWithRawResponse:
         Call POST /api/v1/evals/runs.
         """
         return self._core.execute_raw(
-            OPERATION_322,
+            OPERATION_326,
             (Idempotency_Key,),
             body=body,
             media_type=media_type,
@@ -1791,7 +1791,7 @@ class EvaluationsWithRawResponse:
         Call GET /api/v1/evals/runs/page.
         """
         return self._core.execute_raw(
-            OPERATION_323,
+            OPERATION_327,
             (limit, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -1809,7 +1809,7 @@ class EvaluationsWithRawResponse:
         Call POST /api/v1/evals/runs/preflight.
         """
         return self._core.execute_raw(
-            OPERATION_324,
+            OPERATION_328,
             (),
             body=body,
             media_type=media_type,
@@ -1828,7 +1828,7 @@ class EvaluationsWithRawResponse:
         Call GET /api/v1/evals/runs/{run_id}.
         """
         return self._core.execute_raw(
-            OPERATION_325,
+            OPERATION_329,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1845,7 +1845,7 @@ class EvaluationsWithRawResponse:
         Call POST /api/v1/evals/runs/{run_id}/cancel.
         """
         return self._core.execute_raw(
-            OPERATION_327,
+            OPERATION_331,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1866,7 +1866,7 @@ class EvaluationsWithRawResponse:
         Call POST /api/v1/evals/runs/{run_id}/candidate-attempts/{attempt_id}/rerun.
         """
         return self._core.execute_raw(
-            OPERATION_328,
+            OPERATION_332,
             (run_id, attempt_id, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -1888,7 +1888,7 @@ class EvaluationsWithRawResponse:
         Call POST /api/v1/evals/runs/{run_id}/configurations/{candidate_position}/adopt.
         """
         return self._core.execute_raw(
-            OPERATION_329,
+            OPERATION_333,
             (run_id, candidate_position),
             body=body,
             media_type=media_type,
@@ -1910,7 +1910,7 @@ class EvaluationsWithRawResponse:
         Call POST /api/v1/evals/runs/{run_id}/configurations/{candidate_position}/apply.
         """
         return self._core.execute_raw(
-            OPERATION_330,
+            OPERATION_334,
             (run_id, candidate_position),
             body=body,
             media_type=media_type,
@@ -1933,7 +1933,7 @@ class EvaluationsWithRawResponse:
         Call POST /api/v1/evals/runs/{run_id}/configurations/{candidate_position}/validate.
         """
         return self._core.execute_raw(
-            OPERATION_331,
+            OPERATION_335,
             (run_id, candidate_position, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -1955,7 +1955,7 @@ class EvaluationsWithRawResponse:
         Call PUT /api/v1/evals/runs/{run_id}/judge-attempts/{attempt_id}/review.
         """
         return self._core.execute_raw(
-            OPERATION_332,
+            OPERATION_336,
             (run_id, attempt_id),
             body=body,
             media_type=media_type,
@@ -1976,7 +1976,7 @@ class EvaluationsWithRawResponse:
         Call POST /api/v1/evals/runs/{run_id}/judge-attempts/{judge_attempt_id}/rerun.
         """
         return self._core.execute_raw(
-            OPERATION_333,
+            OPERATION_337,
             (run_id, judge_attempt_id, Idempotency_Key),
             options=options,
             response_media_type=response_media_type,
@@ -1993,7 +1993,7 @@ class EvaluationsWithRawResponse:
         Call GET /api/v1/evals/runs/{run_id}/judge-calibration.
         """
         return self._core.execute_raw(
-            OPERATION_334,
+            OPERATION_338,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -2010,7 +2010,7 @@ class EvaluationsWithRawResponse:
         Call POST /api/v1/evals/runs/{run_id}/judge-holdout.
         """
         return self._core.execute_raw(
-            OPERATION_335,
+            OPERATION_339,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -2027,7 +2027,7 @@ class EvaluationsWithRawResponse:
         Call GET /api/v1/evals/runs/{run_id}/judge-reviews.
         """
         return self._core.execute_raw(
-            OPERATION_336,
+            OPERATION_340,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -2048,7 +2048,7 @@ class EvaluationsWithRawResponse:
         Call POST /api/v1/evals/runs/{run_id}/questions/{question_id}/rerun.
         """
         return self._core.execute_raw(
-            OPERATION_337,
+            OPERATION_341,
             (run_id, question_id, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -2070,7 +2070,7 @@ class EvaluationsWithRawResponse:
         Call POST /api/v1/evals/runs/{run_id}/rejudge.
         """
         return self._core.execute_raw(
-            OPERATION_338,
+            OPERATION_342,
             (run_id, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -2091,7 +2091,7 @@ class EvaluationsWithRawResponse:
         Call POST /api/v1/evals/runs/{run_id}/rejudge/preflight.
         """
         return self._core.execute_raw(
-            OPERATION_339,
+            OPERATION_343,
             (run_id,),
             body=body,
             media_type=media_type,
@@ -2110,7 +2110,7 @@ class EvaluationsWithRawResponse:
         Call GET /api/v1/evals/runs/{run_id}/report.
         """
         return self._core.execute_raw(
-            OPERATION_340,
+            OPERATION_344,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -2130,7 +2130,7 @@ class EvaluationsWithRawResponse:
         Call POST /api/v1/evals/runs/{run_id}/rerun-failed.
         """
         return self._core.execute_raw(
-            OPERATION_341,
+            OPERATION_345,
             (run_id, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -2151,7 +2151,7 @@ class EvaluationsWithRawResponse:
         Call POST /api/v1/evals/runs/{run_id}/rerun-failed/preflight.
         """
         return self._core.execute_raw(
-            OPERATION_342,
+            OPERATION_346,
             (run_id,),
             body=body,
             media_type=media_type,
@@ -2172,7 +2172,7 @@ class EvaluationsWithRawResponse:
         Call POST /api/v1/evals/runs/{run_id}/review-set.
         """
         return self._core.execute_raw(
-            OPERATION_343,
+            OPERATION_347,
             (run_id,),
             body=body,
             media_type=media_type,
@@ -2193,7 +2193,7 @@ class EvaluationsWithRawResponse:
         Call POST /api/v1/evals/{agent_id}/chat.
         """
         return self._core.execute_raw(
-            OPERATION_344,
+            OPERATION_348,
             (agent_id,),
             body=body,
             media_type=media_type,
@@ -2223,7 +2223,7 @@ class EvaluationsWithStreamingResponse:
         Call GET /api/v1/evals.
         """
         return self._core.stream(
-            OPERATION_309,
+            OPERATION_313,
             (limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -2239,7 +2239,7 @@ class EvaluationsWithStreamingResponse:
         Call GET /api/v1/evals/environments.
         """
         return self._core.stream(
-            OPERATION_310,
+            OPERATION_314,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -2255,7 +2255,7 @@ class EvaluationsWithStreamingResponse:
         Call GET /api/v1/evals/monthly-budget.
         """
         return self._core.stream(
-            OPERATION_311,
+            OPERATION_315,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -2274,7 +2274,7 @@ class EvaluationsWithStreamingResponse:
         Call GET /api/v1/evals/question-sets.
         """
         return self._core.stream(
-            OPERATION_312,
+            OPERATION_316,
             (limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -2293,7 +2293,7 @@ class EvaluationsWithStreamingResponse:
         Call POST /api/v1/evals/question-sets.
         """
         return self._core.stream(
-            OPERATION_313,
+            OPERATION_317,
             (Idempotency_Key,),
             body=body,
             media_type=media_type,
@@ -2313,7 +2313,7 @@ class EvaluationsWithStreamingResponse:
         Call GET /api/v1/evals/question-sets/page.
         """
         return self._core.stream(
-            OPERATION_314,
+            OPERATION_318,
             (limit, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -2329,7 +2329,7 @@ class EvaluationsWithStreamingResponse:
         Call DELETE /api/v1/evals/question-sets/{question_set_id}.
         """
         return self._core.stream(
-            OPERATION_315,
+            OPERATION_319,
             (question_set_id,),
             options=options,
         )
@@ -2345,7 +2345,7 @@ class EvaluationsWithStreamingResponse:
         Call GET /api/v1/evals/question-sets/{question_set_id}.
         """
         return self._core.stream(
-            OPERATION_316,
+            OPERATION_320,
             (question_set_id,),
             options=options,
             response_media_type=response_media_type,
@@ -2364,7 +2364,7 @@ class EvaluationsWithStreamingResponse:
         Call PUT /api/v1/evals/question-sets/{question_set_id}.
         """
         return self._core.stream(
-            OPERATION_317,
+            OPERATION_321,
             (question_set_id,),
             body=body,
             media_type=media_type,
@@ -2386,7 +2386,7 @@ class EvaluationsWithStreamingResponse:
         Call PUT /api/v1/evals/question-sets/{question_set_id}/questions/{item_id}.
         """
         return self._core.stream(
-            OPERATION_318,
+            OPERATION_322,
             (question_set_id, item_id),
             body=body,
             media_type=media_type,
@@ -2405,7 +2405,7 @@ class EvaluationsWithStreamingResponse:
         Call GET /api/v1/evals/requests/{idempotency_key}.
         """
         return self._core.stream(
-            OPERATION_319,
+            OPERATION_323,
             (idempotency_key,),
             options=options,
             response_media_type=response_media_type,
@@ -2422,7 +2422,7 @@ class EvaluationsWithStreamingResponse:
         Call POST /api/v1/evals/requests/{idempotency_key}/cancel.
         """
         return self._core.stream(
-            OPERATION_320,
+            OPERATION_324,
             (idempotency_key,),
             options=options,
             response_media_type=response_media_type,
@@ -2441,7 +2441,7 @@ class EvaluationsWithStreamingResponse:
         Call GET /api/v1/evals/runs.
         """
         return self._core.stream(
-            OPERATION_321,
+            OPERATION_325,
             (limit, offset, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -2460,7 +2460,7 @@ class EvaluationsWithStreamingResponse:
         Call POST /api/v1/evals/runs.
         """
         return self._core.stream(
-            OPERATION_322,
+            OPERATION_326,
             (Idempotency_Key,),
             body=body,
             media_type=media_type,
@@ -2480,7 +2480,7 @@ class EvaluationsWithStreamingResponse:
         Call GET /api/v1/evals/runs/page.
         """
         return self._core.stream(
-            OPERATION_323,
+            OPERATION_327,
             (limit, cursor),
             options=options,
             response_media_type=response_media_type,
@@ -2498,7 +2498,7 @@ class EvaluationsWithStreamingResponse:
         Call POST /api/v1/evals/runs/preflight.
         """
         return self._core.stream(
-            OPERATION_324,
+            OPERATION_328,
             (),
             body=body,
             media_type=media_type,
@@ -2517,7 +2517,7 @@ class EvaluationsWithStreamingResponse:
         Call GET /api/v1/evals/runs/{run_id}.
         """
         return self._core.stream(
-            OPERATION_325,
+            OPERATION_329,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -2534,7 +2534,7 @@ class EvaluationsWithStreamingResponse:
         Call POST /api/v1/evals/runs/{run_id}/cancel.
         """
         return self._core.stream(
-            OPERATION_327,
+            OPERATION_331,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -2555,7 +2555,7 @@ class EvaluationsWithStreamingResponse:
         Call POST /api/v1/evals/runs/{run_id}/candidate-attempts/{attempt_id}/rerun.
         """
         return self._core.stream(
-            OPERATION_328,
+            OPERATION_332,
             (run_id, attempt_id, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -2577,7 +2577,7 @@ class EvaluationsWithStreamingResponse:
         Call POST /api/v1/evals/runs/{run_id}/configurations/{candidate_position}/adopt.
         """
         return self._core.stream(
-            OPERATION_329,
+            OPERATION_333,
             (run_id, candidate_position),
             body=body,
             media_type=media_type,
@@ -2599,7 +2599,7 @@ class EvaluationsWithStreamingResponse:
         Call POST /api/v1/evals/runs/{run_id}/configurations/{candidate_position}/apply.
         """
         return self._core.stream(
-            OPERATION_330,
+            OPERATION_334,
             (run_id, candidate_position),
             body=body,
             media_type=media_type,
@@ -2622,7 +2622,7 @@ class EvaluationsWithStreamingResponse:
         Call POST /api/v1/evals/runs/{run_id}/configurations/{candidate_position}/validate.
         """
         return self._core.stream(
-            OPERATION_331,
+            OPERATION_335,
             (run_id, candidate_position, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -2644,7 +2644,7 @@ class EvaluationsWithStreamingResponse:
         Call PUT /api/v1/evals/runs/{run_id}/judge-attempts/{attempt_id}/review.
         """
         return self._core.stream(
-            OPERATION_332,
+            OPERATION_336,
             (run_id, attempt_id),
             body=body,
             media_type=media_type,
@@ -2665,7 +2665,7 @@ class EvaluationsWithStreamingResponse:
         Call POST /api/v1/evals/runs/{run_id}/judge-attempts/{judge_attempt_id}/rerun.
         """
         return self._core.stream(
-            OPERATION_333,
+            OPERATION_337,
             (run_id, judge_attempt_id, Idempotency_Key),
             options=options,
             response_media_type=response_media_type,
@@ -2682,7 +2682,7 @@ class EvaluationsWithStreamingResponse:
         Call GET /api/v1/evals/runs/{run_id}/judge-calibration.
         """
         return self._core.stream(
-            OPERATION_334,
+            OPERATION_338,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -2699,7 +2699,7 @@ class EvaluationsWithStreamingResponse:
         Call POST /api/v1/evals/runs/{run_id}/judge-holdout.
         """
         return self._core.stream(
-            OPERATION_335,
+            OPERATION_339,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -2716,7 +2716,7 @@ class EvaluationsWithStreamingResponse:
         Call GET /api/v1/evals/runs/{run_id}/judge-reviews.
         """
         return self._core.stream(
-            OPERATION_336,
+            OPERATION_340,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -2737,7 +2737,7 @@ class EvaluationsWithStreamingResponse:
         Call POST /api/v1/evals/runs/{run_id}/questions/{question_id}/rerun.
         """
         return self._core.stream(
-            OPERATION_337,
+            OPERATION_341,
             (run_id, question_id, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -2759,7 +2759,7 @@ class EvaluationsWithStreamingResponse:
         Call POST /api/v1/evals/runs/{run_id}/rejudge.
         """
         return self._core.stream(
-            OPERATION_338,
+            OPERATION_342,
             (run_id, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -2780,7 +2780,7 @@ class EvaluationsWithStreamingResponse:
         Call POST /api/v1/evals/runs/{run_id}/rejudge/preflight.
         """
         return self._core.stream(
-            OPERATION_339,
+            OPERATION_343,
             (run_id,),
             body=body,
             media_type=media_type,
@@ -2799,7 +2799,7 @@ class EvaluationsWithStreamingResponse:
         Call GET /api/v1/evals/runs/{run_id}/report.
         """
         return self._core.stream(
-            OPERATION_340,
+            OPERATION_344,
             (run_id,),
             options=options,
             response_media_type=response_media_type,
@@ -2819,7 +2819,7 @@ class EvaluationsWithStreamingResponse:
         Call POST /api/v1/evals/runs/{run_id}/rerun-failed.
         """
         return self._core.stream(
-            OPERATION_341,
+            OPERATION_345,
             (run_id, Idempotency_Key),
             body=body,
             media_type=media_type,
@@ -2840,7 +2840,7 @@ class EvaluationsWithStreamingResponse:
         Call POST /api/v1/evals/runs/{run_id}/rerun-failed/preflight.
         """
         return self._core.stream(
-            OPERATION_342,
+            OPERATION_346,
             (run_id,),
             body=body,
             media_type=media_type,
@@ -2861,7 +2861,7 @@ class EvaluationsWithStreamingResponse:
         Call POST /api/v1/evals/runs/{run_id}/review-set.
         """
         return self._core.stream(
-            OPERATION_343,
+            OPERATION_347,
             (run_id,),
             body=body,
             media_type=media_type,
@@ -2882,7 +2882,7 @@ class EvaluationsWithStreamingResponse:
         Call POST /api/v1/evals/{agent_id}/chat.
         """
         return self._core.stream(
-            OPERATION_344,
+            OPERATION_348,
             (agent_id,),
             body=body,
             media_type=media_type,

@@ -101,6 +101,7 @@ ehthumbs.db
 
 # Node.js (if any frontend build artifacts exist)
 node_modules/
+presentation-engine/node_modules/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
@@ -165,6 +166,7 @@ terraform/
 # The CLI, the standalone web app and local code generation outputs have
 # independent builds.
 /web/
+!/web/patches/@openpresentation__opf-pptx@0.40.0.patch
 
 /packages/
 /scripts/sdk/generator/

@@ -598,6 +598,7 @@ def artifact(
     default_export_format: ArtifactExportFormat | None = None,
     required_tools: Sequence[str] = (),
     required_skills: Sequence[str] = (),
+    authoring_skill: str | None = None,
     cache_ref_normalizer: ArtifactCacheRefNormalizer | None = None,
     cache_ref_sources: Sequence[str] = (),
     content_attributes: Sequence[str] = (),
@@ -622,6 +623,10 @@ def artifact(
     default_agents = _validate_default_agents(name, agent)
     validated_required_tools = _validate_required_resource_names("required_tools", required_tools)
     validated_required_skills = _validate_required_resource_names("required_skills", required_skills)
+    if authoring_skill is not None:
+        validated_required_skills = _validate_required_resource_names(
+            "required_skills", (*validated_required_skills, authoring_skill)
+        )
     normalized_progress_updates = normalize_progress_phrases(progress_updates, owner_label=f"@artifact(name={name!r})")
     keys = _validate_artifact_keys(
         name,
@@ -697,6 +702,7 @@ def artifact(
                 default_export_format=default_export_format,
                 required_tools=validated_required_tools,
                 required_skills=validated_required_skills,
+                authoring_skill=authoring_skill,
                 cache_ref_normalizer=cache_ref_normalizer,
                 cache_ref_sources=frozenset(cache_ref_sources),
                 content_attributes=keys.content_attributes,

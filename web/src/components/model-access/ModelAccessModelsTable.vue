@@ -66,5 +66,5 @@ const emit = defineEmits<{ toggle: [id: string, enabled: boolean]; remove: [id: 
 
 <style scoped>
 .model-enabled { inline-size: 1%; text-align: end; white-space: nowrap; }
-.model-vision { margin-inline-start: var(--acorn-space-xs); }
+.model-vision { margin-inline-start: var(--acorn-space-1); }
 </style>

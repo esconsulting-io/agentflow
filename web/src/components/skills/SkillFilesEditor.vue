@@ -65,5 +65,5 @@ async function removalAction(event: CustomEvent<ConfirmationDialogActionDetail>)
   </AcornConfirmationDialog></Teleport>
 </template>
 <style scoped>
-.skills-file-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--acorn-space-sm); }
+.skills-file-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--acorn-space-2); }
 </style>

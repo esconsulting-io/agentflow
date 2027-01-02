@@ -33,7 +33,7 @@ async function install() {
         <button type="button" :disabled="busy" @click="install">{{ busy ? 'Enabling…' : 'Enable project brief' }}</button>
       </AcornButton>
       <AcornText v-else><p role="status">Project brief is ready.</p><p>{{ projectBriefPrompt }}</p></AcornText>
-      <AcornInlineAlert v-if="error" tone="critical"><div role="alert">{{ error }}</div></AcornInlineAlert>
+      <AcornInlineAlert v-if="error" tone="danger"><div role="alert">{{ error }}</div></AcornInlineAlert>
     </AcornStack>
   </AcornBox>
 </template>

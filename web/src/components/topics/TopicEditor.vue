@@ -86,7 +86,7 @@ watch(() => Boolean(draft.value), async open => {
       <AcornForm v-if="draft" layout="vertical">
         <form :id="id" aria-label="Topic details" novalidate @submit.prevent="save()">
           <AcornStack>
-            <AcornInlineAlert v-if="error" tone="critical" announcement="assertive">
+            <AcornInlineAlert v-if="error" tone="danger" announcement="assertive">
               <div data-acorn-inline-alert-message>
                 <AcornText size="sm"><p>{{ error }}</p></AcornText>
                 <AcornText v-if="error === 'Couldn’t save topic.'" size="sm"><p>Your changes are still here. Try saving again.</p></AcornText>

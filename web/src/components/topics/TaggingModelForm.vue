@@ -101,7 +101,7 @@ async function save() {
   <AcornStack>
     <AcornText v-if="!repository || denied" role="alert"><p>Only tenant administrators can configure the tagging model.</p></AcornText>
     <LoadingStatus v-else-if="!model && busy" message="Loading the tagging model…" />
-    <AcornInlineAlert v-if="error" tone="critical" announcement="assertive">
+    <AcornInlineAlert v-if="error" tone="danger" announcement="assertive">
       <div data-acorn-inline-alert-message><p>{{ error }}</p></div>
       <div v-if="!model || uncertain" data-acorn-inline-alert-actions>
         <AcornButton variant="secondary" size="sm"><button type="button" :disabled="busy" @click="load(uncertain)">{{ uncertain ? "Check saved tagging model" : "Retry" }}</button></AcornButton>

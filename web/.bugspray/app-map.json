@@ -11934,6 +11934,37 @@
       "declaredIn": "src/lib/routed-views.ts"
     },
     {
+      "id": "brand-library-form",
+      "name": "Brand library",
+      "kind": "form",
+      "view": "/context/brand",
+      "files": [
+        "src/components/context/BrandMedia.vue"
+      ],
+      "facts": {
+        "task": "edit",
+        "saves": "itself",
+        "scope": "tenant"
+      },
+      "modes": [
+        {
+          "id": "upload",
+          "name": "Upload brand imagery",
+          "facts": {
+            "entry": "file-picker"
+          }
+        },
+        {
+          "id": "remove",
+          "name": "Remove a brand image",
+          "facts": {
+            "entry": "inline-confirmation"
+          }
+        }
+      ],
+      "declaredIn": "src/lib/routed-views.ts"
+    },
+    {
       "id": "brand-profile-form",
       "name": "Brand profile",
       "kind": "form",
@@ -12092,6 +12123,98 @@
           "facts": {
             "displays": "access-denied",
             "grants": "unchanged"
+          }
+        }
+      ],
+      "declaredIn": "src/lib/routed-views.ts"
+    },
+    {
+      "id": "chat-goal-details",
+      "name": "Goal details",
+      "kind": "dialog",
+      "view": "/chat/conversations",
+      "files": [
+        "integration/src/components/chat/ChatGoalDialog.vue"
+      ],
+      "facts": {
+        "edits": "read-only",
+        "task": "inspect-conversation-goal"
+      },
+      "modes": [
+        {
+          "id": "read",
+          "name": "Read the objective and criteria",
+          "facts": {
+            "displays": "goal-details"
+          }
+        },
+        {
+          "id": "failure",
+          "name": "Handle unavailable goal details",
+          "facts": {
+            "displays": "read-error"
+          }
+        }
+      ],
+      "declaredIn": "src/lib/routed-views.ts"
+    },
+    {
+      "id": "chat-invitation-draft",
+      "name": "Invitation draft",
+      "kind": "form",
+      "view": "/chat/conversations",
+      "files": [
+        "src/artifacts/InvitationDraft.vue"
+      ],
+      "facts": {
+        "placement": "inline",
+        "edits": "invitation",
+        "saves": "itself"
+      },
+      "modes": [
+        {
+          "id": "edit",
+          "name": "Edit an invitation draft",
+          "facts": {
+            "submit": "save-draft"
+          }
+        },
+        {
+          "id": "failure",
+          "name": "Recover after a save failure",
+          "facts": {
+            "draft": "preserved"
+          }
+        }
+      ],
+      "declaredIn": "src/lib/routed-views.ts"
+    },
+    {
+      "id": "chat-work-item-draft",
+      "name": "Work item draft",
+      "kind": "form",
+      "view": "/chat/conversations",
+      "files": [
+        "src/artifacts/WorkItemDraft.vue"
+      ],
+      "facts": {
+        "placement": "inline",
+        "edits": "work-item",
+        "saves": "itself"
+      },
+      "modes": [
+        {
+          "id": "edit",
+          "name": "Edit a work item draft",
+          "facts": {
+            "submit": "save-draft"
+          }
+        },
+        {
+          "id": "failure",
+          "name": "Recover after a save failure",
+          "facts": {
+            "draft": "preserved"
           }
         }
       ],
@@ -12271,11 +12394,12 @@
       "kind": "table",
       "view": "/chat/conversations",
       "files": [
-        "src/artifacts/ReferenceTable.vue",
+        "src/artifacts/shared-renderers.ts",
         "src/artifacts/renderers.ts"
       ],
       "facts": {
-        "task": "review-evidence"
+        "task": "review-evidence",
+        "searchFrom": "9"
       },
       "modes": [
         {
@@ -12283,6 +12407,13 @@
           "name": "Read indicators and evidence",
           "facts": {
             "displays": "indicator-value-source"
+          }
+        },
+        {
+          "id": "citation",
+          "name": "Open linked evidence",
+          "facts": {
+            "destination": "new-tab"
           }
         },
         {
@@ -12301,11 +12432,13 @@
       "kind": "table",
       "view": "/chat/conversations",
       "files": [
-        "src/artifacts/ReferenceTable.vue",
+        "src/artifacts/shared-renderers.ts",
         "src/artifacts/renderers.ts"
       ],
       "facts": {
-        "task": "read-field-definitions"
+        "task": "read-field-definitions",
+        "searchFrom": "9",
+        "compact": "type-below-field"
       },
       "modes": [
         {
@@ -12519,7 +12652,8 @@
         "src/components/chat/ChatSurface.vue",
         "src/components/chat/LiveChatSurface.vue",
         "src/lib/live-chat-workspace-view.ts",
-        "src/artifacts/ResourceDraft.vue"
+        "src/artifacts/ResourceDraft.vue",
+        "src/artifacts/PresentationDeck.vue"
       ],
       "facts": {
         "task": "review-artifact",
@@ -12567,6 +12701,51 @@
           "name": "Read an artifact in the full work area",
           "facts": {
             "layout": "companion-only"
+          }
+        }
+      ],
+      "declaredIn": "src/lib/routed-views.ts"
+    },
+    {
+      "id": "chat-presentation",
+      "name": "Presentation viewer",
+      "kind": "panel",
+      "view": "/chat/conversations",
+      "parent": "chat-artifact-companion",
+      "files": [
+        "src/artifacts/PresentationDeck.vue"
+      ],
+      "facts": {
+        "task": "review-presentation"
+      },
+      "modes": [
+        {
+          "id": "deck",
+          "name": "Review a presentation",
+          "facts": {
+            "displays": "slides-and-optional-speaker-notes",
+            "exports": "pptx"
+          }
+        },
+        {
+          "id": "deck-slides",
+          "name": "Navigate slides",
+          "facts": {
+            "navigation": "thumbnails-arrows-slide-number-and-zoom"
+          }
+        },
+        {
+          "id": "deck-all",
+          "name": "Scroll all slides",
+          "facts": {
+            "layout": "continuous-with-page-breaks"
+          }
+        },
+        {
+          "id": "present",
+          "name": "Present slides full screen",
+          "facts": {
+            "hides": "speaker-notes"
           }
         }
       ],
@@ -13079,8 +13258,8 @@
       "kind": "dialog",
       "view": "/chat/conversations",
       "files": [
-        "src/components/chat/LiveChatSurface.vue",
-        "src/components/CreateDialog.vue"
+        "integration/src/components/chat/LiveChatSurface.vue",
+        "integration/src/components/CreateDialog.vue"
       ],
       "facts": {
         "dialogPurpose": "edit",

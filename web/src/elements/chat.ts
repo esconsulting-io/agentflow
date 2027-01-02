@@ -1,4 +1,4 @@
-import type { ChatRepository, ChatQuestionSetContext } from "@es-agentflow/acorn-ui-agentflow/conversation";
+import type { ChatRepository, ChatQuestionSetContext } from "../../integration/dist/conversation.js";
 import type { AgentLabSeedRequest } from "@es-agentflow/sdk";
 import type { SplitLayoutElement } from "@es-agentflow/acorn-ui-elements";
 import type { ArtifactRenderer, ArtifactRenderers } from "./runtime";

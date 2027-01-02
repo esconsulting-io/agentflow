@@ -303,7 +303,7 @@ async function reload() {
             <div v-if="preview.status === 'loading' || preview.status === 'idle'" class="p09-stack" aria-busy="true">
               <LoadingStatus message="Loading the published prompt…" />
             </div>
-            <AcornInlineAlert v-else-if="preview.status === 'error'" tone="critical" announcement="assertive">
+            <AcornInlineAlert v-else-if="preview.status === 'error'" tone="danger" announcement="assertive">
               <div data-acorn-inline-alert-message><p>Couldn’t load the published prompt. {{ preview.reason }}</p></div>
               <div data-acorn-inline-alert-actions><AcornButton variant="secondary" size="sm"><button type="button" @click="retry">Retry</button></AcornButton></div>
             </AcornInlineAlert>
@@ -332,7 +332,7 @@ async function reload() {
               </div>
               <template v-if="editable">
                 <!-- The conflict's one message, with its action and the result of that action. -->
-                <AcornInlineAlert v-if="conflict" :key="`conflict-${ui.refusals}`" tone="critical" announcement="assertive">
+                <AcornInlineAlert v-if="conflict" :key="`conflict-${ui.refusals}`" tone="danger" announcement="assertive">
                   <div data-acorn-inline-alert-message><p>{{ ui.reload === 'error' ? 'Couldn’t reload instructions. The saved instructions changed after you started editing, and your draft is unchanged.' : (nothingSaved ? 'The saved instructions changed after you started editing. Nothing was saved. Reloading replaces your draft.' : 'The saved instructions changed after you started editing. Reloading replaces your draft.') }}</p></div>
                   <div data-acorn-inline-alert-actions><AcornButton variant="secondary" size="sm" :loading="ui.reload === 'loading'"><button id="p09-reload-instructions" type="button" :disabled="ui.reload === 'loading' || busy" @click="reload">Reload instructions</button></AcornButton></div>
                 </AcornInlineAlert>
@@ -346,7 +346,7 @@ async function reload() {
                   </form>
                 </AcornForm>
                 <!-- What Reload would bring in, to compare with or copy from before the draft is replaced. -->
-                <AcornDisclosure v-if="conflict && saved.conflictText !== null" label="Saved text" size="sm" summary-width="full" content-gap="--acorn-space-sm">
+                <AcornDisclosure v-if="conflict && saved.conflictText !== null" label="Saved text" size="sm" summary-width="full" content-gap="--acorn-space-2">
                   <div role="group" aria-label="Saved instructions">
                     <AcornText v-if="saved.conflictText.trim()" size="sm"><p class="p09-text">{{ saved.conflictText }}</p></AcornText>
                     <AcornText v-else size="sm" tone="secondary"><p>The saved agent instructions are now empty.</p></AcornText>
@@ -375,7 +375,7 @@ async function reload() {
               <AcornList v-if="saved.blocks.length">
                 <ul aria-label="Included prompt blocks" class="p09-blocks">
                   <li v-for="block in saved.blocks" :key="block.id">
-                    <AcornDisclosure :label="block.label" size="sm" summary-width="full" content-gap="--acorn-space-sm" :open="ui.open.includes(block.id)" @disclosure-toggle="toggled($event, block.id)">
+                    <AcornDisclosure :label="block.label" size="sm" summary-width="full" content-gap="--acorn-space-2" :open="ui.open.includes(block.id)" @disclosure-toggle="toggled($event, block.id)">
                       <div class="p09-stack">
                         <AcornText v-if="block.description" size="sm" tone="secondary"><p>{{ block.description }}</p></AcornText>
                         <div v-if="block.source !== null" role="group" :aria-label="`${block.label} source`"><AcornText size="sm"><p class="p09-text">{{ block.source }}</p></AcornText></div>
@@ -400,17 +400,16 @@ async function reload() {
 /* Arrangement only: where the section's parts sit. Every control, text style and color is Acorn's.
    Each Block Preview section is a single column: heading, then the content. Prompt text keeps
    its line breaks. */
-.p09 { position: relative; display: grid; gap: var(--acorn-space-md); min-inline-size: 0; }
-.p09-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--acorn-space-sm) var(--acorn-space-md); }
-.p09-mode { display: flex; flex-wrap: wrap; align-items: center; gap: var(--acorn-space-xs) var(--acorn-space-sm); }
-.p09-preview { --acorn-content-preview-background: var(--acorn-app-surface-background); }
-.p09-preview-text { padding: var(--acorn-space-sm) var(--acorn-space-md); }
-.p09-panel { display: grid; gap: var(--acorn-space-md); min-inline-size: 0; padding-block-start: var(--acorn-space-lg); }
-.p09-sections { gap: var(--acorn-space-xl); }
-.p09-section { display: grid; gap: var(--acorn-space-md); min-inline-size: 0; }
-.p09-intro { display: grid; gap: var(--acorn-space-xs); min-inline-size: 0; }
-.p09-stack { display: grid; gap: var(--acorn-space-sm); min-inline-size: 0; }
-.p09-blocks { display: grid; gap: var(--acorn-space-sm); }
+.p09 { position: relative; display: grid; gap: var(--acorn-space-4); min-inline-size: 0; }
+.p09-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--acorn-space-2) var(--acorn-space-4); }
+.p09-mode { display: flex; flex-wrap: wrap; align-items: center; gap: var(--acorn-space-1) var(--acorn-space-2); }
+.p09-preview-text { padding: var(--acorn-space-2) var(--acorn-space-4); }
+.p09-panel { display: grid; gap: var(--acorn-space-4); min-inline-size: 0; padding-block-start: var(--acorn-space-6); }
+.p09-sections { gap: var(--acorn-space-8); }
+.p09-section { display: grid; gap: var(--acorn-space-4); min-inline-size: 0; }
+.p09-intro { display: grid; gap: var(--acorn-space-1); min-inline-size: 0; }
+.p09-stack { display: grid; gap: var(--acorn-space-2); min-inline-size: 0; }
+.p09-blocks { display: grid; gap: var(--acorn-space-2); }
 .p09-slot { min-inline-size: 0; }
 .p09-slot:empty { display: none; }
 /* A readable measure for prompt text (Acorn Text has no measure option; region width is the app's to set). */

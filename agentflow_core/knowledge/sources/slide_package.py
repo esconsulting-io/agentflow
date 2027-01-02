@@ -70,11 +70,15 @@ def _validate_svg_css(value: str) -> None:
             tokens.extend(token.content)
 
 
-def _rasterize_svg(payload: bytes, *, max_image_side: int) -> bytes:
-
+def rasterize_svg(payload: bytes, *, max_image_side: int) -> bytes:
     if b"<!DOCTYPE" in payload.upper() or b"<!ENTITY" in payload.upper():
-        raise SlidePreparationError("SVG document declarations are unsupported. Use an embedded PNG image.")
-    root = _read_xml(payload)
+        raise SlidePreparationError("SVG document declarations are unsupported. Use PNG images.")
+    try:
+        root = _read_xml(payload)
+    except ElementTree.XMLSyntaxError as exc:
+        raise SlidePreparationError("Unsupported embedded image format. Use PNG or JPEG images.") from exc
+    if root.tag != _SVG_ROOT:
+        raise SlidePreparationError("Unsupported embedded image format. Use PNG or JPEG images.")
     for element in root.iter():
         tag = element.tag.rsplit("}", 1)[-1]
         if tag in {"script", "foreignObject"}:
@@ -227,18 +231,10 @@ def _is_supported_raster(image: bytes) -> bool:
 
 def _svg_replacement(name: str, image: bytes, names: set[str], *, max_image_side: int) -> tuple[str, bytes]:
     """Rasterize a non-raster image part, which must be an SVG document, to a new ``<name>.png`` part."""
-    if b"<!DOCTYPE" in image.upper() or b"<!ENTITY" in image.upper():
-        raise SlidePreparationError("SVG document declarations are unsupported. Use PNG images.")
-    try:
-        root = _read_xml(image)
-    except ElementTree.XMLSyntaxError as exc:
-        raise SlidePreparationError("Unsupported embedded image format. Use PNG or JPEG images.") from exc
-    if root.tag != _SVG_ROOT:
-        raise SlidePreparationError("Unsupported embedded image format. Use PNG or JPEG images.")
     new_name = name + ".png"
     if new_name in names:
         raise SlidePreparationError("Conflicting slide image identities. Re-save the deck before uploading.")
-    return new_name, _rasterize_svg(image, max_image_side=max_image_side)
+    return new_name, rasterize_svg(image, max_image_side=max_image_side)
 
 
 def _image_replacements(

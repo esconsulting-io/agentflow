@@ -184,9 +184,9 @@ const dateFormat = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'nume
 </template>
 <style scoped>
 .kb-table { inline-size: 100%; }
-.kb-name-cell { display: flex; align-items: center; gap: var(--acorn-space-sm); min-inline-size: 0; max-inline-size: min(100%, var(--collection-primary-cell-max-width)); }
+.kb-name-cell { display: flex; align-items: center; gap: var(--acorn-space-2); min-inline-size: 0; max-inline-size: min(100%, var(--collection-primary-cell-max-width)); }
 .kb-identity { display: flex; flex: 1 1 auto; inline-size: auto; max-inline-size: 100%; min-inline-size: 0; }
 .kb-summary { max-inline-size: 18rem; }
 .kb-group { max-inline-size: 12rem; }
-.kb-delete-actions { display:flex;justify-content:flex-end;flex-wrap:wrap;gap:var(--acorn-space-sm); }
+.kb-delete-actions { display:flex;justify-content:flex-end;flex-wrap:wrap;gap:var(--acorn-space-2); }
 </style>

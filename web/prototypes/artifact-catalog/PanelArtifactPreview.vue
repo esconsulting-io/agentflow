@@ -85,15 +85,15 @@ async function reopen() {
 <style scoped>
 .artifact-panel-context {
   /* stylelint-disable-next-line property-disallowed-list -- The preview stage represents the neutral area around the chat panel. */
-  background: var(--acorn-app-subtle-background);
+  background: var(--acorn-bg-muted);
 }
 .artifact-panel-preview {
-  --app-surface-background: var(--acorn-app-surface-background);
+  --app-surface-background: var(--acorn-bg-surface);
   box-sizing: border-box;
   block-size: auto;
   max-inline-size: var(--artifact-preview-panel-width);
   margin-inline-start: auto;
   /* stylelint-disable-next-line declaration-property-value-allowed-list -- The live split layout supplies the edge that this embedded sample needs. */
-  border: 1px solid var(--acorn-app-border-color);
+  border: 1px solid var(--acorn-border);
 }
 </style>

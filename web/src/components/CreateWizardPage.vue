@@ -35,14 +35,14 @@ defineExpose({ focusHeading: () => heading.value?.focus({ preventScroll: true })
     :main-content-scroll="railBesideForm ? 'none' : 'auto'">
     <template #main-content>
       <div :class="{ 'wizard-layout': $slots.rail }">
-        <AcornMainContent variant="narrow" class="wizard-body">
+        <AcornMainContent width="narrow" class="wizard-body">
           <AcornStack class="settings-page-column settings-card-stack">
             <AcornHeading size="xl">
               <h1 :id="headingId" ref="heading" tabindex="-1">{{ title }}</h1>
             </AcornHeading>
             <AcornForm layout="horizontal" control-size="md" class="settings-editor-form">
               <form :aria-labelledby="headingId" @submit.prevent="$emit('submit', $event)">
-                <AcornStack gap="--acorn-space-xl">
+                <AcornStack gap="xl">
                   <slot />
 
                   <Teleport v-if="$slots.rail" :to="railTarget ?? 'body'" :disabled="!railBesideForm || !railTarget">
@@ -92,7 +92,7 @@ defineExpose({ focusHeading: () => heading.value?.focus({ preventScroll: true })
 
   .wizard-rail {
     display: block;
-    padding: var(--acorn-space-lg);
+    padding: var(--acorn-space-6);
   }
 }
 
@@ -100,6 +100,6 @@ defineExpose({ focusHeading: () => heading.value?.focus({ preventScroll: true })
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
-  gap: var(--acorn-space-sm);
+  gap: var(--acorn-space-2);
 }
 </style>

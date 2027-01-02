@@ -56,7 +56,7 @@ onBeforeUnmount(resetArtifact);
   <AcornStack v-if="artifact">
     <AcornHeading size="sm"><h3 ref="artifactHeading" tabindex="-1">{{ artifact.value?.title || artifact.ref.title }}</h3></AcornHeading>
     <LoadingStatus v-if="artifact.status === 'loading'" message="Loading artifact…" />
-    <AcornInlineAlert v-else-if="artifact.status === 'error'" tone="critical" announcement="assertive">
+    <AcornInlineAlert v-else-if="artifact.status === 'error'" tone="danger" announcement="assertive">
       <div data-acorn-inline-alert-message><p>The recorded artifact is unavailable or you don’t have access.</p></div>
     </AcornInlineAlert>
     <ChatArtifactPreview v-else :selection="artifact" @close="closeArtifact" />

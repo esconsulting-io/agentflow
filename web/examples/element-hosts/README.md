@@ -1,6 +1,6 @@
 # Using the AgentFlow workspace and chat elements
 
-One package supplies two native custom elements. They use browser APIs, Acorn Elements and the framework-independent Acorn conversation library. Vanilla JavaScript needs no UI framework. React and Vue hosts supply their own framework for the selected adapter. Each full entry exports `createWorkspaceRuntime` and both components. Each chat entry leaves out the workspace shell.
+One package supplies two native custom elements. They use browser APIs, Acorn Elements and the framework-independent Workspace conversation library. Vanilla JavaScript needs no UI framework. React and Vue hosts supply their own framework for the selected adapter. Each full entry exports `createWorkspaceRuntime` and both components. Each chat entry leaves out the workspace shell.
 
 | Host | Package subpath | Chat only | Examples |
 | --- | --- | --- | --- |
@@ -15,15 +15,23 @@ All three use the same [navigation](config.ts) and [chat repository](repository.
 After publication, install `@es-agentflow/workspace` from public npm. No GitHub token is required. Pin the package and its shared dependencies together. For local verification before release, use the tarball and peer versions from `dist/elements/package.json`.
 
 ```sh
-pnpm view @es-agentflow/workspace@0.1.0-rc.3 peerDependencies
+pnpm view @es-agentflow/workspace@0.1.0-rc.4 peerDependencies
 ```
 
 ```sh
-pnpm add --save-exact @es-agentflow/workspace@0.1.0-rc.3 \
-  @es-agentflow/sdk@3.0.0-rc.4165 @es-agentflow/acorn-ui-agentflow@0.87.184 \
-  @es-agentflow/acorn-ui-core@0.87.184 @es-agentflow/acorn-ui-elements@0.87.184 \
-  @es-agentflow/acorn-ui-tokens@0.87.184
+pnpm add --save-exact @es-agentflow/workspace@0.1.0-rc.4 \
+  @es-agentflow/sdk@3.0.0-rc.4165 \
+  @es-agentflow/acorn-ui-core@1.0.5 @es-agentflow/acorn-ui-elements@1.0.5 \
+  @es-agentflow/acorn-ui-tokens@1.0.5
 ```
+
+For chat-only embeds, import `/vanilla/chat`, `/react/chat` or `/vue/chat` and load `@es-agentflow/workspace/styles.css` once.
+
+### Migrating conversations
+
+Use `@es-agentflow/workspace/conversation` for shared contracts and SDK repositories. To render the component directly, import `AgentFlowConversation` from `@es-agentflow/workspace/vue/conversation` or `@es-agentflow/workspace/react/conversation`. Install the matching Acorn Vue or React binding at the same version as Elements and supply the framework. The host owns authentication, routing and persistence. Existing custom-element embeds can keep their current entry points.
+
+Standalone conversation hosts that already load Acorn Elements styles can load `@es-agentflow/workspace/conversation/styles.css` for the conversation alone. The full Workspace stylesheet includes both. Map artifacts that use boundary datasets need `@es-agentflow/acorn-ui-map-geography` at the Elements version. Load `agentFlowConversationAssets` from `@es-agentflow/workspace/vite` in Vite hosts.
 
 Use the package subpaths above for your framework. The default application manifest stays private.
 
@@ -62,7 +70,7 @@ The distribution uses a plain JavaScript renderer for shared screens compiled fr
 - React hosts supply `react` and `react-dom` 19. Vue hosts supply `vue` 3.5.45. Use the matching types in TypeScript projects. Import the elements on the client in apps that render on the server.
 - Use `@es-agentflow/workspace/conversation` for SDK repository factories, error classes and types. This keeps the repository and the chat UI on the same copy of the conversation library. Two copies can break retry handling because the error classes have different identities.
 - Import `@es-agentflow/workspace/styles.css` once. Put `class="acorn-neutral-theme"` on the document element, set a theme and give the workspace parent a height. The elements use light DOM and the Acorn theme. See [index.html](index.html).
-- With Vite, add `agentFlowConversationAssets()` from `@es-agentflow/acorn-ui-agentflow/vite` to the plugins array for the Acorn icon, PDF and map assets.
+- With Vite, add `agentFlowConversationAssets()` from `@es-agentflow/workspace/vite` to the plugins array for the Acorn icon, PDF and map assets.
 - The full workspace uses the existing same-origin `/api/runtime-config`, identity callbacks, API proxy and SPA fallback. A preview deployment also supplies the existing demo assets. The library contains no Worker or private API. Chat on its own needs only the repository you provide and the associated assets.
 
 ## What runs inside the host

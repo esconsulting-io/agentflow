@@ -1,0 +1,26 @@
+{
+  "name": "agentflow-presentation-engine",
+  "private": true,
+  "scripts": {
+    "apply-font-patch": "patch -d node_modules/@openpresentation/opf-pptx -p1 < ../web/patches/@openpresentation__opf-pptx@0.40.0.patch"
+  },
+  "dependencies": {
+    "@expo-google-fonts/arimo": "0.4.3",
+    "@expo-google-fonts/caladea": "0.4.2",
+    "@expo-google-fonts/cousine": "0.4.3",
+    "@expo-google-fonts/gelasio": "0.4.1",
+    "@expo-google-fonts/noto-sans": "0.4.2",
+    "@expo-google-fonts/noto-sans-math": "0.4.2",
+    "@expo-google-fonts/noto-sans-symbols": "0.4.1",
+    "@expo-google-fonts/noto-sans-symbols-2": "0.4.1",
+    "@expo-google-fonts/roboto": "0.4.3",
+    "@expo-google-fonts/roboto-mono": "0.4.2",
+    "@expo-google-fonts/tinos": "0.4.2",
+    "@openpresentation/gallery": "0.40.0",
+    "@openpresentation/opf": "0.40.0",
+    "@openpresentation/opf-pptx": "0.40.0",
+    "@openpresentation/opf-render": "0.40.0",
+    "resvg-napi": "0.15.2",
+    "sharp": "0.35.6"
+  }
+}

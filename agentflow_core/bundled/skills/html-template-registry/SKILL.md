@@ -13,6 +13,8 @@ required_artifacts:
 
 # HTML Template Registry
 
+For a manually advanced presentation or PowerPoint, use load_artifact_spec("deck") when available. It includes the slides skill.
+
 Use this skill to choose a reusable visual system before creating an
 `html_canvas` artifact. The motion guidance below applies only when
 `motion_html_canvas` is listed in `<available_artifacts>`; otherwise ignore it and

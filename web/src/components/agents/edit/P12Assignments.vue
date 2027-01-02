@@ -414,7 +414,7 @@ function readToolSort(event: CustomEvent<DataTableSort | null>) { if (!props.loa
   <AcornStack v-else-if="loading || error || catalogFailed">
     <AcornHeading size="xl"><h3>{{ title }}</h3></AcornHeading>
     <LoadingStatus v-if="loading" :aria-label="`Loading ${noun.many}`" :message="`Loading ${noun.many}…`" />
-    <AcornInlineAlert v-else tone="critical" announcement="assertive">
+    <AcornInlineAlert v-else tone="danger" announcement="assertive">
       <div data-acorn-inline-alert-message><p>Couldn’t load {{ noun.many }}.</p></div>
       <div data-acorn-inline-alert-actions><AcornButton variant="secondary" size="sm" :loading="reloading"><button type="button" :disabled="reloading" @click="reloadCatalog">Retry loading {{ noun.many }}</button></AcornButton></div>
     </AcornInlineAlert>
@@ -426,7 +426,7 @@ function readToolSort(event: CustomEvent<DataTableSort | null>) { if (!props.loa
     -->
     <Teleport :to="hostSlots ? hostSlots.notices : 'body'" :disabled="!hostSlots">
       <AcornStack v-if="hasNotices">
-        <AcornInlineAlert v-if="notice && notice.kind !== 'saved'" :tone="notice.kind === 'rejected' ? 'critical' : 'warning'" announcement="assertive">
+        <AcornInlineAlert v-if="notice && notice.kind !== 'saved'" :tone="notice.kind === 'rejected' ? 'danger' : 'warning'" announcement="assertive">
           <div data-acorn-inline-alert-message><p>{{ notice.text }}</p></div>
           <div v-if="notice.kind === 'unconfirmed' || (editable && notice.retry)" data-acorn-inline-alert-actions>
             <AcornButton variant="secondary" size="sm">

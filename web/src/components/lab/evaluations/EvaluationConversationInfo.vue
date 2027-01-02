@@ -88,7 +88,7 @@ onBeforeUnmount(() => request?.abort());
     </AcornButton>
     <div ref="content" class="conversation-info-content" data-acorn-popover-content aria-label="Conversation info" hidden>
       <LoadingStatus v-if="state === 'loading'" message="Loading conversation info…" />
-      <AcornInlineAlert v-else-if="state === 'error'" tone="critical" announcement="assertive">
+      <AcornInlineAlert v-else-if="state === 'error'" tone="danger" announcement="assertive">
         <div data-acorn-inline-alert-message>Couldn’t load conversation info.</div>
         <div data-acorn-inline-alert-actions>
           <AcornButton variant="secondary" size="sm">
@@ -108,12 +108,12 @@ onBeforeUnmount(() => request?.abort());
 
 <style scoped>
 .conversation-info-content { inline-size: 16rem; }
-.conversation-info-list { display: grid; gap: var(--acorn-space-xs); margin: 0; }
+.conversation-info-list { display: grid; gap: var(--acorn-space-1); margin: 0; }
 .conversation-info-list > div {
   display: grid;
   grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
   align-items: baseline;
-  gap: var(--acorn-space-sm);
+  gap: var(--acorn-space-2);
 }
 .conversation-info-list dd { margin: 0; text-align: end; }
 </style>

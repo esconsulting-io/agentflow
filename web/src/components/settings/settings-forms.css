@@ -20,5 +20,5 @@
 }
 
 .settings-card-stack {
-  row-gap: var(--acorn-space-2xl);
+  row-gap: var(--acorn-space-12);
 }

@@ -37,7 +37,7 @@ acorn-information-list.item-information:not(.item-information-stacked) > dl > di
 
 .item-information-flush:not(.item-information-stacked) > dl {
   display: grid;
-  row-gap: var(--acorn-space-lg);
+  row-gap: var(--acorn-space-6);
 }
 
 acorn-information-list.item-information-flush > dl > div.item-row {
@@ -50,11 +50,11 @@ acorn-information-list.item-information-flush > dl > div.item-row {
   box-sizing: border-box;
   display: flex;
   align-items: center;
-  min-block-size: var(--acorn-form-control-md-min-block-size);
+  min-block-size: var(--acorn-control-md-height);
 }
 
 .item-value {
-  padding-inline: var(--acorn-form-control-md-padding-inline);
+  padding-inline: var(--acorn-control-md-padding-inline);
   white-space: pre-wrap;
 }
 
@@ -69,10 +69,10 @@ acorn-information-list.item-information-flush > dl > div.item-row {
 
 .item-row-multiline :is(.item-label, .item-value) {
   align-items: flex-start;
-  padding-block: var(--acorn-form-control-multiline-padding-block);
+  padding-block: var(--acorn-control-multiline-padding-block);
 }
 
 .item-row-multiline .item-value {
-  min-block-size: calc(3 * var(--acorn-form-control-md-line-height) + 2 * var(--acorn-form-control-multiline-padding-block) + 2px);
+  min-block-size: calc(3 * var(--acorn-control-md-line-height) + 2 * var(--acorn-control-multiline-padding-block) + 2px);
 }
 </style>

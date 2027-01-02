@@ -26,7 +26,7 @@ onUnmounted(() => props.selection.release?.());
 </script>
 
 <template>
-  <AcornInlineAlert v-if="artifact && artifact.status !== 'ready'" :tone="artifact.status === 'error' ? 'critical' : 'info'"
+  <AcornInlineAlert v-if="artifact && artifact.status !== 'ready'" :tone="artifact.status === 'error' ? 'danger' : 'info'"
     :announcement="artifact.status === 'error' ? 'assertive' : 'polite'">
     <div data-acorn-inline-alert-message><p>{{ artifact.status === 'error' ? artifact.message : 'This artifact is still being generated.' }}</p></div>
   </AcornInlineAlert>

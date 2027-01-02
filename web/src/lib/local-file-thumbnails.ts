@@ -1,1 +1,1 @@
-export { localFileThumbnail } from '@es-agentflow/acorn-ui-agentflow/conversation';
+export { localFileThumbnail } from '../../integration/dist/conversation.js';

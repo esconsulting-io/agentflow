@@ -95,7 +95,7 @@ function describedBy(agent: AgentSummary) {
   <section class="agents-table-surface" aria-label="Agent catalog"><AcornStack>
     <!-- P14: a failed availability change is told above the table, naming its agent, with its way out. -->
     <div v-for="problem in availabilityState.problems.value" :key="problem.agentId" :data-p14-problem="problem.agentId">
-      <AcornInlineAlert :tone="problem.kind === 'unconfirmed' ? 'warning' : 'critical'" announcement="assertive">
+      <AcornInlineAlert :tone="problem.kind === 'unconfirmed' ? 'warning' : 'danger'" announcement="assertive">
         <div data-acorn-inline-alert-message><p :id="`${alertId}-${problem.agentId}`">{{ availabilityState.message(problem) }}</p></div>
         <div data-acorn-inline-alert-actions><AcornButton variant="secondary" size="sm">
           <button v-if="problem.kind === 'unconfirmed'" type="button" :disabled="problem.checking" :aria-describedby="`${alertId}-${problem.agentId}`" @click="availabilityState.check(problem.agentId)">Check availability</button>

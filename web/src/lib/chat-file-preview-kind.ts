@@ -1,1 +1,1 @@
-export { chatPdfAssetsUrl, chatImagePreviewMime, chatImagePreviewSource, isChatCodeFile, chatFilePreviewKind } from '@es-agentflow/acorn-ui-agentflow/conversation';
+export { chatPdfAssetsUrl, chatImagePreviewMime, chatImagePreviewSource, isChatCodeFile, chatFilePreviewKind } from '../../integration/dist/conversation.js';

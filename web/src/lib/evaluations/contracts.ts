@@ -40,7 +40,7 @@ export interface QuestionSet extends SetInput {
   live_tools?: string[] | null;
   excluded_scenario_count?: number;
 }
-export { EvaluationQuestionSetError } from '@es-agentflow/acorn-ui-agentflow/conversation';
+export { EvaluationQuestionSetError } from '../../../integration/dist/conversation.js';
 export interface Environment {
   name: string;
   mocked_tools: string[];

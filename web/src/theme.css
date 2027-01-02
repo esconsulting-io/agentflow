@@ -1,20 +1,22 @@
 @import "./components/settings/settings-forms.css";
 
 :root.acorn-neutral-theme {
-  --acorn-metric-flush-card-value-font-size: var(--acorn-heading-2xl-font-size);
   --app-create-form-max-inline-size: 680px;
   --acorn-drawer-width-sm: 36rem;
   --acorn-drawer-width-md: 48rem;
   --acorn-drawer-width-lg: 64rem;
-  --acorn-form-control-lg-min-block-size: 36px;
+  --acorn-control-lg-height: 36px;
+}
+
+:root.acorn-neutral-theme :is(acorn-dialog, acorn-confirmation-dialog, acorn-drawer, .agents-resource-drawer-backdrop, [data-acorn-overlay="backdrop"]) {
   /* Keep the light-palette backdrop identical in light and dark themes. */
   /* stylelint-disable-next-line function-disallowed-list, acorn/no-raw-color -- User-requested fixed light gray backdrop reuses the approved light separator color. */
-  --acorn-dialog-backdrop: rgb(229 231 235 / 0.5);
+  --acorn-backdrop: rgb(229 231 235 / 0.5);
 }
 
 :root.acorn-neutral-theme p {
   /* stylelint-disable-next-line property-disallowed-list, acorn/app-css-layout-only -- Standalone paragraphs use Acorn's 14px body text token. */
-  font-size: var(--acorn-text-md-font-size);
+  font-size: var(--acorn-text-md);
 }
 
 acorn-navigation [data-acorn-navigation-icon],
@@ -32,10 +34,6 @@ acorn-navigation [data-acorn-navigation-icon] > .app-icon,
 :where(acorn-table > table > thead > tr > :is(th, td), acorn-table > table [data-acorn-table-numeric]) {
   white-space: nowrap;
   overflow-wrap: normal;
-}
-
-acorn-badge[data-agent-identity] {
-  --acorn-badge-neutral-foreground: var(--acorn-app-foreground);
 }
 
 .local-pdf-thumbnail-renderer {

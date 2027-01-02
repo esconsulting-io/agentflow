@@ -76,7 +76,7 @@ onBeforeUnmount(() => lifetime.abort());
           :placeholder="selected.length ? undefined : 'Search question sets'" :disabled="disabled">
       </AcornCombobox>
     </AcornFormField>
-    <AcornInlineAlert v-if="status === 'error'" tone="critical" announcement="polite">
+    <AcornInlineAlert v-if="status === 'error'" tone="danger" announcement="polite">
       <p data-acorn-inline-alert-message>Couldn’t load question sets.</p>
       <div data-acorn-inline-alert-actions>
         <AcornButton variant="secondary" size="sm"><button type="button" :disabled="disabled" @click="load">Retry question sets</button></AcornButton>

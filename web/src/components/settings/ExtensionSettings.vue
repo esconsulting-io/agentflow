@@ -157,5 +157,5 @@ async function submit(save:boolean) {
 
 <style scoped>
 fieldset { margin: 0; padding: 0; border: none; min-width: 0; }
-legend { margin-bottom: var(--acorn-space-lg); }
+legend { margin-bottom: var(--acorn-space-6); }
 </style>

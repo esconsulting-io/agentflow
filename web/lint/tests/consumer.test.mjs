@@ -156,7 +156,9 @@ test('shared CSS guidance and app geometry restrictions both remain active', asy
   for (const rule of ['acorn/no-raw-color', 'acorn/spacing-named-scale', 'property-disallowed-list']) {
     assert.ok(invalid.results[0].warnings.some(warning => warning.rule === rule && warning.severity === 'error'), `${rule} must reject a violation through the actual app configuration`);
   }
-  const valid = await stylelint.lint({ ...options, code: '.layout { display: flex; gap: var(--acorn-space-sm); }' });
+  const removed = await stylelint.lint({ ...options, code: '.layout { gap: var(--acorn-space-sm); }' });
+  assert.ok(removed.results[0].warnings.some(warning => warning.rule === 'acorn/known-tokens' && warning.severity === 'error'));
+  const valid = await stylelint.lint({ ...options, code: '.layout { display: flex; gap: var(--acorn-space-2); }' });
   assert.deepEqual(valid.results[0].warnings, []);
 });
 

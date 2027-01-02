@@ -3,7 +3,7 @@ import { computed, nextTick, ref, watch, watchEffect } from 'vue';
 import { AcornButton, AcornForm, AcornFormField, AcornInlineAlert, AcornStack, AcornText, AcornTextArea } from '@es-agentflow/acorn-ui-vue';
 import { mountArtifactRendererPreview } from '@es-agentflow/acorn-ui-elements';
 import type { ArtifactRendererDraftSession } from '@es-agentflow/acorn-ui-core';
-import type { ChatArtifactRendererContext } from '@es-agentflow/acorn-ui-agentflow';
+import type { ChatArtifactRendererContext } from '../../integration/dist/index.js';
 import { artifactDraftContent, artifactObject } from '../lib/artifact-drafts';
 import DraftHeader from './DraftHeader.vue';
 
@@ -95,7 +95,7 @@ async function submit(kind:'save'|'create'|'discard') {
     <DraftHeader :header-status="headerStatus" :header-actions="headerActions" :status="status"
       :name="name" resource="an artifact" :editable="editable" :busy="busy" :editing="editing" :save-disabled="unchanged" :create-disabled="!!current?.draftValidation"
       @edit="edit" @cancel="cancel" @save="submit('save')" @create="submit('create')" @discard="submit('discard')" />
-    <AcornInlineAlert v-if="error || current?.validation || current?.message" tone="critical" announcement="assertive">
+    <AcornInlineAlert v-if="error || current?.validation || current?.message" tone="danger" announcement="assertive">
       <div data-acorn-inline-alert-message>{{ error || current?.validation || current?.message }}</div>
     </AcornInlineAlert>
     <AcornForm v-if="editing" layout="vertical" control-size="md">

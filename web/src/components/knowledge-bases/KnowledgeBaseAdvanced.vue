@@ -52,4 +52,4 @@ function alpha(field:string,event:Event){const value=(event.target as HTMLInputE
   </AcornStack></CreateFormDisclosure>
  </AcornStack>
 </template>
-<style scoped>.kb-advanced-numbers{display:flex;flex-wrap:wrap;gap:var(--acorn-space-md)}.kb-advanced-numbers>*{flex:0 1 240px;max-inline-size:100%;min-inline-size:0}</style>
+<style scoped>.kb-advanced-numbers{display:flex;flex-wrap:wrap;gap:var(--acorn-space-4)}.kb-advanced-numbers>*{flex:0 1 240px;max-inline-size:100%;min-inline-size:0}</style>

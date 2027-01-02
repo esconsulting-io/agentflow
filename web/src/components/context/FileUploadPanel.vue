@@ -65,7 +65,7 @@ defineExpose({focusHeading:()=>panel.value?.focusHeading()});
   <form id="files-upload-form" @submit.prevent="emit('start')">
   <AcornStack>
    <AcornText v-if="view.policyLoading" role="status"><p>Loading upload limits…</p></AcornText>
-   <AcornInlineAlert v-if="view.policyError" tone="critical" announcement="assertive">
+   <AcornInlineAlert v-if="view.policyError" tone="danger" announcement="assertive">
     <div data-acorn-inline-alert-message><p>{{ view.policyError }}</p></div>
     <div data-acorn-inline-alert-actions>
      <AcornButton variant="secondary"><button type="button" @click="mutations.loadPolicy">Retry loading upload limits</button></AcornButton>

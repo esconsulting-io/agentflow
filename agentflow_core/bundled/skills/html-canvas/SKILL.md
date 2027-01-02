@@ -14,6 +14,8 @@ required_skills:
 
 # HTML Canvas Playbook
 
+For a manually advanced presentation or PowerPoint, use load_artifact_spec("deck") when available. It includes the slides skill.
+
 Use `html_canvas` when the user asks for a rendered HTML document or the design needs a custom layout.
 For ordinary visuals, use their native formats directly. For a document to read or export, prefer a report.
 Use motion_html_canvas for timed playback when available. Return HTML source as code only if requested.

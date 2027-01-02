@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, h, inject, ref } from 'vue';
 import type { AgentLabSeedRequest } from '@es-agentflow/sdk';
-import { AgentFlowConversation } from '@es-agentflow/acorn-ui-agentflow';
+import { AgentFlowConversation } from '../../../integration/dist/index.js';
 import { evalImproverId as defaultAgentId, reviewNextStep } from "../../lib/evaluations/contracts";
 import { followReview } from "../../lib/evaluations/follow-review";
 import ChatEvaluationResults from "./ChatEvaluationResults.vue";
-import type { ChatArtifactRenderers, ChatRepository, ChatQuestionSetContext } from '@es-agentflow/acorn-ui-agentflow';
+import type { ChatArtifactRenderers, ChatRepository, ChatQuestionSetContext } from '../../../integration/dist/index.js';
 import { formatModelName, withModelLabels, type SplitLayoutElement } from '@es-agentflow/acorn-ui-elements';
-import '@es-agentflow/acorn-ui-agentflow/styles.css';
+import '../../../integration/dist/styles.css';
 import { holdStartupWhile } from '../../composables/startup-readiness';
 import { rendererKey } from '../../elements/host';
 import ChatQuestionSetArtifact from './ChatQuestionSetArtifact.vue';

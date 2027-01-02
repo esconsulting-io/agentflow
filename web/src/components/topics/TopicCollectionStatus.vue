@@ -75,7 +75,7 @@ function conversation(id: string) {
             </AcornButton>
           </div>
         </AcornStack>
-        <AcornInlineAlert v-if="processing.last_error" tone="critical" announcement="off">
+        <AcornInlineAlert v-if="processing.last_error" tone="danger" announcement="off">
           <div data-acorn-inline-alert-message>
             <AcornText size="sm"><p>Last collection run needs attention</p></AcornText>
             <AcornText size="sm"><p>{{ processing.last_error }}</p></AcornText>

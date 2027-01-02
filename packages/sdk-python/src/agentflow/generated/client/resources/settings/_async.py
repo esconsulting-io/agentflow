@@ -11,7 +11,7 @@ from typing import Literal
 
 from agentflow.generated import models
 
-from ..._operations import OPERATION_487, OPERATION_488, OPERATION_489, OPERATION_490
+from ..._operations import OPERATION_491, OPERATION_492, OPERATION_493, OPERATION_494
 from ..._runtime.client.client import AsyncClientCore
 from ...options import UNSET, RequestOptions
 from ...responses import AsyncRawResponse, Response
@@ -58,7 +58,7 @@ class AsyncSettingsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_487,
+                OPERATION_491,
                 (client_timezone,),
                 options=options,
                 response_media_type=response_media_type,
@@ -78,7 +78,7 @@ class AsyncSettingsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_488,
+                OPERATION_492,
                 (),
                 body=body,
                 media_type=media_type,
@@ -98,7 +98,7 @@ class AsyncSettingsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_489,
+                OPERATION_493,
                 (),
                 options=options,
                 response_media_type=response_media_type,
@@ -116,7 +116,7 @@ class AsyncSettingsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_490,
+                OPERATION_494,
                 (),
                 options=options,
                 response_media_type=response_media_type,
@@ -143,7 +143,7 @@ class AsyncSettingsWithResponse:
         Call GET /api/v1/settings.
         """
         return await self._core.execute(
-            OPERATION_487,
+            OPERATION_491,
             (client_timezone,),
             options=options,
             response_media_type=response_media_type,
@@ -161,7 +161,7 @@ class AsyncSettingsWithResponse:
         Call PATCH /api/v1/settings.
         """
         return await self._core.execute(
-            OPERATION_488,
+            OPERATION_492,
             (),
             body=body,
             media_type=media_type,
@@ -179,7 +179,7 @@ class AsyncSettingsWithResponse:
         Call GET /api/v1/settings/defaults.
         """
         return await self._core.execute(
-            OPERATION_489,
+            OPERATION_493,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -195,7 +195,7 @@ class AsyncSettingsWithResponse:
         Call POST /api/v1/settings/reset.
         """
         return await self._core.execute(
-            OPERATION_490,
+            OPERATION_494,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -221,7 +221,7 @@ class AsyncSettingsWithRawResponse:
         Call GET /api/v1/settings.
         """
         return await self._core.execute_raw(
-            OPERATION_487,
+            OPERATION_491,
             (client_timezone,),
             options=options,
             response_media_type=response_media_type,
@@ -239,7 +239,7 @@ class AsyncSettingsWithRawResponse:
         Call PATCH /api/v1/settings.
         """
         return await self._core.execute_raw(
-            OPERATION_488,
+            OPERATION_492,
             (),
             body=body,
             media_type=media_type,
@@ -257,7 +257,7 @@ class AsyncSettingsWithRawResponse:
         Call GET /api/v1/settings/defaults.
         """
         return await self._core.execute_raw(
-            OPERATION_489,
+            OPERATION_493,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -273,7 +273,7 @@ class AsyncSettingsWithRawResponse:
         Call POST /api/v1/settings/reset.
         """
         return await self._core.execute_raw(
-            OPERATION_490,
+            OPERATION_494,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -299,7 +299,7 @@ class AsyncSettingsWithStreamingResponse:
         Call GET /api/v1/settings.
         """
         return self._core.stream(
-            OPERATION_487,
+            OPERATION_491,
             (client_timezone,),
             options=options,
             response_media_type=response_media_type,
@@ -317,7 +317,7 @@ class AsyncSettingsWithStreamingResponse:
         Call PATCH /api/v1/settings.
         """
         return self._core.stream(
-            OPERATION_488,
+            OPERATION_492,
             (),
             body=body,
             media_type=media_type,
@@ -335,7 +335,7 @@ class AsyncSettingsWithStreamingResponse:
         Call GET /api/v1/settings/defaults.
         """
         return self._core.stream(
-            OPERATION_489,
+            OPERATION_493,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -351,7 +351,7 @@ class AsyncSettingsWithStreamingResponse:
         Call POST /api/v1/settings/reset.
         """
         return self._core.stream(
-            OPERATION_490,
+            OPERATION_494,
             (),
             options=options,
             response_media_type=response_media_type,

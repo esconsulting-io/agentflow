@@ -66,7 +66,7 @@ void load();
       <div v-if="group.confusion_matrix.judge_pass_human_fail">False passes: {{ group.confusion_matrix.judge_pass_human_fail }}</div>
       <div v-if="group.confusion_matrix.judge_fail_human_pass">False failures: {{ group.confusion_matrix.judge_fail_human_pass }}</div>
       <template v-if="!saved && !run.is_holdout && canImprove && result && index === result.groups.length - 1">
-        <AcornStack direction="inline" gap="--acorn-space-sm">
+        <AcornStack direction="inline" gap="sm">
           <AcornButton v-if="canPrepare" variant="secondary" size="sm">
             <button type="button" :disabled="reserving || busy" @click="reserve('development')">Improve judge</button>
           </AcornButton>

@@ -90,8 +90,8 @@ export function useAgentNavigationTransition(root: Ref<HTMLElement | null>, kind
     } else {
       const rtl = getComputedStyle(host).direction === "rtl";
       const sign = (forward ? 1 : -1) * (rtl ? -1 : 1);
-      const distance = `calc(${sign} * var(--acorn-space-lg))`;
-      const outgoingDistance = `calc(${-sign} * var(--acorn-space-lg))`;
+      const distance = `calc(${sign} * var(--acorn-space-6))`;
+      const outgoingDistance = `calc(${-sign} * var(--acorn-space-6))`;
       animate(run, oldNavigation?.copy.querySelector(".agents-section-navigation-content") ?? null,
         [{ transform: "translateX(0)", opacity: 1 }, { transform: `translateX(${outgoingDistance})`, opacity: 0 }], 100);
       animate(run, menu,

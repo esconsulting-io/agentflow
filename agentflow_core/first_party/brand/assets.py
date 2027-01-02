@@ -12,7 +12,7 @@ from agentflow_core.database.connection import (
     get_database,
     set_current_tenant,
 )
-from agentflow_core.first_party.brand import require_brand_capability
+from agentflow_core.first_party.brand import fonts, require_brand_capability
 from agentflow_core.first_party.brand.brand_profile_service import (
     get_persisted_brand_profile,
     render_and_persist_brand_skill,
@@ -219,6 +219,9 @@ async def _run_brand_autofill(tenant: str | None, website_url: str, updated_by: 
                 data={"url": website_url, "error": error_message, "fields": sorted(profile_fields)},
                 exc_info=True,
             )
+
+    if profile_written and "typography" in profile_fields:
+        await fonts.sync_fonts(tenant, suggestion.detected_fonts)
 
     current_assets = await get_persisted_brand_assets()
     asset_fields = {

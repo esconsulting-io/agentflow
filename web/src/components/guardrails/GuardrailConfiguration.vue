@@ -97,7 +97,7 @@ async function copyModelId() {
 </template>
 <style scoped>
 .guardrail-fields{border:0;margin:0;padding:0;min-inline-size:0}
-.guardrail-model-identity{display:grid;grid-template-columns:var(--app-settings-field-columns);align-items:start;column-gap:var(--acorn-space-md);min-inline-size:0}
+.guardrail-model-identity{display:grid;grid-template-columns:var(--app-settings-field-columns);align-items:start;column-gap:var(--acorn-space-4);min-inline-size:0}
 .guardrail-model-id{overflow-wrap:anywhere;user-select:text}
-.guardrail-model-copy{display:flex;align-items:center;flex-wrap:wrap;gap:var(--acorn-space-sm);min-inline-size:0}
+.guardrail-model-copy{display:flex;align-items:center;flex-wrap:wrap;gap:var(--acorn-space-2);min-inline-size:0}
 </style>

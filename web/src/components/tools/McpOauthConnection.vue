@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed,onBeforeUnmount,onMounted,ref,shallowRef,watch} from 'vue';
+import {computed,onBeforeUnmount,onMounted,ref,shallowRef,toRaw,watch} from 'vue';
 import {AcornButton,AcornContentSection,AcornDisclosure,AcornInformationList,AcornLoadingIndicator,AcornStack} from '@es-agentflow/acorn-ui-vue';
 import {AcornHeading,AcornText} from '../AcornTypography';
 import type { McpCredential as McpCredentialResponse, McpServer } from "../../lib/responses/mcp.ts";
@@ -25,7 +25,8 @@ watch(key,load,{immediate:true});
 watch([state,credential],()=>emit('self',{contextKey:props.context.key,identityKey:oauthIdentity(props.context),serverId:props.server.id,phase:state.value==='checking'?'checking':state.value==='error'?'error':'ready',credential:credential.value}),{immediate:true});
 async function connect(){
  if(!authorized.value||props.blocked||state.value!=='ready')return;
- const context=structuredClone(props.context),serverId=props.server.id,capturedKey=key.value,version=generation,current=request=new AbortController();
+ const context=structuredClone({key:props.context.key,host:toRaw(props.context.host)});
+ const serverId=props.server.id,capturedKey=key.value,version=generation,current=request=new AbortController();
  const popup=window.open('about:blank','_blank');
  if(!popup){error.value='Allow the sign-in window, then try again.';return;}
  pendingPopup=popup;popup.opener=null;state.value='starting';error.value='';emit('busy',true);

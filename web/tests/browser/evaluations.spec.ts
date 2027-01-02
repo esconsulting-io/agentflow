@@ -148,8 +148,8 @@ test("the Lab layout keeps the Evaluations SurfaceHeader across tabs and widths"
   const navigation = page.getByRole("navigation", { name: "Agent Lab pages" });
   const tabs = page.getByRole("tablist", { name: "Evaluation sections" });
   await expect(area).toBeVisible();
-  await expect(tabs).toHaveCSS("height", "40px");
-  await expect(tabs.getByRole("tab", { name: "Runs", exact: true })).toHaveCSS("height", "28px");
+  await expect(tabs).toHaveCSS("height", "36px");
+  await expect(tabs.getByRole("tab", { name: "Runs", exact: true })).toHaveCSS("height", "32px");
   expect((await area.boundingBox())!.y).toBeLessThan((await navigation.boundingBox())!.y);
   await expect(identity.locator("[data-acorn-heading-icon]")).toBeVisible();
   await expect(layout).toHaveAttribute("data-composition-type", "shell-navigation");
@@ -2200,7 +2200,13 @@ test("answer review on a phone returns to the opening matrix cell", async ({ pag
   await passed.click();
   await expect(split).toHaveAttribute("view", "companion");
   await expect(grid).toBeHidden();
-  await expect(split.getByRole("heading", { name: "What should I do on my first day?", exact: true })).toBeFocused();
+  const title = split.getByRole("heading", { name: "What should I do on my first day?", exact: true });
+  await expect(title).toBeVisible();
+  if (await title.evaluate(element => element.scrollWidth > element.clientWidth)) {
+    await expect(split.getByRole("group", { name: "What should I do on my first day?", exact: true })).toBeFocused();
+    await page.keyboard.press("Tab");
+  }
+  await expect(title).toBeFocused();
   await split.getByRole("button", { name: "Back to attempts", exact: true }).click();
   await expect(split).toHaveAttribute("view", "primary");
   await expect(passed).toBeFocused();

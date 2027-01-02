@@ -10,7 +10,7 @@ import { checkAcornRelease } from '../scripts/ci/acorn-release.mjs';
 import { checkInstalledAcorn } from '../scripts/ci/acorn-installed.mjs';
 
 const version = '1.2.3', registry = 'https://registry.npmjs.org';
-const names = ['core', 'tokens', 'elements', 'vue', 'agentflow', 'lint'].map(name => `@es-agentflow/acorn-ui-${name}`);
+const names = ['core', 'tokens', 'elements', 'vue', 'react', 'lint', 'map-geography'].map(name => `@es-agentflow/acorn-ui-${name}`);
 const core = names[0], elements = names[2];
 const source = /Make the change in Acorn UI \(esconsulting-io\/agentflow-ui-neutral\)/;
 type Json = Record<string, unknown>;
@@ -148,6 +148,7 @@ test('linking a local Acorn checkout leaves nothing to commit and cannot pass th
   write(join(checkout, 'pnpm-workspace.yaml'), '');
   for (const name of names) {
     const directory = join(checkout, 'packages', name.split('acorn-ui-')[1]);
+    if (name.endsWith('-map-geography')) write(join(directory, 'manifest.json'), '{}');
     write(join(directory, 'package.json'), JSON.stringify({ name: name.replace('@es-agentflow/', '@esconsulting-io/'), version }));
     write(join(directory, 'dist/index.js'), 'export const name = "checkout";\n');
   }

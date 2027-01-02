@@ -44,7 +44,7 @@ defineExpose({ focusHeading: () => heading.value?.focus({ preventScroll: true })
 .create-panel-header {
   display: flex;
   align-items: center;
-  gap: var(--acorn-space-sm);
+  gap: var(--acorn-space-2);
   min-inline-size: 0;
 }
 </style>

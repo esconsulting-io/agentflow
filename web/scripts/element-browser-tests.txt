@@ -23,6 +23,8 @@ tenant-access-sdk.spec.ts
 conversation-topics.spec.ts › SDK topic settings use published defaults when optional controls are omitted
 cost-sdk.spec.ts › sdk/cost.entry.ready — live Cost deep link survives callback
 evaluations-live.spec.ts › a scored candidate opens validation and creates a new agent ready to chat
+evaluations.spec.ts › chart points open a quick view and full candidate details at desktop and phone widths
+evaluations.spec.ts › answer review on a phone returns to the opening matrix cell
 files-mutations-sdk.spec.ts › Files closes the upload drawer after independently confirming a saved file
 guardrails-sdk.spec.ts › SDK Guardrails tenant entry edits, validates, independently confirms Save and stages defaults
 knowledge-bases-sdk.spec.ts › SDK knowledge-base catalog and content accept omitted optional response metadata
@@ -31,7 +33,12 @@ memory-creation.spec.ts › Memory creates only the chosen user-scoped content, 
 mentions-sdk.spec.ts › SDK Mentions live entry loads saved definitions through the installed SDK without demo fallback
 model-access-sdk.spec.ts › SDK provider readback shows an authoritative source change immediately
 skills-sdk.spec.ts › SDK Skills live catalog loads verified records without any demo requests
+tools.spec.ts › MCP columns drop in order and all columns can be restored
 tools-sdk.spec.ts › SDK MCP discovery refreshes a Tools collection that was already loaded
+tools-sdk.spec.ts › SDK personal OAuth completes a Core handoff, recovers a lost acknowledgement and refuses a legacy callback
+tools-sdk.spec.ts › SDK standalone OAuth preserves and reauthorizes the selected tenant during Core flow polling
+tools-sdk.spec.ts › SDK tenantSwitching OAuth preserves and reauthorizes the selected tenant during Core flow polling
+tools-sdk.spec.ts › SDK Core OAuth keeps a stable principal identity after a verified permission role cycle
 usage-sdk.spec.ts › sdk/usage.entry — callback, all native tabs and range use the live SDK
 wiki-sdk.spec.ts › Wiki browses actual SDK pages and opens saved Markdown without demo fallback
 wiki-sdk.spec.ts › Wiki page rows share a full-row hover and keyboard focus highlight

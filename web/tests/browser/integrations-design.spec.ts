@@ -289,5 +289,6 @@ test('primary integration action uses light text in light theme and stays readab
  await page.mouse.down();await page.waitForTimeout(200);const pressed=await ratio();await page.mouse.up();expect(contrast(pressed.foreground,pressed.background)).toBeGreaterThanOrEqual(4.5);
  await clickSettledClose(panel(page).getByRole('button',{name:'Close integration settings',exact:true}));
  await page.evaluate(()=>{document.documentElement.dataset.theme='dark';});
- await expect(add).toHaveCSS('color','rgb(19, 19, 19)');
+ const dark = await ratio();
+ expect(contrast(dark.foreground, dark.background)).toBeGreaterThanOrEqual(4.5);
 });

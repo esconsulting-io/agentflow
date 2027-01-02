@@ -16,8 +16,8 @@ const views = {
 const cases = [
   { type: 'invitation_draft', sample: 'titled' },
   { type: 'meeting_agenda', sample: 'empty' },
-  ...['single', 'multiple', 'empty'].map(sample => ({ type: 'entity_brief', sample })),
-  ...['single', 'multiple', 'empty'].map(sample => ({ type: 'data_dictionary', sample })),
+  ...['single', 'small', 'multiple', 'empty'].map(sample => ({ type: 'entity_brief', sample })),
+  ...['single', 'small', 'multiple', 'empty'].map(sample => ({ type: 'data_dictionary', sample })),
   ...Object.entries(views).map(([type, sample]) => ({ type, sample })),
   ...['single', 'multiple', 'empty'].map(sample => ({ type: 'action_list', sample })),
 ];
@@ -38,7 +38,7 @@ for (const { type, sample } of cases) {
     }
     if (type === 'entity_brief') {
       if (sample === 'empty') example_data.rows = [];
-      if (sample === 'multiple') {
+      if (sample === 'multiple' || sample === 'small') {
         example_data.title = 'Cedar Labs';
         example_data.summary = 'Renewal is due April 18. Usage grew in March, but two support tickets remain open.';
         example_data.rows = [
@@ -46,9 +46,12 @@ for (const { type, sample } of cases) {
           { signal: 'Active seats', value: '84 of 100', source: 'March usage report' },
           { signal: 'Monthly sessions', value: '+16%', source: 'Product analytics' },
           { signal: 'Open tickets', value: 2, source: 'Support queue' },
-          { signal: 'Overdue invoices', value: 0, source: 'Billing ledger' },
+          { signal: 'Overdue invoices', value: 0, source: 'Billing ledger', source_url: 'https://billing.example/ledger' },
           { signal: 'Next review', value: 'April 8', source: 'Account calendar' },
+          { signal: 'Owner', value: 'Maya', source: 'Internal notes', source_url: 'javascript:alert(1)' },
+          { signal: 'Plan', value: 'Team', source: 'https://plans.example/team' },
         ];
+        if (sample === 'multiple') example_data.rows.push({ signal: 'Region', value: 'West', source: 'CRM' });
       }
     }
     if (type === 'action_list') {
@@ -57,13 +60,19 @@ for (const { type, sample } of cases) {
     }
     if (type === 'data_dictionary') {
       if (sample === 'empty') example_data.rows = [];
-      if (sample === 'multiple') {
-        example_data.rows.push(...['Account', 'Region', 'Date', 'Channel', 'Customer'].map(name =>
+      if (sample === 'multiple' || sample === 'small') {
+        const names = ['Account', 'Region', 'Date', 'Channel', 'Customer', 'Currency', 'Order ID'];
+        if (sample === 'multiple') names.push('Tax');
+        example_data.rows.push(...names.map(name =>
           ({ name, kind: 'Dimension', definition: name === 'Region' ? 'Assigned territory' : name + ' on the order' })));
       }
     }
-    const scrollable = type === 'record_list' || type === 'record_review';
-    if (scrollable) await page.setViewportSize({ width: 375, height: 820 });
+    const scrollEdges = {
+      record_list: ['Prototype', 'September 15'],
+      record_review: ['Cedar Health', 'West'],
+      change_results: ['West', 'Missing owner'],
+    }[type];
+    if (scrollEdges) await page.setViewportSize({ width: 375, height: 820 });
     if (type === 'record_review') example_data.rows[0].record = 'Cedar Health';
     if (type === 'record_list') {
       const fields = { Team: 'Engineering', Status: 'In progress', Review: 'September 15' };
@@ -85,9 +94,9 @@ for (const { type, sample } of cases) {
     try {
       await waitForChatComposer(page);
       const view = page.locator('[data-acorn-chat-inline-media]');
-      if (scrollable) {
+      if (scrollEdges) {
         const port = view.locator('acorn-table');
-        const firstCell = port.getByText(type === 'record_list' ? 'Prototype' : 'Cedar Health', { exact: true });
+        const firstCell = port.getByText(scrollEdges[0], { exact: true });
         await expect(firstCell).toBeInViewport();
         await expect(view.getByRole('button', { name: /^Show all columns/ })).toHaveCount(0);
         await expect(port).toHaveAttribute('data-acorn-table-scroll-fades', 'right');
@@ -96,7 +105,7 @@ for (const { type, sample } of cases) {
         await port.evaluate(el => { el.scrollLeft = el.scrollWidth; });
         await expect(port).toHaveAttribute('data-acorn-table-scroll-fades', 'left');
         if (type === 'record_review') await expect(port.getByText('Central')).toBeInViewport();
-        await expect(port.getByText(type === 'record_list' ? 'September 15' : 'West', { exact: true })).toBeInViewport({ ratio: 1 });
+        await expect(port.getByText(scrollEdges[1], { exact: true })).toBeInViewport({ ratio: 1 });
         await page.setViewportSize({ width: 1440, height: 900 });
         await port.evaluate(el => { el.scrollLeft = 0; });
         await expect(firstCell).toBeInViewport();
@@ -158,28 +167,57 @@ for (const { type, sample } of cases) {
           await expect(view.getByText('March report')).toBeVisible();
         } else {
           await expect(view.getByRole('heading', { name: 'Cedar Labs' })).toBeVisible();
+          if (sample === 'small') {
+            await expect(view.locator('tbody tr')).toHaveCount(8);
+            await expect(view.getByRole('searchbox')).toHaveCount(0);
+            await expect(view.getByRole('link', { name: /plans.example/ })).toHaveAttribute('href', 'https://plans.example/team');
+            await expect(view.getByText('Internal notes', { exact: true })).toBeVisible();
+            await expect(view.locator('tbody a')).toHaveCount(2);
+            return;
+          }
+          await page.setViewportSize({ width: 360, height: 820 });
+          await expect(view.getByRole('columnheader')).toHaveCount(1);
+          await expect.poll(() => view.locator('acorn-table').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
           await view.getByRole('searchbox', { name: 'Search evidence' }).fill('ledger');
           const match = view.locator('tbody tr');
           await expect(match).toHaveCount(1);
           await expect(match).toContainText('Overdue invoices');
+          const link = match.getByRole('link', { name: /Billing ledger/ });
+          await expect(link).toHaveAttribute('href', 'https://billing.example/ledger');
+          await expect(link).toHaveAttribute('target', '_blank');
           await expect(match.getByText('0', { exact: true })).toBeVisible();
         }
         return;
       }
       if (type === 'data_dictionary') {
         await expect(view.getByRole('heading', { name: 'Sales model' })).toBeVisible();
+        if (sample === 'small') {
+          await expect(view.locator('tbody h4')).toHaveCount(8);
+          await expect(view.getByRole('searchbox')).toHaveCount(0);
+          return;
+        }
         if (sample !== 'multiple') {
           await expect(view.getByRole('table')).toHaveCount(0);
           await expect(view.getByText(sample === 'single' ? 'Sum of order values' : 'No fields available.')).toBeVisible();
           return;
         }
         const search = view.getByRole('searchbox', { name: 'Search fields' });
+        await view.getByRole('button', { name: /Type sorting/ }).click();
+        await page.getByRole('menuitem', { name: 'Sort ascending', exact: true }).click();
         await search.fill('territory');
+        await page.setViewportSize({ width: 360, height: 820 });
+        const cells = view.locator('tbody tr > :is(th, td)');
+        await expect(cells).toHaveCount(1);
+        for (const text of ['Region', 'Dimension', 'Assigned territory']) await expect(cells.getByText(text, { exact: true })).toBeVisible();
+        await expect.poll(() => view.locator('acorn-table').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await expect(cells).toHaveCount(2);
+        await expect(search).toHaveValue('territory');
         await expect(view.locator('tbody h4')).toHaveText(['Region']);
         await search.fill('unmatched');
         await expect(view.getByRole('heading', { name: 'No matching fields' })).toBeVisible();
         await view.getByRole('button', { name: 'Clear search' }).click();
-        await expect(view.locator('tbody h4')).toHaveCount(6);
+        await expect(view.locator('tbody h4')).toHaveCount(9);
         await view.getByRole('button', { name: /Field/i }).first().click();
         await page.getByRole('menuitem', { name: 'Sort ascending', exact: true }).click();
         await expect(view.locator('tbody h4').first()).toHaveText('Account');
@@ -506,8 +544,13 @@ test('saved email keeps recipients, subject, message and attachments readable on
     await expect(page.getByText('Draft notes', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Close preview' }).click();
     const message = panel.getByRole('textbox', { name:'Message' });
-    await message.press('ControlOrMeta+a');
-    await message.press('ControlOrMeta+b');
+    await message.click();
+    await expect(message).toBeFocused();
+    await page.keyboard.press('ControlOrMeta+a');
+    await expect.poll(() => message.evaluate(node => node.ownerDocument.getSelection()?.toString())).toContain('Please review the attached proposal.');
+    await message.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await page.keyboard.press('ControlOrMeta+b');
+    await expect(message.locator('strong').last()).toHaveText('Please review the attached proposal.');
     await page.keyboard.type('Review this');
     await expect(message.locator('strong')).toHaveText('Review this');
     await action('Edit subject').click();

@@ -186,6 +186,7 @@ function remove(record, detach = true) {
   } else {
     const detachChildren = record.to != null || (detach && (view.type === Fragment || view.type === Teleport));
     for (const child of record.children ?? []) remove(child, detachChildren);
+    record.removed = true;
     for (const [dir] of view.directives ?? []) invoke(dir?.beforeUnmount, el);
     if (detach) {
       el.remove();
@@ -198,6 +199,10 @@ function remove(record, detach = true) {
 
 function move(record, container, anchor) {
   if (record.first.parentNode !== container || record.last.nextSibling === anchor) return;
+  moveRange(record, container, anchor);
+}
+
+function moveRange(record, container, anchor) {
   let node = record.first;
   while (node) {
     const next = node.nextSibling;
@@ -256,7 +261,7 @@ function patch(container, old, view, anchor, parent, context) {
     }
     const to = type === Teleport && !props.disabled ? (typeof props.to === "string" ? document.querySelector(props.to) : props.to) : null;
     if (record.to !== to && old) for (const child of record.children) {
-      if (child.first === child.last) (to ?? container).insertBefore(child.first, to ? null : record.last);
+      moveRange(child, to ?? container, to ? null : record.last);
     }
     record.to = to;
     children(record, to ?? container, to ? null : record.last, parent, context);
@@ -270,7 +275,11 @@ function patch(container, old, view, anchor, parent, context) {
     const element = view.el = record.first;
     record.attrs = attributes(element, record.attrs ?? {}, view);
     children(record, element, null, parent, context);
-    directives(element, view, prior, !old);
+    if (view.directives?.length) {
+      directives(element, view, prior, !old, hook => enqueue(() => {
+        if (!record.removed) hook();
+      }, 2));
+    }
     if (!old) {
       invoke(view.motion?.onBeforeEnter, element);
       container.insertBefore(element, anchor);

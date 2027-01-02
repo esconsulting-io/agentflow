@@ -27,10 +27,10 @@ defineExpose({ focusHeading: () => heading.value?.focus({ preventScroll: true })
         <h2 v-if="titleInContent" role="presentation">{{ title }}</h2>
         <component v-else :is="as === 'section' ? 'h2' : 'h1'" :id="headingId" ref="heading" tabindex="-1">{{ title }}</component>
       </AcornHeading>
-      <AcornMainContent :variant="$slots.preview ? 'full-width' : 'narrow'">
+      <AcornMainContent :width="$slots.preview ? 'full' : 'narrow'">
         <div :class="{ 'create-workspace-split': $slots.preview }">
           <div :class="{ 'create-workspace-pane': $slots.preview }">
-            <AcornStack class="create-workspace-column" gap="--acorn-space-md">
+            <AcornStack class="create-workspace-column" gap="md">
               <AcornHeading v-if="titleInContent" size="xl">
                 <component :is="as === 'section' ? 'h2' : 'h1'" :id="headingId" ref="heading" tabindex="-1">{{ title }}</component>
               </AcornHeading>
@@ -83,11 +83,11 @@ defineExpose({ focusHeading: () => heading.value?.focus({ preventScroll: true })
 .create-workspace-pane {
   flex: none;
   min-inline-size: 0;
-  padding: var(--acorn-space-md);
+  padding: var(--acorn-space-4);
 }
 
 .create-workspace-preview {
-  --app-surface-background: var(--acorn-app-subtle-background);
+  --app-surface-background: var(--acorn-bg-subtle);
 
   block-size: auto;
   flex: none;
@@ -105,7 +105,7 @@ defineExpose({ focusHeading: () => heading.value?.focus({ preventScroll: true })
     flex: 1;
     min-block-size: 0;
     overflow: auto;
-    padding: calc(var(--acorn-space-xl) + var(--acorn-space-lg)) var(--acorn-space-xl) var(--acorn-space-xl);
+    padding: calc(var(--acorn-space-8) + var(--acorn-space-6)) var(--acorn-space-8) var(--acorn-space-8);
   }
 }
 </style>

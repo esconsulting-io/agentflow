@@ -16,4 +16,4 @@ defineExpose({focusFeedback:()=>(check.value??error.value)?.focus()});
   <div class="model-save-actions"><AcornButton v-if="save.uncertain" variant="secondary" size="sm"><button ref="check" type="button" :disabled="save.busy" @click="$emit('reconcile')">Check saved provider</button></AcornButton><AcornButton v-if="save.reviewReady" variant="secondary" size="sm"><button type="button" :disabled="save.busy" @click="$emit('review')">Review saved provider</button></AcornButton></div>
  </AcornStack>
 </template>
-<style scoped>.model-save-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:var(--acorn-space-sm);}</style>
+<style scoped>.model-save-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:var(--acorn-space-2);}</style>

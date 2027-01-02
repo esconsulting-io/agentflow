@@ -5,12 +5,13 @@ agents:
 tags:
   - report
   - document
-  - presentation
 required_artifacts:
   - report
 ---
 
 # Report Preparation Playbook
+
+For a manually advanced presentation or PowerPoint, use load_artifact_spec("deck") when available. It includes the slides skill.
 
 Use the report specification for format and delivery. Answer conversational questions directly.
 

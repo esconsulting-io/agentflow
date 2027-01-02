@@ -34,12 +34,16 @@ const usageReportBodies = Object.values(routedViews.usage.tabs).flatMap(({ regio
 
 export default [
   { ignores: ['dist/**', 'node_modules/**', '.wrangler/**', 'prototypes/**', 'public/**', 'test-results/**', 'playwright-report/**', ] },
-  ...acorn.configs.recommended,
+  ...acorn.configs.strict,
   { plugins: { vue: pluginVue } },
   // Change-scoped lint also reads typed test fixtures.
   {
-    files: ['examples/element-hosts/**/*.{ts,tsx}', 'tests/**/*.ts', 'scripts/**/*.ts', 'server/**/*.ts', 'playwright*.ts'],
+    files: ['examples/element-hosts/**/*.{ts,tsx}', 'integration/{src,tests}/**/*.{ts,tsx}', 'tests/**/*.ts', 'scripts/**/*.ts', 'server/**/*.ts', 'playwright*.ts'],
     languageOptions: { parser: tseslint.parser, parserOptions: { sourceType: 'module' } },
+  },
+  {
+    files: ['integration/{src,tests}/**/*.vue'],
+    languageOptions: { parser: vueParser, parserOptions: { parser: tseslint.parser, sourceType: 'module', extraFileExtensions: ['.vue'] } },
   },
   {
     files: ['tests/**/*.vue'],

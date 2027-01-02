@@ -137,6 +137,6 @@ onScopeDispose(workspace.registerLeaveGuard({ label: "the new prompt block", blo
 
 <style scoped>
 /* Arrangement only. */
-.p11-create { display: grid; gap: var(--acorn-space-xs); justify-items: start; min-inline-size: 0; }
+.p11-create { display: grid; gap: var(--acorn-space-1); justify-items: start; min-inline-size: 0; }
 .p11-create > [role="status"]:empty { display: none; }
 </style>

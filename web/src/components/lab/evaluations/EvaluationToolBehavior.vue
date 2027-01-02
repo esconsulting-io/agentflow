@@ -135,7 +135,7 @@ function apply() {
     </Teleport>
     <AcornText v-if="loading" size="sm" role="status"><p>Loading tool templates…</p></AcornText>
     <template v-if="error && !(splitMocks && draft)">
-      <AcornInlineAlert v-if="splitMocks" tone="critical" announcement="polite">
+      <AcornInlineAlert v-if="splitMocks" tone="danger" announcement="polite">
         <div data-acorn-inline-alert-message><p>{{ error }}</p></div>
       </AcornInlineAlert>
       <AcornText v-else size="sm" role="alert"><p>{{ error }}</p></AcornText>
@@ -143,6 +143,6 @@ function apply() {
   </SettingsSection>
 </template>
 <style scoped>
-.tool-actions { display: flex; flex-wrap: wrap; gap: var(--acorn-space-sm); }
+.tool-actions { display: flex; flex-wrap: wrap; gap: var(--acorn-space-2); }
 .mock-response { white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>

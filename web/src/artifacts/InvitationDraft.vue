@@ -106,13 +106,13 @@ async function save() {
             <AcornButton variant="ghost" size="sm" class="cancel"><button type="button" :disabled="busy" @click="close">Cancel</button></AcornButton>
             <AcornButton variant="primary" size="sm" :loading="busy"><button type="submit" :disabled="!ready">Save</button></AcornButton>
           </AcornStack>
-          <AcornInlineAlert v-if="error" tone="critical" announcement="assertive"><div data-acorn-inline-alert-message>{{ error }}</div></AcornInlineAlert>
+          <AcornInlineAlert v-if="error" tone="danger" announcement="assertive"><div data-acorn-inline-alert-message>{{ error }}</div></AcornInlineAlert>
           <AcornInput><AcornFormField label="Title"><input ref="first" v-model="editor.title" required :disabled="busy" /></AcornFormField></AcornInput>
           <AcornText v-if="'when' in draft" size="sm" tone="secondary"><span>Original time · {{ draft.when }}</span></AcornText>
           <AcornStack class="schedule" :inert="busy">
             <AcornStack v-for="endpoint in endpoints" :key="endpoint.date" direction="inline" class="times">
               <AcornDatePicker :value="editor[endpoint.date] ? [editor[endpoint.date]] : []" :time-zone="editor.timeZone || 'UTC'"
-                @acorn-date-picker-request="setDate(endpoint.date, $event.detail.value[0] ?? '')">
+                @date-picker-request="setDate(endpoint.date, $event.detail.value[0] ?? '')">
                 <AcornInput><AcornFormField :label="endpoint.label + ' date'"><input :name="endpoint.date" type="text" data-acorn-date-picker-input placeholder="YYYY-MM-DD" required /></AcornFormField></AcornInput>
                 <button type="button" data-acorn-date-picker-trigger :aria-label="'Choose ' + endpoint.time + ' date'"></button>
               </AcornDatePicker>
@@ -137,13 +137,13 @@ async function save() {
 </template>
 
 <style scoped>
-.identity { flex-wrap: nowrap; align-items: center; --acorn-stack-gap: var(--acorn-space-sm); }
+.identity { flex-wrap: nowrap; align-items: center; --acorn-stack-gap: var(--acorn-space-2); }
 .identity acorn-heading { flex: 1; overflow-wrap: anywhere; }
 .cancel { margin-inline-start: auto; }
-.addresses { --acorn-stack-gap: var(--acorn-space-xs); }
+.addresses { --acorn-stack-gap: var(--acorn-space-1); }
 .details { --acorn-information-list-term-inline-size: 4rem; }
 .schedule { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
-.times { flex-wrap: wrap; --acorn-stack-gap: var(--acorn-space-sm); }
+.times { flex-wrap: wrap; --acorn-stack-gap: var(--acorn-space-2); }
 .times > acorn-date-picker { flex: 1.1 1 8.2rem; min-inline-size: 0; }
 .times > acorn-input { flex: 1 1 7.5rem; min-inline-size: 0; }
 .when { text-wrap: balance; }

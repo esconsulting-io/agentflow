@@ -23,11 +23,6 @@ defineProps<{
 </template>
 
 <style scoped>
-.file-content-preview {
-  --acorn-content-preview-background: var(--acorn-app-surface-background);
-  --acorn-content-preview-foreground: var(--acorn-app-foreground);
-}
-
 .file-content-preview :deep([data-acorn-content-preview-expand-wrap]) { display: none; }
 .file-content-preview :deep([data-acorn-content-preview-frame]:has([data-acorn-content-preview-copy][title='Copied']) > [role='status']) {
   position: absolute;

@@ -207,7 +207,7 @@ test('invalid and over-budget Office attachments preserve their original downloa
 });
 
 async function controlOfficeWorker(page: Page, action: 'hold' | 'deny') {
-  const assets = new URL('./assets/', import.meta.resolve('@es-agentflow/acorn-ui-agentflow'));
+  const assets = new URL('./assets/', import.meta.resolve('../../integration/dist/index.js'));
   const files = (await readdir(assets)).filter(file => /^chat-office-attachment\.worker[-.].*\.js$/.test(file));
   expect(files).toHaveLength(1);
   const source = await readFile(new URL(files[0]!, assets), 'base64');

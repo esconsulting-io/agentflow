@@ -1,1 +1,1 @@
-export { chatArtifactDownload, podcastBlob, chatPodcastAsset, savedChatArtifactReads } from '@es-agentflow/acorn-ui-agentflow/conversation';
+export { chatArtifactDownload, podcastBlob, chatPodcastAsset, savedChatArtifactReads } from '../../integration/dist/conversation.js';

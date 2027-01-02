@@ -1,6 +1,7 @@
 # Only the files that `pnpm install`, the Acorn release check and `pnpm build:node` read.
 *
 !package.json
+!patches
 !pnpm-lock.yaml
 !.npmrc
 !index.html
@@ -9,6 +10,12 @@
 !public
 !server
 !src
+!integration/src
+!integration/build.mjs
+!integration/bundled-notices.mjs
+!integration/tsconfig.json
+!integration/LICENSE
+!integration/NOTICE
 !scripts
 !docs/workflows/*-candidate.json
 **/.env*

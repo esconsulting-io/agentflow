@@ -11941,6 +11941,20 @@
         "title": "Body_upload_batch_file_api_v1_batches_upload_post",
         "type": "object"
       },
+      "Body_upload_brand_media_api_v1_brand_media__kind__post": {
+        "properties": {
+          "file": {
+            "contentMediaType": "application/octet-stream",
+            "title": "File",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "title": "Body_upload_brand_media_api_v1_brand_media__kind__post",
+        "type": "object"
+      },
       "Body_upload_file_api_v1_files_post": {
         "properties": {
           "categories": {
@@ -21351,6 +21365,24 @@
             "maxItems": 12,
             "title": "Spacing Px",
             "type": "array"
+          },
+          "website_images": {
+            "items": {
+              "$ref": "#/components/schemas/BrandLink"
+            },
+            "maxItems": 16,
+            "title": "Website Images",
+            "type": "array"
+          },
+          "website_samples": {
+            "items": {
+              "maxLength": 600,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 16,
+            "title": "Website Samples",
+            "type": "array"
           }
         },
         "title": "DesignTokens",
@@ -26360,6 +26392,34 @@
           "content"
         ],
         "title": "ExecutionFrame",
+        "type": "object"
+      },
+      "Face": {
+        "properties": {
+          "data": {
+            "title": "Data",
+            "type": "string"
+          },
+          "family": {
+            "title": "Family",
+            "type": "string"
+          },
+          "italic": {
+            "title": "Italic",
+            "type": "boolean"
+          },
+          "weight": {
+            "title": "Weight",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "family",
+          "weight",
+          "italic",
+          "data"
+        ],
+        "title": "Face",
         "type": "object"
       },
       "FailedTurnRetryRequest": {
@@ -77653,6 +77713,260 @@
         "summary": "Stream Batch Status",
         "tags": [
           "batches"
+        ]
+      }
+    },
+    "/api/v1/brand-fonts": {
+      "get": {
+        "description": "Return matching presentation font faces for this tenant, including embedded font data.",
+        "operationId": "presentation_fonts_api_v1_brand_fonts_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "family",
+            "required": true,
+            "schema": {
+              "items": {
+                "maxLength": 120,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 8,
+              "minItems": 1,
+              "title": "Family",
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 8,
+              "maximum": 8,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Face"
+                  },
+                  "title": "Response Presentation Fonts Api V1 Brand Fonts Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Load the tenant\u2019s presentation fonts",
+        "tags": [
+          "brand"
+        ]
+      }
+    },
+    "/api/v1/brand-media": {
+      "get": {
+        "description": "List stored brand asset names for the authenticated tenant.",
+        "operationId": "list_brand_media_api_v1_brand_media_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 1000,
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "title": "Response List Brand Media Api V1 Brand Media Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Brand Media",
+        "tags": [
+          "brand"
+        ]
+      }
+    },
+    "/api/v1/brand-media/{kind}": {
+      "post": {
+        "description": "Save an image, font or presentation in the tenant brand library.",
+        "operationId": "upload_brand_media_api_v1_brand_media__kind__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "enum": [
+                "logos",
+                "photography",
+                "illustrations",
+                "backgrounds",
+                "fonts",
+                "presentations",
+                "templates"
+              ],
+              "title": "Kind",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_brand_media_api_v1_brand_media__kind__post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Upload Brand Media Api V1 Brand Media  Kind  Post",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Upload Brand Media",
+        "tags": [
+          "brand"
+        ]
+      }
+    },
+    "/api/v1/brand-media/{kind}/{name}": {
+      "delete": {
+        "description": "Remove the named asset from the tenant brand library.",
+        "operationId": "delete_brand_media_api_v1_brand_media__kind___name__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "enum": [
+                "logos",
+                "photography",
+                "illustrations",
+                "backgrounds",
+                "fonts",
+                "presentations",
+                "templates"
+              ],
+              "title": "Kind",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-f0-9]{64}-[\\w .-]{1,80}\\.(png|jpeg|ttf|pptx)$",
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Delete Brand Media",
+        "tags": [
+          "brand"
         ]
       }
     },

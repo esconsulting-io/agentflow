@@ -1,6 +1,6 @@
 <script lang="ts">
-import { ChatSurface } from '@es-agentflow/acorn-ui-agentflow';
-import '@es-agentflow/acorn-ui-agentflow/styles.css';
+import { ChatSurface } from '../../../integration/dist/index.js';
+import '../../../integration/dist/styles.css';
 
 export default ChatSurface;
 </script>

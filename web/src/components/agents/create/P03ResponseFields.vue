@@ -58,7 +58,7 @@ function removeValue(field: SchemaField, index: number) { field.allowedValues.sp
     <!-- Adding comes before the list, so it stays in reach however many fields there are. -->
     <div><AcornButton variant="secondary" size="sm"><button type="button" :aria-label="parent ? `Add nested field to field ${parent}` : undefined" @click="add"><AppIcon name="action.add" data-acorn-button-icon="start" />{{ parent ? 'Add nested field' : 'Add field' }}</button></AcornButton></div>
     <AcornText v-if="!fields.length" size="sm" tone="secondary"><p>{{ parent ? 'Add the fields of this object.' : 'Add the fields the agent should return.' }}</p></AcornText>
-    <AcornDisclosure v-for="(field, index) in fields" :key="field.id" :label="`${path(index)}. ${field.name.trim() || 'Unnamed field'}`" size="sm" summary-width="full" content-gap="--acorn-space-md" :open="!collapsed.has(field.id)" @disclosure-toggle="toggled($event, field)">
+    <AcornDisclosure v-for="(field, index) in fields" :key="field.id" :label="`${path(index)}. ${field.name.trim() || 'Unnamed field'}`" size="sm" summary-width="full" content-gap="--acorn-space-4" :open="!collapsed.has(field.id)" @disclosure-toggle="toggled($event, field)">
       <AcornStack slot="trailing" direction="inline" align="start">
         <AcornText size="sm" tone="secondary"><span>{{ rowSummary(field) }}</span></AcornText>
         <AcornBadge v-if="hiddenProblems(field)" tone="danger" size="xs">{{ hiddenProblems(field) === 1 ? '1 problem' : `${hiddenProblems(field)} problems` }}</AcornBadge>

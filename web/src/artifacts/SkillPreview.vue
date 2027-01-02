@@ -47,7 +47,7 @@ const status = computed(() => props.state?.discarded ? 'Discarded' : props.state
 </template>
 
 <style scoped>
-.skill-summary { margin-block-start: var(--acorn-space-md); }
-.skill-tags { --acorn-stack-gap: var(--acorn-space-xs); }
-.skill-files { block-size: 65dvh; margin-block-start: var(--acorn-space-md); }
+.skill-summary { margin-block-start: var(--acorn-space-4); }
+.skill-tags { --acorn-stack-gap: var(--acorn-space-1); }
+.skill-files { block-size: 65dvh; margin-block-start: var(--acorn-space-4); }
 </style>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, shallowRef, watch } from 'vue';
-import type { ChatArtifactRendererContext } from '@es-agentflow/acorn-ui-agentflow';
+import type { ChatArtifactRendererContext } from '../../integration/dist/index.js';
 import {
   AcornBadge, AcornButton, AcornCard, AcornDatePicker, AcornForm, AcornFormField, AcornHeading,
   AcornInformationList, AcornInlineAlert, AcornInput, AcornSelect, AcornStack, AcornText, AcornTextArea, AcornTooltip,
@@ -88,13 +88,13 @@ async function save() {
             <AcornButton variant="ghost" size="sm"><button type="button" :disabled="busy" @click="close">Cancel</button></AcornButton>
             <AcornButton variant="primary" size="sm" :loading="busy"><button type="submit" :disabled="busy || !editor.subject.trim()">Save</button></AcornButton>
           </header>
-          <AcornInlineAlert v-if="failed" tone="critical" announcement="assertive"><div data-acorn-inline-alert-message>Couldn’t save the task. Your edits are still here. Check for a newer version before retrying.</div></AcornInlineAlert>
+          <AcornInlineAlert v-if="failed" tone="danger" announcement="assertive"><div data-acorn-inline-alert-message>Couldn’t save the task. Your edits are still here. Check for a newer version before retrying.</div></AcornInlineAlert>
           <AcornTextArea><AcornFormField label="Task name"><textarea ref="first" v-model="editor.subject" rows="2" required :disabled="busy" class="subject" /></AcornFormField></AcornTextArea>
           <AcornTextArea><AcornFormField label="Description"><textarea v-model="editor.details" rows="4" :disabled="busy" /></AcornFormField></AcornTextArea>
           <div class="fields">
             <AcornInput><AcornFormField label="Assignees"><input v-model="editor.assignees" :disabled="busy" /></AcornFormField></AcornInput>
             <AcornDatePicker :inert="busy" :value="editor.dueDate ? [editor.dueDate] : []"
-              @acorn-date-picker-request="editor.dueDate = $event.detail.value[0] ?? ''">
+              @date-picker-request="editor.dueDate = $event.detail.value[0] ?? ''">
               <AcornInput><AcornFormField label="Due date"><input data-acorn-date-picker-input placeholder="YYYY-MM-DD" /></AcornFormField></AcornInput>
               <button type="button" data-acorn-date-picker-trigger aria-label="Choose due date"></button>
             </AcornDatePicker>
@@ -115,10 +115,10 @@ async function save() {
 </template>
 
 <style scoped>
-header { display: flex; align-items: center; gap: var(--acorn-space-sm); }
+header { display: flex; align-items: center; gap: var(--acorn-space-2); }
 header > :first-child { margin-inline-end: auto; min-width: 0; }
 header > :not(:first-child) { flex: none; }
-.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: var(--acorn-space-sm); }
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: var(--acorn-space-2); }
 .subject { field-sizing: content; max-block-size: 5lh; }
 .details { --acorn-information-list-term-inline-size: 6rem; }
 h3, p, dd { overflow-wrap: anywhere; }
