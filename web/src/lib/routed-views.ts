@@ -6608,7 +6608,7 @@ export const routedViews = {
         'chat-question-form': {
           name: 'Chat questions',
           kind: 'form',
-          files: ['src/lib/live-chat-workspace-view.ts'],
+          files: ['src/lib/live-chat-workspace-view.ts', 'integration/src/lib/live-chat.ts'],
           facts: {
             task: 'answer-agent-questions',
           },
@@ -6624,6 +6624,10 @@ export const routedViews = {
               facts: {
                 navigation: 'steps',
               },
+            },
+            'answered-elsewhere': {
+              name: 'Follow a reply after answering in another client',
+              facts: { updates: 'live', displays: 'response-history', follows: 'resumed-reply' },
             },
             resolved: {
               name: 'Review submitted, answered or skipped questions',

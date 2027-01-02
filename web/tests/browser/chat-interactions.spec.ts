@@ -308,6 +308,67 @@ test('a pending question keeps its card through reconnect and partial completion
   }
 });
 
+test('an idle chat follows a question answered elsewhere through the resumed reply', async ({ page, context }, info) => {
+  const wire = sdkChatApi();
+  const changes = wire.watchBackground(savedChatId);
+  const replies = wire.followSaved(savedChatId);
+  const conversation = wire.conversations.get(savedChatId)!;
+  const root = { call_id: 'root', root_call_id: 'root', call_type: 'agent' };
+  const prompt = 'Which format should I use?';
+  const intro = 'I’ll use CSV for now.';
+  const request = {
+    id: 'export', tool_name: 'ask_question', wait_for_answer: false, status: 'pending',
+    questions: [{ id: 'format', prompt, allow_freeform: true, options: [{ id: 'csv', label: 'CSV' }, { id: 'pdf', label: 'PDF' }] }],
+  };
+  const messages = [
+    { id: 'user', role: 'user', content: 'Export my report.' },
+    { id: 'first', role: 'assistant', content: intro, status: 'completed', metadata: { root_call_id: root.call_id },
+      unifiedEvents: [
+        { ...root, type: 'start', seq: 1, content: { role: 'agent' } },
+        { ...root, call_type: 'tool', call_id: 'ask', parent_call_id: root.call_id, type: 'question_required', seq: 2, content: request },
+        { ...root, type: 'delta', seq: 3, content: intro },
+        { ...root, type: 'end', seq: 4, content: { result: intro } },
+      ] },
+  ];
+  wire.messages.set(savedChatId, messages);
+  const { close } = await connectLiveChat(context, page, wire);
+  try {
+    const pending = page.getByRole('region', { name: 'Pending questions' });
+    await expect(pending.getByRole('heading', { name: prompt })).toBeVisible();
+    const composer = await waitForChatComposer(page);
+    await composer.fill('Keep this draft');
+    await page.screenshot({ path: info.outputPath('question-open.png') });
+
+    await expect.poll(changes.connected).toBe(1);
+    Object.assign(request, { status: 'answered', answers: { format: 'Excel workbook' } });
+    Object.assign(conversation, { has_active_generation: true, latest_run_status: 'running' });
+    const run = { id: 'resumed', conversation_id: savedChatId, message_id: 'seed', root_call_id: 'reply', status: 'running', done: false };
+    wire.runs.set(savedChatId, [run]);
+    changes.publish();
+
+    await expect(pending).toBeHidden();
+    await expect.poll(replies.connected).toBe(1);
+    await expect.poll(changes.connected).toBe(0);
+    Object.assign(conversation, { has_active_generation: false, latest_run_status: 'completed' });
+    Object.assign(run, { done: true, status: 'completed' });
+    const reply = 'I’ll export the report as an Excel workbook.';
+    wire.messages.set(savedChatId, [...messages, { id: 'response', role: 'assistant', call_id: 'reply', content: reply, status: 'completed' }]);
+    replies.publish();
+
+    await expect(page.getByText(reply, { exact: true })).toBeVisible();
+    const history = page.locator('[data-question-history]').getByText('Question answered', { exact: true });
+    await history.click();
+    await expect(page.getByRole('textbox', { name: /Other response/ })).toHaveValue('Excel workbook');
+    await expect(composer).toHaveText('Keep this draft');
+    await expect.poll(replies.connected).toBe(0);
+    expect(changes.connected()).toBe(0);
+    expect(wire.calls.filter(call => call.path.endsWith('/respond'))).toEqual([]);
+    await page.screenshot({ path: info.outputPath('question-answered-elsewhere.png') });
+  } finally {
+    await close();
+  }
+});
+
 for (const mode of ['preset', 'custom', 'steps'] as const) {
   test(`compact chat question handles ${mode} answers`, async ({ page, context }, testInfo) => {
     const root = { call_id: 'root-call', root_call_id: 'root-call', call_type: 'agent' };

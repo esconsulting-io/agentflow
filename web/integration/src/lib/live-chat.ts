@@ -298,6 +298,14 @@ export function canChangeChatHistory(conversation: LiveChatConversation): boolea
  return canSend&&!active&&!busy&&!loading&&!revalidating&&!stopping&&!uncertain&&!messageMutation&&!interrupting;
 }
 
+function hasOpenQuestion(entry: ChatEntry): boolean {
+ return entry.interaction?.type === 'question' && entry.interaction.state === 'open';
+}
+
+function needsIdleUpdates(entry: ChatEntry): boolean {
+ return !!entry.background || hasOpenQuestion(entry);
+}
+
 export function chatProcessing(conversation:LiveChatConversation):boolean {
  return conversation.busy||conversation.active&&conversation.foreground!==false;
 }
@@ -898,7 +906,7 @@ export function createLiveChat(repository:ChatRepository,changed:()=>void,id:()=
   const previousReplies=waitForReply?new Set(value.entries.filter(entry=>entry.kind==='assistant').map(entry=>entry.id)):undefined;
   const followingResponse=value.active;
   const follow=followingResponse?repository.followSaved
-   :waitForReply||value.entries.some(entry=>entry.background)?repository.watchBackground:undefined;
+   :waitForReply||value.entries.some(needsIdleUpdates)?repository.watchBackground:undefined;
   if(!follow)return;
   const token=following=new AbortController(), conversationId=value.id;
   const current=()=>following===token&&active()===value&&valid(value,token);
@@ -928,8 +936,12 @@ export function createLiveChat(repository:ChatRepository,changed:()=>void,id:()=
      void drainQueue(value);
      return;
     }
-    if(previousReplies&&value.entries.some(entry=>entry.kind==='assistant'&&!previousReplies.has(entry.id)))waitForReply=false;
-    if(!waitForReply&&!followingResponse&&!value.entries.some(entry=>entry.background)){notify();return;}
+    if(previousReplies&&value.entries.some(entry=>entry.kind==='assistant'&&!previousReplies.has(entry.id))){
+     changeStream=true;
+     notify();
+     return;
+    }
+    if(!waitForReply&&!followingResponse&&!value.entries.some(needsIdleUpdates)){notify();return;}
     if(!chatProcessing(value))void drainQueue(value);
     notify();
     if(!chatProcessing(value))void drainQueue(value);
@@ -938,7 +950,10 @@ export function createLiveChat(repository:ChatRepository,changed:()=>void,id:()=
   }catch(reason){
    if(!current()||sessionChanged(reason))return;
    if(followingResponse)failure=idle.signal.aborted?undefined:describeLoadFailure(reason);
-   else{setConversationError(value,backgroundReadError);notify();}
+   else{
+    setConversationError(value,value.entries.some(hasOpenQuestion)?'Couldn’t check for question updates.':backgroundReadError);
+    notify();
+   }
   }finally{
    clearTimeout(timer);
    if(current()){

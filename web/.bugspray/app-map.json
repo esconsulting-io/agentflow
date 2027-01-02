@@ -13510,7 +13510,8 @@
       "kind": "form",
       "view": "/chat/conversations",
       "files": [
-        "src/lib/live-chat-workspace-view.ts"
+        "src/lib/live-chat-workspace-view.ts",
+        "integration/src/lib/live-chat.ts"
       ],
       "facts": {
         "task": "answer-agent-questions"
@@ -13528,6 +13529,15 @@
           "name": "Multiple questions",
           "facts": {
             "navigation": "steps"
+          }
+        },
+        {
+          "id": "answered-elsewhere",
+          "name": "Follow a reply after answering in another client",
+          "facts": {
+            "updates": "live",
+            "displays": "response-history",
+            "follows": "resumed-reply"
           }
         },
         {
