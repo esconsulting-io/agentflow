@@ -17,6 +17,7 @@ acorn-panel > acorn-box:has(> .chat-document-attachment) { --acorn-box-inset: 0p
   min-block-size: 0;
   min-inline-size: 0;
 }
+[data-acorn-chat-inline-media] acorn-data-table > acorn-table { scrollbar-gutter: auto; }
 [data-acorn-chat-inline-media]:has(.chat-spreadsheet-artifact) {
   contain: inline-size;
   min-inline-size: 0;

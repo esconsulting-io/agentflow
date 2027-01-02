@@ -47,7 +47,7 @@ test('local/skill.detail.read', async ({ page }) => {
   expect(edge!.x - itemEdge!.x).toBeLessThanOrEqual(1);
   expect(edge!.y - itemEdge!.y).toBeLessThanOrEqual(1);
   expect(itemEdge!.x + itemEdge!.width - edge!.x - edge!.width).toBeLessThanOrEqual(1);
-  await page.mouse.move(itemEdge!.x + 2, itemEdge!.y + 2);
+  await page.mouse.move(itemEdge!.x + 2, itemEdge!.y + itemEdge!.height / 2);
   await expect(summary).not.toHaveCSS('background-color', restingFill);
   await expect(playbookHeading).toBeHidden();
   const hoverFill = await summary.evaluate(item => getComputedStyle(item).backgroundColor);
