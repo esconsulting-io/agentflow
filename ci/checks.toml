@@ -453,7 +453,7 @@ uv pip install --python "$TARGET_PYTHON" --no-deps "$RUNNER_TEMP"/sugarbun-wheel
 [[setup]]
 workflow = "package-runtime.yml"
 ci_job = "wheel"
-ci_step = "actions/checkout@v6"
+ci_step = "actions/checkout@v7"
 
 [[setup]]
 workflow = "package-runtime.yml"
@@ -463,7 +463,7 @@ ci_step = "./.github/actions/preflight-receipt"
 [[setup]]
 workflow = "package-runtime.yml"
 ci_job = "wheel"
-ci_step = "actions/setup-python@v6"
+ci_step = "actions/setup-python@v7"
 
 [[setup]]
 workflow = "package-runtime.yml"
@@ -745,7 +745,7 @@ exit "$status"
 [[setup]]
 workflow = "ci.yml"
 ci_job = "changes"
-ci_step = "actions/checkout@v6"
+ci_step = "actions/checkout@v7"
 
 [[setup]]
 workflow = "ci.yml"
@@ -760,7 +760,7 @@ ci_step = "./.github/actions/install-sugarbun"
 [[setup]]
 workflow = "ci.yml"
 ci_job = "security"
-ci_step = "actions/checkout@v6"
+ci_step = "actions/checkout@v7"
 
 [[setup]]
 workflow = "ci.yml"
@@ -785,7 +785,7 @@ ci_step = "Sync project environment"
 [[setup]]
 workflow = "ci.yml"
 ci_job = "lint"
-ci_step = "actions/checkout@v6"
+ci_step = "actions/checkout@v7"
 
 [[setup]]
 workflow = "ci.yml"
@@ -815,7 +815,7 @@ ci_step = "Sync project environment"
 [[setup]]
 workflow = "ci.yml"
 ci_job = "cold-imports"
-ci_step = "actions/checkout@v6"
+ci_step = "actions/checkout@v7"
 
 [[setup]]
 workflow = "ci.yml"
@@ -840,7 +840,7 @@ ci_step = "Sync project environment"
 [[setup]]
 workflow = "ci.yml"
 ci_job = "no-extras"
-ci_step = "actions/checkout@v6"
+ci_step = "actions/checkout@v7"
 
 [[setup]]
 workflow = "ci.yml"
@@ -862,7 +862,7 @@ command = "uv sync --locked --no-default-groups --no-install-project"
 [[setup]]
 workflow = "ci.yml"
 ci_job = "typecheck"
-ci_step = "actions/checkout@v6"
+ci_step = "actions/checkout@v7"
 
 [[setup]]
 workflow = "ci.yml"
@@ -892,7 +892,7 @@ ci_step = "Sync project environment"
 [[setup]]
 workflow = "ci.yml"
 ci_job = "sugarbun-wheel"
-ci_step = "actions/checkout@v6"
+ci_step = "actions/checkout@v7"
 
 [[setup]]
 workflow = "ci.yml"
@@ -912,7 +912,7 @@ ci_step = "Create a throwaway interpreter for the install check"
 [[setup]]
 workflow = "ci.yml"
 ci_job = "test-unit"
-ci_step = "actions/checkout@v6"
+ci_step = "actions/checkout@v7"
 
 [[setup]]
 workflow = "ci.yml"
@@ -952,7 +952,7 @@ ci_step = "Upload unit reports"
 [[setup]]
 workflow = "ci.yml"
 ci_job = "test-integration"
-ci_step = "actions/checkout@v6"
+ci_step = "actions/checkout@v7"
 
 [[setup]]
 workflow = "ci.yml"
@@ -1012,7 +1012,7 @@ ci_step = "Upload reports"
 [[setup]]
 workflow = "ci.yml"
 ci_job = "schema-drift"
-ci_step = "actions/checkout@v6"
+ci_step = "actions/checkout@v7"
 
 [[setup]]
 workflow = "ci.yml"
@@ -1037,7 +1037,7 @@ ci_step = "Sync project environment"
 [[setup]]
 workflow = "ci.yml"
 ci_job = "test"
-ci_step = "actions/checkout@v6"
+ci_step = "actions/checkout@v7"
 
 [[setup]]
 workflow = "ci.yml"
@@ -1086,7 +1086,7 @@ python -I scripts/merge_ci_junit.py \
 [[setup]]
 workflow = "ci.yml"
 ci_job = "coverage"
-ci_step = "actions/checkout@v6"
+ci_step = "actions/checkout@v7"
 
 [[setup]]
 workflow = "ci.yml"
@@ -1135,7 +1135,7 @@ ci_step = "Upload coverage for Bugspray merge risk"
 [[setup]]
 workflow = "ci.yml"
 ci_job = "test-report"
-ci_step = "actions/checkout@v6"
+ci_step = "actions/checkout@v7"
 
 [[setup]]
 workflow = "ci.yml"
@@ -1170,7 +1170,7 @@ ci_step = "Post test report comment on PR"
 [[setup]]
 workflow = "quickstart-e2e.yml"
 ci_job = "quickstart"
-ci_step = "actions/checkout@v6"
+ci_step = "actions/checkout@v7"
 
 [[setup]]
 workflow = "quickstart-e2e.yml"
@@ -1210,7 +1210,7 @@ ci_step = "Upload quickstart logs"
 [[setup]]
 workflow = "load-profiles.yml"
 ci_job = "checkout-budget"
-ci_step = "actions/checkout@v6"
+ci_step = "actions/checkout@v7"
 
 [[setup]]
 workflow = "load-profiles.yml"
@@ -1245,7 +1245,7 @@ ci_step = "Upload results and logs"
 [[setup]]
 workflow = "mutation-gate.yml"
 ci_job = "scope"
-ci_step = "actions/checkout@v6"
+ci_step = "actions/checkout@v7"
 
 [[setup]]
 workflow = "mutation-gate.yml"
@@ -1255,7 +1255,7 @@ ci_step = "scope"
 [[setup]]
 workflow = "mutation-gate.yml"
 ci_job = "mutation-gate"
-ci_step = "actions/checkout@v6"
+ci_step = "actions/checkout@v7"
 
 [[setup]]
 workflow = "mutation-gate.yml"
@@ -1265,22 +1265,22 @@ ci_step = "./.github/actions/test-environment"
 [[setup]]
 workflow = "migration-lock.yml"
 ci_job = "migration-lock"
-ci_step = "actions/checkout@v6"
+ci_step = "actions/checkout@v7"
 
 [[setup]]
 workflow = "migration-lock.yml"
 ci_job = "migration-lock"
-ci_step = "actions/setup-python@v6"
+ci_step = "actions/setup-python@v7"
 
 [[setup]]
 workflow = "stack-e2e.yml"
 ci_job = "registered-suites"
-ci_step = "actions/checkout@v6"
+ci_step = "actions/checkout@v7"
 
 [[setup]]
 workflow = "stack-e2e.yml"
 ci_job = "registered-suites"
-ci_step = "actions/setup-python@v6"
+ci_step = "actions/setup-python@v7"
 
 [[setup]]
 workflow = "stack-e2e.yml"
@@ -1295,7 +1295,7 @@ ci_step = "uv sync --locked"
 [[setup]]
 workflow = "stack-e2e.yml"
 ci_job = "stack-e2e"
-ci_step = "actions/checkout@v6"
+ci_step = "actions/checkout@v7"
 
 [[setup]]
 workflow = "stack-e2e.yml"

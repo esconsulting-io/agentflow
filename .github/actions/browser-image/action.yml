@@ -18,7 +18,7 @@ runs:
         [[ "$IMAGE" =~ @sha256:([0-9a-f]{64})$ ]] || { echo '::error::Pin the Playwright image by digest.'; exit 1; }
         echo "digest=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
     - id: cache
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: ${{ runner.temp }}/browser-image
         key: browser-image-v1-${{ steps.key.outputs.digest }}-${{ hashFiles('.github/actions/browser-image/action.yml') }}

@@ -25,7 +25,7 @@ runs:
         echo "ref=${ref}" >> "$GITHUB_OUTPUT"
 
     - name: Check out SugarBun
-      uses: actions/checkout@v6
+      uses: actions/checkout@v7
       with:
         repository: esconsulting-io/sugarbun
         ref: ${{ steps.ref.outputs.ref }}

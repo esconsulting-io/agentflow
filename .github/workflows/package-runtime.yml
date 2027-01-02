@@ -25,7 +25,7 @@ jobs:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - id: receipt
@@ -34,7 +34,7 @@ jobs:
         with:
           origin: ${{ vars.BUGSPRAY_PREFLIGHT_ORIGIN }}
           checks: wheel
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         if: steps.receipt.outputs.covered != 'true'
         with:
           python-version-file: .python-version

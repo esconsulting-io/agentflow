@@ -27,7 +27,7 @@ jobs:
   build-worker:
     runs-on: ubicloud-standard-2
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -35,7 +35,7 @@ jobs:
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           package_json_file: web/package.json
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version-file: web/.node-version
       - name: Install locked application dependencies
@@ -45,7 +45,7 @@ jobs:
       - name: Verify the build used the published Acorn files
         run: node scripts/ci/acorn-installed.mjs
       - name: Preserve exact client and Worker builds for deployment
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: |
             web/dist/client
@@ -61,14 +61,14 @@ jobs:
       name: web-dev
       url: ${{ steps.wrangler.outputs.origin }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           package_json_file: web/package.json
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version-file: web/.node-version
       - name: Skip a superseded main revision
@@ -79,7 +79,7 @@ jobs:
       - name: Restore the client and Worker builds for this exact revision
         id: worker-build
         if: steps.candidate.outputs.current == 'true'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: |
             web/dist/client

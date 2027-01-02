@@ -26,7 +26,7 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
           fetch-depth: 2
@@ -70,7 +70,7 @@ jobs:
       - name: Find the built SugarBun wheel
         id: wheel
         if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/sugarbun-builder
           key: sugarbun-docker-wheel-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('agentflow_core/sandbox/sugarbun.ref', 'Dockerfile') }}
@@ -95,7 +95,7 @@ jobs:
 
       - name: Save the SugarBun wheel
         if: steps.diff.outputs.code != 'false' && steps.receipt.outputs.covered != 'true' && steps.wheel.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/sugarbun-builder
           key: ${{ steps.wheel.outputs.cache-primary-key }}

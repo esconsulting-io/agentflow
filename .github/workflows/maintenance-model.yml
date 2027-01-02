@@ -73,10 +73,10 @@ jobs:
       AWS_EC2_METADATA_DISABLED: "true"
       CI_FAIL_ON_SKIP: "1"
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version-file: ".python-version"
       - uses: actions/setup-java@v4

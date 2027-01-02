@@ -43,8 +43,8 @@ test('the deployed workflow waits for the exact Worker build and CI and cannot u
   assert.deepEqual([...(deploy.needs ?? [])].sort(), ['build-worker', 'ci']);
   assert.equal(deploy.if, undefined);
   assert.equal(release.jobs.ci.uses, './.github/workflows/web-ci.yml');
-  const build = release.jobs['build-worker'].steps.find((step: { uses?: string }) => step.uses === 'actions/cache/save@v4');
-  const restore = deploy.steps.find((step: { uses?: string }) => step.uses === 'actions/cache/restore@v4');
+  const build = release.jobs['build-worker'].steps.find((step: { uses?: string }) => step.uses === 'actions/cache/save@v6');
+  const restore = deploy.steps.find((step: { uses?: string }) => step.uses === 'actions/cache/restore@v6');
   assert.equal(build.with.path, 'web/dist/client\nweb/dist/worker\n');
   assert.equal(restore.with.path, 'web/dist/client\nweb/dist/worker\n');
   assert.ok(deploy.steps.some((step: { name?: string; run?: string }) =>
