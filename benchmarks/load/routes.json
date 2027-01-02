@@ -25,6 +25,7 @@
     "inventory_kb_id": {"path": "/api/v1/knowledge-bases?search=Load%20test%20source%20inventory", "field": "id"}
   },
   "path_params": [
+    {"pattern": "^/api/v1/decision-requests/", "param": "decision_id", "fixture": "decision_id"},
     {"pattern": "^/api/v1/icons/[^/]+/image$", "param": "asset_id", "fixture": "icon_asset_id"},
     {"pattern": "^/api/v1/attachments/[^/]+/metadata$", "param": "file_id", "fixture": "attachment_metadata_id"},
     {"pattern": "^/api/v1/evals/", "param": "question_set_id", "fixture": "question_set_id"},

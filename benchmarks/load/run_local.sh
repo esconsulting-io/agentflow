@@ -95,6 +95,8 @@ export TENANT="$TENANT_NAME" TENANT_NAMES="$TENANT_NAME" TENANT_DATABASES="$TENA
 # The dev-auth bypass is a local-development feature; config/settings.py refuses it unless
 # LOCAL_DEVELOPMENT is also on.
 export LOCAL_DEVELOPMENT=true DEV_AUTH_BYPASS=true
+# Measure the opt-in read routes on the disposable tenant with the same actor that seeds them.
+export DECISION_INBOX_ENABLED=true
 # Platform provider keys come from this environment (the stub), never AWS Secrets Manager.
 export PLATFORM_LLM_API_KEY_SOURCE=environment
 export WORKER_MODE=web

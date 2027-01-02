@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from agentflow_core.config.settings import settings
 from agentflow_core.conversation_topics import SCHEDULED_JOB_TYPE as CONVERSATION_TOPICS_JOB_TYPE
 from agentflow_core.extensions.contributions import (
     ExtensionContributionError,
@@ -38,7 +39,9 @@ DEFAULT_SCHEDULED_JOBS: tuple[dict[str, Any], ...] = (
 )
 
 
-FEATURE_SCHEDULED_JOB_TYPES: frozenset[str] = frozenset({CONVERSATION_TOPICS_JOB_TYPE, PROVIDER_COST_JOB_TYPE})
+FEATURE_SCHEDULED_JOB_TYPES: frozenset[str] = frozenset(
+    {CONVERSATION_TOPICS_JOB_TYPE, PROVIDER_COST_JOB_TYPE, "decision_request_reaper"}
+)
 
 
 def _extension_scheduled_jobs() -> tuple[ExtensionScheduledJobContribution, ...]:
@@ -56,8 +59,12 @@ def get_scheduled_job_specs(tenant: str | None = None) -> tuple[dict[str, Any], 
     billing_job = ()
     if tenant is not None and configured_scopes(tenant):
         billing_job = ({"job_type": PROVIDER_COST_JOB_TYPE, "schedule": "0 12 * * *", "timezone": "UTC"},)
+    inbox_job = ()
+    if settings.DECISION_INBOX_ENABLED:
+        inbox_job = ({"job_type": "decision_request_reaper", "schedule": "30 5 * * *", "timezone": "UTC"},)
     return (
         DEFAULT_SCHEDULED_JOBS
+        + inbox_job
         + billing_job
         + tuple(
             {"job_type": job.job_type, "schedule": job.schedule, "timezone": job.timezone}
