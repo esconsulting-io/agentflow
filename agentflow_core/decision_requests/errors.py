@@ -1,5 +1,15 @@
 """Inbox errors expose static messages safe for both JSON and MCP clients."""
 
+__all__ = [
+    "DecisionConflict",
+    "DecisionError",
+    "DecisionForbidden",
+    "DecisionInboxDisabled",
+    "DecisionInvalid",
+    "DecisionLimitExceeded",
+    "DecisionNotFound",
+]
+
 
 class DecisionError(Exception):
     code: str
