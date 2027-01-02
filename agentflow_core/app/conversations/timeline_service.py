@@ -54,6 +54,7 @@ from agentflow_core.guardrails.review import (
 from agentflow_core.live_content import get_live_stream_content_type
 from agentflow_core.models.approval_models import ApprovalStatus, ApprovalTimelineState
 from agentflow_core.models.events import Event, is_nonblocking_question_content
+from agentflow_core.models.question_models import agent_question_item
 from agentflow_core.models.system_events import (
     QUESTION_ANSWERS_METADATA_KEY,
     QUESTION_REQUEST_ID_METADATA_KEY,
@@ -1544,6 +1545,7 @@ class TimelineBuilder:
             answers = self._nonblocking_question_answers.get(interaction_payload["id"])
             interaction_payload = {
                 **interaction_payload,
+                "questions": [agent_question_item(item).model_dump() for item in interaction_payload["questions"]],
                 "status": "pending" if answers is None else "answered" if answers else "skipped",
                 "answers": answers,
             }

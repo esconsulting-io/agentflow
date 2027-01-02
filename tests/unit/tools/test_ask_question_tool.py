@@ -19,6 +19,7 @@ from agentflow_core.chat_runs.question_manager import QuestionManager
 from agentflow_core.models.executable import EventType
 from agentflow_core.models.question_models import QuestionItem, QuestionOption, QuestionRequest
 from agentflow_core.tools.runtime_context import build_tool_runtime_context
+from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.asyncio]
 
@@ -131,6 +132,14 @@ async def test_questions_items_must_be_objects_not_strings(monkeypatch: pytest.M
     assert "dictionary" in message or "object" in message or "validation" in message
 
 
+async def test_model_cannot_disable_typed_answers():
+    schema = ask_question_module.ask_question.get().input_schema_openai
+    question = {"id": "recipient", "prompt": "Which contact?"}
+    validate({"questions": [question]}, schema)
+    with pytest.raises(JsonSchemaValidationError, match="allow_freeform"):
+        validate({"questions": [{**question, "allow_freeform": False}]}, schema)
+
+
 async def test_isolated_question_is_persisted_before_the_card_is_visible(monkeypatch):
     from agentflow_core.execution.runtime_context import RuntimeContext
 
@@ -143,19 +152,21 @@ async def test_isolated_question_is_persisted_before_the_card_is_visible(monkeyp
     runtime = build_tool_runtime_context(
         call_id="clarify",
         root_call_id="turn",
-        user_id="reviewer",
+        user_id=canonical_test_user_id("reviewer"),
         conversation_id="case",
         request_context=RuntimeContext(memory_enabled=False, tool_effects_mode="isolated", eval_environment="generic"),
     )
     cards = []
     async for event in ask_question_module.ask_question.get().run(
         runtime=runtime,
-        input=json.dumps({"questions": [{"id": "recipient", "prompt": "Which contact?", "allow_freeform": True}]}),
+        input=json.dumps({"questions": [{"id": "recipient", "prompt": "Which contact?"}]}),
         stream=True,
         verbose=False,
     ):
         assert event.type != EventType.ERROR, event.content
         if event.type == EventType.QUESTION_REQUIRED:
             assert saved == [("case", event.content["id"], "turn")]
-            cards.append(event.content["questions"][0]["prompt"])
+            question = event.content["questions"][0]
+            assert question["allow_freeform"] is True
+            cards.append(question["prompt"])
     assert cards == ["Which contact?"]
