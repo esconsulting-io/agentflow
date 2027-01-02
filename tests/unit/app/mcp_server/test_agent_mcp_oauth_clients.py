@@ -77,6 +77,31 @@ async def test_cimd_client_is_fetched_over_a_connection_pinned_to_the_vetted_add
     assert request.extensions["sni_hostname"] == "claude.ai"
 
 
+async def test_cimd_keeps_only_the_callbacks_permitted_by_the_current_policy(monkeypatch) -> None:
+    client_id = "https://cursor.com/oauth/mcp-client.json"
+    web = "https://grok.com/connectors-oauth-exchange-code/"
+    loopbacks = ["http://localhost:8787/callback", "http://127.0.0.1:8787/callback"]
+    document = {
+        "client_id": client_id,
+        "client_name": "Cursor",
+        "redirect_uris": [
+            "https://www.cursor.com/agents/mcp/oauth/callback",
+            "https://www.cursor.com/bot/mcp/oauth/callback",
+            web,
+            *loopbacks,
+        ],
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+        "token_endpoint_auth_method": "none",
+    }
+    _Fetcher(monkeypatch, addresses=["160.79.104.10"], response=httpx.Response(200, json=document))
+
+    allowed = await resolve_client(client_id, allowed_redirect_uris=frozenset({web}))
+    assert allowed.redirect_uris == (web, *loopbacks)
+    restricted = await resolve_client(client_id, allowed_redirect_uris=frozenset())
+    assert restricted.redirect_uris == tuple(loopbacks)
+
+
 @pytest.mark.parametrize("address", ["127.0.0.1", "10.0.0.7", "169.254.169.254", "::1", "::ffff:10.0.0.7", "fd00::1"])
 async def test_cimd_fetch_refuses_hosts_that_resolve_to_non_public_addresses(monkeypatch, address: str) -> None:
     fetcher = _Fetcher(monkeypatch, addresses=["160.79.104.10", address], response=httpx.Response(200))

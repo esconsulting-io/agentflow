@@ -12,7 +12,7 @@ from uuid import UUID
 
 from agentflow.generated import models
 
-from ..._operations import OPERATION_549, OPERATION_550, OPERATION_551, OPERATION_552
+from ..._operations import OPERATION_554, OPERATION_555, OPERATION_556, OPERATION_557
 from ..._runtime.client.client import ClientCore
 from ...options import UNSET, RequestOptions
 from ...responses import RawResponse, Response
@@ -60,7 +60,7 @@ class Tools1Resource:
         Call GET /api/v1/tools/{tool_id}/versions.
         """
         return self._core.execute(
-            OPERATION_549,
+            OPERATION_554,
             (tool_id, before_revision, limit),
             options=options,
             response_media_type=response_media_type,
@@ -78,7 +78,7 @@ class Tools1Resource:
         Call GET /api/v1/tools/{tool_id}/versions/{revision}.
         """
         return self._core.execute(
-            OPERATION_550,
+            OPERATION_555,
             (tool_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -96,7 +96,7 @@ class Tools1Resource:
         Call GET /api/v1/tools/{tool_id}/versions/{revision}/comparison.
         """
         return self._core.execute(
-            OPERATION_551,
+            OPERATION_556,
             (tool_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -116,7 +116,7 @@ class Tools1Resource:
         Call POST /api/v1/tools/{tool_id}/versions/{revision}/restore.
         """
         return self._core.execute(
-            OPERATION_552,
+            OPERATION_557,
             (tool_id, revision),
             body=body,
             media_type=media_type,
@@ -146,7 +146,7 @@ class Tools1WithResponse:
         Call GET /api/v1/tools/{tool_id}/versions.
         """
         return self._core.execute(
-            OPERATION_549,
+            OPERATION_554,
             (tool_id, before_revision, limit),
             options=options,
             response_media_type=response_media_type,
@@ -164,7 +164,7 @@ class Tools1WithResponse:
         Call GET /api/v1/tools/{tool_id}/versions/{revision}.
         """
         return self._core.execute(
-            OPERATION_550,
+            OPERATION_555,
             (tool_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -184,7 +184,7 @@ class Tools1WithResponse:
         Call GET /api/v1/tools/{tool_id}/versions/{revision}/comparison.
         """
         return self._core.execute(
-            OPERATION_551,
+            OPERATION_556,
             (tool_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -206,7 +206,7 @@ class Tools1WithResponse:
         Call POST /api/v1/tools/{tool_id}/versions/{revision}/restore.
         """
         return self._core.execute(
-            OPERATION_552,
+            OPERATION_557,
             (tool_id, revision),
             body=body,
             media_type=media_type,
@@ -236,7 +236,7 @@ class Tools1WithRawResponse:
         Call GET /api/v1/tools/{tool_id}/versions.
         """
         return self._core.execute_raw(
-            OPERATION_549,
+            OPERATION_554,
             (tool_id, before_revision, limit),
             options=options,
             response_media_type=response_media_type,
@@ -254,7 +254,7 @@ class Tools1WithRawResponse:
         Call GET /api/v1/tools/{tool_id}/versions/{revision}.
         """
         return self._core.execute_raw(
-            OPERATION_550,
+            OPERATION_555,
             (tool_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -272,7 +272,7 @@ class Tools1WithRawResponse:
         Call GET /api/v1/tools/{tool_id}/versions/{revision}/comparison.
         """
         return self._core.execute_raw(
-            OPERATION_551,
+            OPERATION_556,
             (tool_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -292,7 +292,7 @@ class Tools1WithRawResponse:
         Call POST /api/v1/tools/{tool_id}/versions/{revision}/restore.
         """
         return self._core.execute_raw(
-            OPERATION_552,
+            OPERATION_557,
             (tool_id, revision),
             body=body,
             media_type=media_type,
@@ -322,7 +322,7 @@ class Tools1WithStreamingResponse:
         Call GET /api/v1/tools/{tool_id}/versions.
         """
         return self._core.stream(
-            OPERATION_549,
+            OPERATION_554,
             (tool_id, before_revision, limit),
             options=options,
             response_media_type=response_media_type,
@@ -340,7 +340,7 @@ class Tools1WithStreamingResponse:
         Call GET /api/v1/tools/{tool_id}/versions/{revision}.
         """
         return self._core.stream(
-            OPERATION_550,
+            OPERATION_555,
             (tool_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -358,7 +358,7 @@ class Tools1WithStreamingResponse:
         Call GET /api/v1/tools/{tool_id}/versions/{revision}/comparison.
         """
         return self._core.stream(
-            OPERATION_551,
+            OPERATION_556,
             (tool_id, revision),
             options=options,
             response_media_type=response_media_type,
@@ -378,7 +378,7 @@ class Tools1WithStreamingResponse:
         Call POST /api/v1/tools/{tool_id}/versions/{revision}/restore.
         """
         return self._core.stream(
-            OPERATION_552,
+            OPERATION_557,
             (tool_id, revision),
             body=body,
             media_type=media_type,

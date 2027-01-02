@@ -13,11 +13,11 @@ from uuid import UUID
 from agentflow.generated import models
 
 from ..._operations import (
-    OPERATION_358,
-    OPERATION_359,
-    OPERATION_360,
-    OPERATION_361,
-    OPERATION_362,
+    OPERATION_363,
+    OPERATION_364,
+    OPERATION_365,
+    OPERATION_366,
+    OPERATION_367,
 )
 from ..._runtime.client.client import AsyncClientCore
 from ...bodies import AsyncMultipartBody
@@ -67,7 +67,7 @@ class AsyncIconsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_358,
+                OPERATION_363,
                 (),
                 options=options,
                 response_media_type=response_media_type,
@@ -87,7 +87,7 @@ class AsyncIconsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_359,
+                OPERATION_364,
                 (),
                 body=body,
                 media_type=media_type,
@@ -107,7 +107,7 @@ class AsyncIconsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_360,
+                OPERATION_365,
                 (asset_id,),
                 options=options,
             )
@@ -127,7 +127,7 @@ class AsyncIconsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_361,
+                OPERATION_366,
                 (asset_id,),
                 body=body,
                 media_type=media_type,
@@ -148,7 +148,7 @@ class AsyncIconsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_362,
+                OPERATION_367,
                 (asset_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -174,7 +174,7 @@ class AsyncIconsWithResponse:
         Call GET /api/v1/icons.
         """
         return await self._core.execute(
-            OPERATION_358,
+            OPERATION_363,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -192,7 +192,7 @@ class AsyncIconsWithResponse:
         Call POST /api/v1/icons.
         """
         return await self._core.execute(
-            OPERATION_359,
+            OPERATION_364,
             (),
             body=body,
             media_type=media_type,
@@ -210,7 +210,7 @@ class AsyncIconsWithResponse:
         Call DELETE /api/v1/icons/{asset_id}.
         """
         return await self._core.execute(
-            OPERATION_360,
+            OPERATION_365,
             (asset_id,),
             options=options,
         )
@@ -228,7 +228,7 @@ class AsyncIconsWithResponse:
         Call PATCH /api/v1/icons/{asset_id}.
         """
         return await self._core.execute(
-            OPERATION_361,
+            OPERATION_366,
             (asset_id,),
             body=body,
             media_type=media_type,
@@ -247,7 +247,7 @@ class AsyncIconsWithResponse:
         Call GET /api/v1/icons/{asset_id}/image.
         """
         return await self._core.execute(
-            OPERATION_362,
+            OPERATION_367,
             (asset_id,),
             options=options,
             response_media_type=response_media_type,
@@ -272,7 +272,7 @@ class AsyncIconsWithRawResponse:
         Call GET /api/v1/icons.
         """
         return await self._core.execute_raw(
-            OPERATION_358,
+            OPERATION_363,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -290,7 +290,7 @@ class AsyncIconsWithRawResponse:
         Call POST /api/v1/icons.
         """
         return await self._core.execute_raw(
-            OPERATION_359,
+            OPERATION_364,
             (),
             body=body,
             media_type=media_type,
@@ -308,7 +308,7 @@ class AsyncIconsWithRawResponse:
         Call DELETE /api/v1/icons/{asset_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_360,
+            OPERATION_365,
             (asset_id,),
             options=options,
         )
@@ -326,7 +326,7 @@ class AsyncIconsWithRawResponse:
         Call PATCH /api/v1/icons/{asset_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_361,
+            OPERATION_366,
             (asset_id,),
             body=body,
             media_type=media_type,
@@ -345,7 +345,7 @@ class AsyncIconsWithRawResponse:
         Call GET /api/v1/icons/{asset_id}/image.
         """
         return await self._core.execute_raw(
-            OPERATION_362,
+            OPERATION_367,
             (asset_id,),
             options=options,
             response_media_type=response_media_type,
@@ -370,7 +370,7 @@ class AsyncIconsWithStreamingResponse:
         Call GET /api/v1/icons.
         """
         return self._core.stream(
-            OPERATION_358,
+            OPERATION_363,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -388,7 +388,7 @@ class AsyncIconsWithStreamingResponse:
         Call POST /api/v1/icons.
         """
         return self._core.stream(
-            OPERATION_359,
+            OPERATION_364,
             (),
             body=body,
             media_type=media_type,
@@ -406,7 +406,7 @@ class AsyncIconsWithStreamingResponse:
         Call DELETE /api/v1/icons/{asset_id}.
         """
         return self._core.stream(
-            OPERATION_360,
+            OPERATION_365,
             (asset_id,),
             options=options,
         )
@@ -424,7 +424,7 @@ class AsyncIconsWithStreamingResponse:
         Call PATCH /api/v1/icons/{asset_id}.
         """
         return self._core.stream(
-            OPERATION_361,
+            OPERATION_366,
             (asset_id,),
             body=body,
             media_type=media_type,
@@ -443,7 +443,7 @@ class AsyncIconsWithStreamingResponse:
         Call GET /api/v1/icons/{asset_id}/image.
         """
         return self._core.stream(
-            OPERATION_362,
+            OPERATION_367,
             (asset_id,),
             options=options,
             response_media_type=response_media_type,

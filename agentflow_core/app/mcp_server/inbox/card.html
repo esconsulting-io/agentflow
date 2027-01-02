@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-gnnb3PhGc1kudlp66YW4nCmA8L46QpHDQtp0SgQ3gjA='; style-src 'sha256-45rpp1ILUfzUYU8adKOeI7clWu5vvzUsC1ontwm5/6k='">
+<title>Decisions</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --paper: light-dark(#fff, #1b1e24);
+    --ink: light-dark(#19232c, #f5f6fc);
+    --subtle: light-dark(#586575, #b2becc);
+    --line: light-dark(#dce1e7, #414750);
+    --accent: light-dark(#006856, #80e5cc);
+    --tint: light-dark(#edf8f5, #163732);
+    --error: light-dark(#ad2b12, #ffab95);
+    font: 15px/1.5 system-ui, sans-serif;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+  :root[data-theme=light] { color-scheme: light }
+  :root[data-theme=dark] { color-scheme: dark }
+  * { box-sizing: border-box }
+  body, h1, fieldset, p { margin: 0 }
+  main { background: var(--paper); border: 1px solid var(--line); border-radius: 16px; overflow: clip }
+  header, summary, footer, nav, label, .byline { display: flex; align-items: center; gap: 10px }
+  header, nav { padding: 9px 18px }
+  h1 { font-size: 1rem; font-weight: 650 }
+  header svg { color: var(--accent) }
+  header button, nav :last-child, footer :last-child { margin-left: auto }
+  button {
+    font: inherit; font-size: .93rem; font-weight: 600; cursor: pointer; color: var(--subtle);
+    background: none; border: 0; padding: 8px 10px; min-height: 42px; border-radius: 9px;
+  }
+  button:disabled { opacity: .5; cursor: default }
+  :focus-visible, label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px }
+  button:hover:enabled, summary:hover, label:hover, label:has(:checked) { background: var(--tint); color: var(--accent) }
+  button.primary { background: var(--accent); color: var(--paper); padding-inline: 18px }
+  button.primary:hover:enabled { background: var(--accent); color: var(--paper); filter: brightness(1.1) }
+  button svg { display: block }
+  summary { padding: 16px 20px; cursor: pointer; justify-content: space-between; list-style: none }
+  summary::-webkit-details-marker { display: none }
+  summary:focus-visible { outline-offset: -4px }
+  summary::after { content: ""; width: 7px; height: 7px; border: solid var(--subtle); border-width: 0 2px 2px 0;
+    transform: rotate(45deg); flex-shrink: 0; margin: 4px }
+  details[open] summary::after { transform: rotate(225deg) }
+  details, nav { border-top: 1px solid var(--line) }
+  details[open] summary { padding-bottom: 8px }
+  .byline { font-size: .84rem; flex-wrap: wrap; gap: 2px 10px; color: var(--subtle); margin-bottom: 4px }
+  .source { color: var(--accent); font-weight: 600 }
+  strong { font-size: 1.06rem; line-height: 1.32; font-weight: 620 }
+  details[open] strong { font-size: 1.26rem; letter-spacing: -.02em }
+  .form { padding: 0 20px 16px }
+  .context { white-space: pre-wrap; color: var(--subtle); font-size: .94rem }
+  .link { color: var(--accent); padding-inline: 0; text-align: left }
+  fieldset { padding: 0; border: 0; min-width: 0; margin-top: 14px }
+  legend { padding: 0; font-weight: 600 }
+  .hint { color: var(--subtle); font-size: .86rem }
+  label, textarea { margin-top: 8px; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px }
+  label { cursor: pointer; flex-wrap: wrap; gap: 4px 10px; min-height: 46px }
+  label:has(:checked), textarea:focus { border-color: var(--accent) }
+  label span { flex: 1 1 110px }
+  small { font-weight: 600; font-size: .78rem; color: var(--accent); background: var(--tint);
+    border-radius: 6px; padding: 2px 6px; margin-left: auto }
+  input { accent-color: var(--accent); width: 17px; height: 17px; margin: 0 }
+  textarea { display: block; width: 100%; resize: vertical; background: transparent; font: inherit; font-size: 16px }
+  textarea::placeholder { color: var(--subtle); opacity: 1 }
+  footer { margin-top: 16px }
+  #notice:not(:empty), #error:not(:empty), #empty { padding: 12px 20px; font-size: .94rem }
+  #notice:not(:empty) { background: var(--tint); color: var(--accent) }
+  #error, .warning { color: var(--error) }
+  #empty { text-align: center; color: var(--subtle); margin-bottom: 16px }
+  [hidden] { display: none }
+  @media (max-width: 380px) {
+    header, nav, summary, .form { padding-inline: 13px }
+    nav { gap: 0 }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">
+      <path d="M3 13 6 5h12l3 8v6H3z M3 13h5l2 3h4l2-3h5"/>
+    </svg>
+    <h1 tabindex="-1">Waiting on you</h1>
+    <button id="refresh" aria-label="Refresh decisions" title="Refresh decisions" disabled>
+      <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M20 5v6h-6 M20 11a8 8 0 1 0-2 7"/>
+      </svg>
+    </button>
+  </header>
+  <div role="status" id="notice">Loading decisions…</div>
+  <div role="alert" id="error"></div>
+  <div id="list"></div>
+  <p id="empty" hidden>Nothing waiting on you</p>
+  <nav aria-label="Decision pages" hidden>
+    <button id="first">First</button>
+    <button id="previous">Previous</button>
+    <button id="next">Next</button>
+  </nav>
+</main>
+<script>
+"use strict";
+const select = selector => document.querySelector(selector);
+const notice = select("#notice"), error = select("#error"), list = select("#list");
+const refresh = select("#refresh"), next = select("#next"), previous = select("#previous");
+const first = select("#first"), nav = select("nav");
+const pending = new Map();
+let sequence = 0, hostOrigin, initialized = false, received = false, openLinks = false;
+let keys, cursors = [null], nextCursor, loading, saving = false;
+let initialTimer, poll, observer;
+
+function send(message) {
+  parent.postMessage({jsonrpc: "2.0", ...message}, hostOrigin && hostOrigin !== "null" ? hostOrigin : "*");
+}
+
+function request(method, params) {
+  return new Promise((resolve, reject) => {
+    const id = ++sequence;
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      reject();
+    }, 15000);
+    pending.set(id, data => {
+      clearTimeout(timer);
+      if (data.error || !data.result) reject();
+      else resolve(data.result);
+    });
+    send({id, method, params});
+  });
+}
+
+async function call(name, args, key) {
+  // Keep capabilities out of arguments, model-visible content, storage, URLs and the DOM.
+  const result = await request("tools/call", {name, arguments: args, _meta: {inbox: {key}}});
+  if (result.isError) throw result.structuredContent?.code;
+  return result;
+}
+
+function node(tag, text, className) {
+  const element = document.createElement(tag);
+  if (text !== undefined) element.textContent = text;
+  if (className) element.className = className;
+  return element;
+}
+
+function sourceLink(link) {
+  if (!openLinks || !link || !URL.canParse(link)) return null;
+  const url = new URL(link);
+  if (!["https:", "http:"].includes(url.protocol) || url.username || url.password) return null;
+  const button = node("button", "Open " + url.host + " ↗", "link");
+  button.type = "button";
+  button.onclick = async () => {
+    try {
+      await request("ui/open-link", {url: url.href});
+    } catch {
+      error.textContent = "Couldn’t open the link. Try again.";
+    }
+  };
+  return button;
+}
+
+function addQuestion(form, question, index, decision) {
+  const group = node("fieldset"), choices = [];
+  const single = decision.questions.length === 1 && question.prompt === decision.title;
+  const legend = node("legend", single ? "Your answer" : question.prompt);
+  group.append(legend);
+  if (question.allow_multiple) group.append(node("span", "Choose all that apply", "hint"));
+  let typed, warning;
+  for (const option of question.options) {
+    const label = node("label"), input = node("input");
+    input.type = question.allow_multiple ? "checkbox" : "radio";
+    input.name = decision.id + "-choice-" + index;
+    input.value = option.id;
+    input.onchange = () => {
+      if (typed && !question.allow_multiple) typed.value = "";
+    };
+    label.append(input, node("span", option.label));
+    if (option.id === decision.recommended_option_id) label.append(node("small", "Recommended"));
+    group.append(label);
+    choices.push(input);
+  }
+  if (question.allow_freeform) {
+    typed = node("textarea");
+    typed.placeholder = "Your own answer";
+    typed.setAttribute("aria-label", typed.placeholder);
+    typed.rows = 2;
+    typed.maxLength = 4000;
+    typed.oninput = () => {
+      if (!question.allow_multiple) choices.forEach(input => input.checked = false);
+    };
+    warning = node("p", undefined, "warning");
+    warning.setAttribute("role", "alert");
+    group.append(typed, warning);
+  }
+  form.append(group);
+  return () => {
+    const values = choices.filter(input => input.checked).map(input => input.value);
+    // The wire represents both typed answers and option IDs as strings.
+    if (typed) {
+      const text = typed.value.trim();
+      const ambiguous = choices.some(input => input.value === text);
+      warning.textContent = ambiguous ? "Choose the matching option or reword your answer." : "";
+      typed.setAttribute("aria-invalid", String(ambiguous));
+      if (ambiguous) return [question.id, undefined];
+      if (text) values.push(text);
+    }
+    return [question.id, question.allow_multiple ? values : values[0]];
+  };
+}
+
+function decisionRow(decision) {
+  const row = node("details"), summary = node("summary"), heading = node("span");
+  row.dataset.id = decision.id;
+  const byline = node("span", undefined, "byline");
+  byline.append(node("span", decision.source, "source"));
+  if (decision.due_at) {
+    const due = new Date(decision.due_at).toLocaleString(undefined, {dateStyle: "medium", timeStyle: "short"});
+    byline.append(node("span", "Due " + due));
+  }
+  heading.append(byline, node("strong", decision.title));
+  summary.append(heading);
+  const form = node("div", undefined, "form");
+  if (decision.context) form.append(node("p", decision.context, "context"));
+  const link = sourceLink(decision.link);
+  if (link) form.append(link);
+  const answers = decision.questions.map((q, index) => addQuestion(form, q, index, decision));
+  const footer = node("footer"), skip = node("button", "Skip"), submit = node("button", "Send answer", "primary");
+  skip.type = "button";
+  skip.onclick = () => answer(row, {id: decision.id});
+  const update = () => submit.disabled = !answers.map(read => read()[1]).every(value => value?.length);
+  form.oninput = update;
+  form.onchange = update;
+  submit.onclick = () => {
+    if (!submit.disabled) answer(row, {id: decision.id, answers: Object.fromEntries(answers.map(read => read()))});
+  };
+  update();
+  footer.append(skip, submit);
+  form.append(footer);
+  row.append(summary, form);
+  return row;
+}
+
+function controls() {
+  const busy = (loading && !loading.quiet) || saving;
+  refresh.disabled = busy || !keys;
+  first.hidden = cursors.length < 3;
+  previous.disabled = busy || cursors.length === 1;
+  next.disabled = busy || !nextCursor;
+  first.disabled = busy;
+  nav.hidden = cursors.length === 1 && !nextCursor;
+  list.inert = saving;
+}
+
+function render(result, history) {
+  const {decisions, next_cursor} = result.structuredContent;
+  const inbox = result._meta?.inbox;
+  if (!inbox?.refresh || !Array.isArray(decisions) || decisions.some(d => !inbox.answers?.[d.id])) throw "forbidden";
+  // Pending decisions are immutable. Keep the same nodes, selection and keyboard focus on refresh.
+  const existing = new Map(Array.from(list.children, row => [row.dataset.id, row]));
+  const rows = decisions.map(d => existing.get(d.id) ?? decisionRow(d));
+  const collapsed = list.childElementCount > 0 && !list.querySelector("details[open]") && history === cursors;
+  const focused = list.contains(document.activeElement);
+  for (const row of existing.values()) if (!rows.includes(row)) row.remove();
+  rows.forEach((row, index) => {
+    if (row !== list.children[index]) list.insertBefore(row, list.children[index] ?? null);
+  });
+  if (!collapsed && !rows.some(row => row.open) && rows.length) rows[0].open = true;
+  if (focused && !list.contains(document.activeElement)) select("h1").focus();
+  select("#empty").hidden = rows.length > 0;
+  keys = inbox;
+  cursors = history;
+  nextCursor = next_cursor;
+  error.textContent = "";
+  controls();
+}
+
+function problem(code) {
+  if (code === "forbidden") {
+    keys = undefined;
+    list.replaceChildren();
+    nextCursor = null;
+    cursors = [null];
+    select("#empty").hidden = true;
+    error.textContent = "This card can’t access your decisions. Ask for your decisions again.";
+  } else {
+    error.textContent = "Couldn’t update decisions. Try again.";
+  }
+}
+
+async function load(history = cursors, quiet = false) {
+  if (!keys || (loading && (quiet || !loading.quiet))) return;
+  const token = loading = {quiet};
+  controls();
+  if (!quiet) notice.textContent = "Loading decisions…";
+  try {
+    const cursor = history.at(-1);
+    let result;
+    try {
+      result = await call("refresh_card", cursor ? {cursor} : {}, keys.refresh);
+    } catch (code) {
+      if (!cursor || code !== "invalid_cursor") throw code;
+    }
+    if (loading !== token) return;
+    // The last page may have disappeared while this card was open. Start over once.
+    if (!result || (cursor && !result.structuredContent?.decisions.length)) {
+      history = [null];
+      result = await call("refresh_card", {}, keys.refresh);
+    }
+    if (loading === token) render(result, history);
+  } catch (code) {
+    if (loading === token) problem(code);
+  } finally {
+    if (loading === token) {
+      if (!quiet) notice.textContent = "";
+      loading = undefined;
+      controls();
+    }
+  }
+}
+
+async function answer(row, args) {
+  if (saving || !keys) return;
+  // Supersede in-flight reads so their stale results cannot put a closed decision back.
+  loading = undefined;
+  const initiatingButton = document.activeElement;
+  saving = true;
+  controls();
+  notice.textContent = "Saving…";
+  error.textContent = "";
+  try {
+    const result = await call("answer_decision", args, keys.answers[args.id]);
+    const status = result.structuredContent?.status;
+    if (!["answered", "skipped"].includes(status)) throw "failed";
+    notice.textContent = status === "skipped" ? "Skipped" : "Answer sent";
+  } catch (code) {
+    if (code !== "closed") {
+      notice.textContent = "";
+      problem(code);
+      saving = false;
+      controls();
+      initiatingButton.focus();
+      return;
+    }
+    notice.textContent = "This decision is already closed.";
+  }
+  row.remove();
+  if (list.firstElementChild && !list.querySelector("details[open]")) list.firstElementChild.open = true;
+  select("h1").focus();
+  await load(cursors, true);
+  saving = false;
+  controls();
+}
+
+function refreshVisible() {
+  if (!document.hidden && !saving) load(cursors, true);
+}
+
+refresh.onclick = () => load();
+first.onclick = () => load([null]);
+previous.onclick = () => load(cursors.slice(0, -1));
+next.onclick = () => load([...cursors, nextCursor]);
+
+function theme(context) {
+  if (context?.theme === "light" || context?.theme === "dark") document.documentElement.dataset.theme = context.theme;
+}
+
+window.addEventListener("message", ({source, origin, data}) => {
+  if (source !== parent || (hostOrigin && origin !== hostOrigin) || data?.jsonrpc !== "2.0") return;
+  if (!data.method && pending.has(data.id)) {
+    hostOrigin = origin;
+    pending.get(data.id)(data);
+    pending.delete(data.id);
+    return;
+  }
+  if (!initialized) return;
+  if (data.method === "ui/notifications/host-context-changed") theme(data.params);
+  if (["ui/notifications/tool-result", "ui/notifications/tool-cancelled"].includes(data.method) && !received) {
+    received = true;
+    clearTimeout(initialTimer);
+    notice.textContent = "";
+    try {
+      render(data.params, [null]);
+    } catch {
+      problem("forbidden");
+    }
+  }
+  if (data.method === "ui/resource-teardown") {
+    clearInterval(poll);
+    clearTimeout(initialTimer);
+    observer.disconnect();
+    window.removeEventListener("focus", refreshVisible);
+    document.removeEventListener("visibilitychange", refreshVisible);
+    send({id: data.id, result: {}});
+  }
+});
+
+async function start() {
+  try {
+    const host = await request("ui/initialize", {
+      protocolVersion: "2026-01-26", appInfo: {name: "Decisions", version: "1.0.0"}, appCapabilities: {}
+    });
+    theme(host.hostContext);
+    openLinks = !!host.hostCapabilities?.openLinks;
+    initialized = true;
+    send({method: "ui/notifications/initialized", params: {}});
+    observer = new ResizeObserver(() => send({
+      method: "ui/notifications/size-changed", params: {height: Math.ceil(document.body.getBoundingClientRect().height)}
+    }));
+    observer.observe(document.body);
+    poll = setInterval(refreshVisible, 15000);
+    window.addEventListener("focus", refreshVisible);
+    document.addEventListener("visibilitychange", refreshVisible);
+    initialTimer = setTimeout(() => {
+      notice.textContent = "";
+      problem("forbidden");
+    }, 15000);
+  } catch {
+    notice.textContent = "";
+    problem("forbidden");
+  }
+}
+start();
+</script>
+</body>
+</html>

@@ -98,11 +98,17 @@ logger = get_logger()
 
 
 class _UvicornAccessFilter(logging.Filter):
-    """Drop access logs for health/docs paths to reduce noise."""
+    """Keep OAuth codes and state out of access logs and drop noisy health/docs requests."""
 
     _NOISY_PATHS = ("/health", "/ready", "/docs", "/redoc", "/openapi.json")
 
     def filter(self, record: logging.LogRecord) -> bool:
+        # Uvicorn's access formatter also reads the five arguments directly, before message redaction.
+        args = record.args
+        if isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str):
+            path = args[2].partition("?")[0]
+            if "/oauth/" in path:
+                record.args = (*args[:2], path, *args[3:])
         msg = record.getMessage()
         return not any(path in msg for path in self._NOISY_PATHS)
 

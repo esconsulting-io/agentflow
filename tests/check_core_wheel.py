@@ -53,6 +53,7 @@ def check(wheel: Path) -> None:
             allowed.add("uvicorn_logging.json")
         assert {path for path in files if path.startswith(name + "/")} == {f"{name}/{file}" for file in allowed}
         assert {p.name for p in (root / name).iterdir() if p.name != "__pycache__"} == allowed
+    assert "agentflow_core/app/mcp_server/inbox/card.html" in files
     sources = {path.relative_to(root).as_posix() for path in package.rglob("*.py")}
     assert sources and sources <= files, sources - files
 

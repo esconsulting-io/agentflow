@@ -213,6 +213,21 @@ async def test_a_refused_code_exchange_logs_the_oauth_error_and_never_the_respon
 # --- a refused refresh token ------------------------------------------------------------------------------------------
 
 
+async def test_delegation_never_logs_a_refresh_token_echoed_as_the_provider_error(
+    identity_provider: IdentityProvider, caplog: pytest.LogCaptureFixture
+) -> None:
+    identity_provider.response = httpx.Response(400, json={"error": "opaque_refresh_value"})
+    with caplog.at_level(logging.DEBUG), pytest.raises(UpstreamDelegationError) as failure:
+        await refresh_upstream_tokens(load_oauth_server_config(), "opaque_refresh_value")
+
+    assert failure.value.reconnect is False
+    (record,) = [
+        r for r in caplog.records if getattr(r, "event", None) == "agent_mcp.delegation.upstream_refresh_failed"
+    ]
+    assert record.data == {"status": 400, "error": ""}
+    assert "opaque_refresh_value" not in str([r.__dict__ for r in caplog.records])
+
+
 @pytest.mark.parametrize(
     ("status", "error", "oidc_reconnect", "auth0_reconnect"),
     [

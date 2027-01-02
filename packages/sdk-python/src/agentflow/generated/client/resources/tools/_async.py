@@ -16,18 +16,18 @@ from ..._operations import (
     OPERATION_163,
     OPERATION_164,
     OPERATION_165,
-    OPERATION_532,
-    OPERATION_538,
-    OPERATION_539,
-    OPERATION_540,
-    OPERATION_541,
-    OPERATION_542,
+    OPERATION_537,
     OPERATION_543,
     OPERATION_544,
     OPERATION_545,
     OPERATION_546,
     OPERATION_547,
     OPERATION_548,
+    OPERATION_549,
+    OPERATION_550,
+    OPERATION_551,
+    OPERATION_552,
+    OPERATION_553,
 )
 from ..._runtime.client.client import AsyncClientCore
 from ...options import UNSET, RequestOptions
@@ -149,7 +149,7 @@ class AsyncToolsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_532,
+                OPERATION_537,
                 (limit,),
                 options=options,
                 response_media_type=response_media_type,
@@ -170,7 +170,7 @@ class AsyncToolsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_538,
+                OPERATION_543,
                 (include_unavailable, name, limit),
                 options=options,
                 response_media_type=response_media_type,
@@ -190,7 +190,7 @@ class AsyncToolsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_539,
+                OPERATION_544,
                 (),
                 body=body,
                 media_type=media_type,
@@ -211,7 +211,7 @@ class AsyncToolsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_540,
+                OPERATION_545,
                 (draft_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -232,7 +232,7 @@ class AsyncToolsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_541,
+                OPERATION_546,
                 (draft_id,),
                 body=body,
                 media_type=media_type,
@@ -254,7 +254,7 @@ class AsyncToolsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_542,
+                OPERATION_547,
                 (),
                 body=body,
                 media_type=media_type,
@@ -276,7 +276,7 @@ class AsyncToolsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_543,
+                OPERATION_548,
                 (),
                 body=body,
                 media_type=media_type,
@@ -296,7 +296,7 @@ class AsyncToolsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_544,
+                OPERATION_549,
                 (tool_id,),
                 options=options,
             )
@@ -314,7 +314,7 @@ class AsyncToolsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_545,
+                OPERATION_550,
                 (tool_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -335,7 +335,7 @@ class AsyncToolsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_546,
+                OPERATION_551,
                 (tool_id,),
                 body=body,
                 media_type=media_type,
@@ -356,7 +356,7 @@ class AsyncToolsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_547,
+                OPERATION_552,
                 (tool_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -375,7 +375,7 @@ class AsyncToolsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_548,
+                OPERATION_553,
                 (tool_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -459,7 +459,7 @@ class AsyncToolsWithResponse:
         Call GET /api/v1/tool-system-values.
         """
         return await self._core.execute(
-            OPERATION_532,
+            OPERATION_537,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -478,7 +478,7 @@ class AsyncToolsWithResponse:
         Call GET /api/v1/tools.
         """
         return await self._core.execute(
-            OPERATION_538,
+            OPERATION_543,
             (include_unavailable, name, limit),
             options=options,
             response_media_type=response_media_type,
@@ -496,7 +496,7 @@ class AsyncToolsWithResponse:
         Call POST /api/v1/tools.
         """
         return await self._core.execute(
-            OPERATION_539,
+            OPERATION_544,
             (),
             body=body,
             media_type=media_type,
@@ -515,7 +515,7 @@ class AsyncToolsWithResponse:
         Call GET /api/v1/tools/drafts/{draft_id}/preview.
         """
         return await self._core.execute(
-            OPERATION_540,
+            OPERATION_545,
             (draft_id,),
             options=options,
             response_media_type=response_media_type,
@@ -534,7 +534,7 @@ class AsyncToolsWithResponse:
         Call POST /api/v1/tools/drafts/{draft_id}/preview.
         """
         return await self._core.execute(
-            OPERATION_541,
+            OPERATION_546,
             (draft_id,),
             body=body,
             media_type=media_type,
@@ -554,7 +554,7 @@ class AsyncToolsWithResponse:
         Call POST /api/v1/tools/from-draft.
         """
         return await self._core.execute(
-            OPERATION_542,
+            OPERATION_547,
             (),
             body=body,
             media_type=media_type,
@@ -574,7 +574,7 @@ class AsyncToolsWithResponse:
         Call POST /api/v1/tools/validate.
         """
         return await self._core.execute(
-            OPERATION_543,
+            OPERATION_548,
             (),
             body=body,
             media_type=media_type,
@@ -592,7 +592,7 @@ class AsyncToolsWithResponse:
         Call DELETE /api/v1/tools/{tool_id}.
         """
         return await self._core.execute(
-            OPERATION_544,
+            OPERATION_549,
             (tool_id,),
             options=options,
         )
@@ -608,7 +608,7 @@ class AsyncToolsWithResponse:
         Call GET /api/v1/tools/{tool_id}.
         """
         return await self._core.execute(
-            OPERATION_545,
+            OPERATION_550,
             (tool_id,),
             options=options,
             response_media_type=response_media_type,
@@ -627,7 +627,7 @@ class AsyncToolsWithResponse:
         Call PATCH /api/v1/tools/{tool_id}.
         """
         return await self._core.execute(
-            OPERATION_546,
+            OPERATION_551,
             (tool_id,),
             body=body,
             media_type=media_type,
@@ -646,7 +646,7 @@ class AsyncToolsWithResponse:
         Call GET /api/v1/tools/{tool_id}/export.
         """
         return await self._core.execute(
-            OPERATION_547,
+            OPERATION_552,
             (tool_id,),
             options=options,
             response_media_type=response_media_type,
@@ -663,7 +663,7 @@ class AsyncToolsWithResponse:
         Call GET /api/v1/tools/{tool_id}/stats.
         """
         return await self._core.execute(
-            OPERATION_548,
+            OPERATION_553,
             (tool_id,),
             options=options,
             response_media_type=response_media_type,
@@ -746,7 +746,7 @@ class AsyncToolsWithRawResponse:
         Call GET /api/v1/tool-system-values.
         """
         return await self._core.execute_raw(
-            OPERATION_532,
+            OPERATION_537,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -765,7 +765,7 @@ class AsyncToolsWithRawResponse:
         Call GET /api/v1/tools.
         """
         return await self._core.execute_raw(
-            OPERATION_538,
+            OPERATION_543,
             (include_unavailable, name, limit),
             options=options,
             response_media_type=response_media_type,
@@ -783,7 +783,7 @@ class AsyncToolsWithRawResponse:
         Call POST /api/v1/tools.
         """
         return await self._core.execute_raw(
-            OPERATION_539,
+            OPERATION_544,
             (),
             body=body,
             media_type=media_type,
@@ -802,7 +802,7 @@ class AsyncToolsWithRawResponse:
         Call GET /api/v1/tools/drafts/{draft_id}/preview.
         """
         return await self._core.execute_raw(
-            OPERATION_540,
+            OPERATION_545,
             (draft_id,),
             options=options,
             response_media_type=response_media_type,
@@ -821,7 +821,7 @@ class AsyncToolsWithRawResponse:
         Call POST /api/v1/tools/drafts/{draft_id}/preview.
         """
         return await self._core.execute_raw(
-            OPERATION_541,
+            OPERATION_546,
             (draft_id,),
             body=body,
             media_type=media_type,
@@ -841,7 +841,7 @@ class AsyncToolsWithRawResponse:
         Call POST /api/v1/tools/from-draft.
         """
         return await self._core.execute_raw(
-            OPERATION_542,
+            OPERATION_547,
             (),
             body=body,
             media_type=media_type,
@@ -861,7 +861,7 @@ class AsyncToolsWithRawResponse:
         Call POST /api/v1/tools/validate.
         """
         return await self._core.execute_raw(
-            OPERATION_543,
+            OPERATION_548,
             (),
             body=body,
             media_type=media_type,
@@ -879,7 +879,7 @@ class AsyncToolsWithRawResponse:
         Call DELETE /api/v1/tools/{tool_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_544,
+            OPERATION_549,
             (tool_id,),
             options=options,
         )
@@ -895,7 +895,7 @@ class AsyncToolsWithRawResponse:
         Call GET /api/v1/tools/{tool_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_545,
+            OPERATION_550,
             (tool_id,),
             options=options,
             response_media_type=response_media_type,
@@ -914,7 +914,7 @@ class AsyncToolsWithRawResponse:
         Call PATCH /api/v1/tools/{tool_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_546,
+            OPERATION_551,
             (tool_id,),
             body=body,
             media_type=media_type,
@@ -933,7 +933,7 @@ class AsyncToolsWithRawResponse:
         Call GET /api/v1/tools/{tool_id}/export.
         """
         return await self._core.execute_raw(
-            OPERATION_547,
+            OPERATION_552,
             (tool_id,),
             options=options,
             response_media_type=response_media_type,
@@ -950,7 +950,7 @@ class AsyncToolsWithRawResponse:
         Call GET /api/v1/tools/{tool_id}/stats.
         """
         return await self._core.execute_raw(
-            OPERATION_548,
+            OPERATION_553,
             (tool_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1033,7 +1033,7 @@ class AsyncToolsWithStreamingResponse:
         Call GET /api/v1/tool-system-values.
         """
         return self._core.stream(
-            OPERATION_532,
+            OPERATION_537,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -1052,7 +1052,7 @@ class AsyncToolsWithStreamingResponse:
         Call GET /api/v1/tools.
         """
         return self._core.stream(
-            OPERATION_538,
+            OPERATION_543,
             (include_unavailable, name, limit),
             options=options,
             response_media_type=response_media_type,
@@ -1070,7 +1070,7 @@ class AsyncToolsWithStreamingResponse:
         Call POST /api/v1/tools.
         """
         return self._core.stream(
-            OPERATION_539,
+            OPERATION_544,
             (),
             body=body,
             media_type=media_type,
@@ -1089,7 +1089,7 @@ class AsyncToolsWithStreamingResponse:
         Call GET /api/v1/tools/drafts/{draft_id}/preview.
         """
         return self._core.stream(
-            OPERATION_540,
+            OPERATION_545,
             (draft_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1108,7 +1108,7 @@ class AsyncToolsWithStreamingResponse:
         Call POST /api/v1/tools/drafts/{draft_id}/preview.
         """
         return self._core.stream(
-            OPERATION_541,
+            OPERATION_546,
             (draft_id,),
             body=body,
             media_type=media_type,
@@ -1128,7 +1128,7 @@ class AsyncToolsWithStreamingResponse:
         Call POST /api/v1/tools/from-draft.
         """
         return self._core.stream(
-            OPERATION_542,
+            OPERATION_547,
             (),
             body=body,
             media_type=media_type,
@@ -1148,7 +1148,7 @@ class AsyncToolsWithStreamingResponse:
         Call POST /api/v1/tools/validate.
         """
         return self._core.stream(
-            OPERATION_543,
+            OPERATION_548,
             (),
             body=body,
             media_type=media_type,
@@ -1166,7 +1166,7 @@ class AsyncToolsWithStreamingResponse:
         Call DELETE /api/v1/tools/{tool_id}.
         """
         return self._core.stream(
-            OPERATION_544,
+            OPERATION_549,
             (tool_id,),
             options=options,
         )
@@ -1182,7 +1182,7 @@ class AsyncToolsWithStreamingResponse:
         Call GET /api/v1/tools/{tool_id}.
         """
         return self._core.stream(
-            OPERATION_545,
+            OPERATION_550,
             (tool_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1201,7 +1201,7 @@ class AsyncToolsWithStreamingResponse:
         Call PATCH /api/v1/tools/{tool_id}.
         """
         return self._core.stream(
-            OPERATION_546,
+            OPERATION_551,
             (tool_id,),
             body=body,
             media_type=media_type,
@@ -1220,7 +1220,7 @@ class AsyncToolsWithStreamingResponse:
         Call GET /api/v1/tools/{tool_id}/export.
         """
         return self._core.stream(
-            OPERATION_547,
+            OPERATION_552,
             (tool_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1237,7 +1237,7 @@ class AsyncToolsWithStreamingResponse:
         Call GET /api/v1/tools/{tool_id}/stats.
         """
         return self._core.stream(
-            OPERATION_548,
+            OPERATION_553,
             (tool_id,),
             options=options,
             response_media_type=response_media_type,

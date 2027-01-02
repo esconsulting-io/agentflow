@@ -1732,6 +1732,13 @@ class ErrorCode(StrEnum):
     COST_COVERAGE_REFRESHING = (auto(), "budget", "Cost coverage is refreshing.")
     COST_REPORT_TIMEOUT = (auto(), "budget", "Cost reporting exceeded its deadline.")
     COUNCIL_DEFAULT_INVALID = (auto(), "llm", "The council default is invalid.")
+    DECISION_INBOX_DISABLED = auto(), "decision_requests", "The personal decision inbox is disabled."
+    DECISION_REQUEST_NOT_FOUND = auto(), "decision_requests", "The decision is missing or inaccessible."
+    DECISION_REQUEST_CONFLICT = auto(), "decision_requests", "The decision is closed or this key is already in use."
+    DECISION_REQUEST_UNAVAILABLE = auto(), "decision_requests", "The decision inbox is temporarily unavailable."
+    DECISION_REQUEST_INVALID = auto(), "decision_requests", "The answer, action, or listing position is invalid."
+    DECISION_REQUEST_LIMIT_EXCEEDED = auto(), "decision_requests", "The user reached a decision creation limit."
+    DECISION_REQUEST_FORBIDDEN = auto(), "decision_requests", "The caller cannot use the personal inbox."
     DECISION_CONFLICT = (auto(), "llm", "The decision request conflicts with an existing operation.")
     DECISION_DEFAULT_INVALID = (auto(), "llm", "The decision model default is invalid.")
     DECISION_INVALID = (auto(), "llm", "The decision evaluation request is invalid.")

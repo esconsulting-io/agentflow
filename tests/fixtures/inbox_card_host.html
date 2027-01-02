@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Decision inbox · MCP Apps test host</title>
+<style>
+  body { font: 15px system-ui; margin: 20px auto; max-width: 580px; color-scheme: light dark; background: Canvas; color: CanvasText }
+  iframe { display: block; width: 100%; border: none; height: 540px }
+  button { padding: 6px 10px; margin: 4px }
+</style>
+<iframe title="Decisions" sandbox="allow-scripts" src="../../agentflow_core/app/mcp_server/inbox/card.html"></iframe>
+<p>Simulate a host event</p>
+<button id="elsewhere">Close first elsewhere</button>
+<button id="offline">Fail next call</button>
+<button id="stale">Expire cursor</button>
+<button onclick="location.reload()">Reset</button>
+<script>
+  // Open this file directly. No server, credentials, or live data required.
+  const frame = document.querySelector("iframe");
+  const options = [{id: "send", label: "Send it"}, {id: "hold", label: "Hold for review"}];
+  const first = {
+    id: "0b0f6c1e-5a53-4a53-9d0c-0c2f8a8c1f10", kind: "request", status: "pending",
+    source: "Sales assistant", title: "Send the renewal quote to Dana?",
+    context: "Dana asked for pricing by Friday. The quote keeps the current rate for another year.",
+    questions: [{id: "choice", prompt: "Send the renewal quote to Dana?", options, allow_multiple: false, allow_freeform: true}],
+    recommended_option_id: "send", link: "https://example.org/quote", due_at: "2027-01-08T17:00:00Z",
+    conversation_id: null, conversation_title: null, answers: null, closed_at: null, created_at: "2027-01-02T09:00:00Z"
+  };
+  const second = {
+    ...first, id: "0b0f6c1e-5a53-4a53-9d0c-0c2f8a8c1f11", kind: "agent_question",
+    source: "Research assistant", title: "2 questions about the report", context: null,
+    due_at: null, link: null, recommended_option_id: null,
+    questions: [
+      {id: "teams", prompt: "Who needs a copy?", allow_multiple: true, allow_freeform: true,
+       options: [{id: "sales", label: "Sales"}, {id: "support", label: "Support"}]},
+      {id: "notes", prompt: "What should I highlight?", allow_multiple: false, allow_freeform: true, options: []}
+    ]
+  };
+  const last = {
+    ...first, id: "0b0f6c1e-5a53-4a53-9d0c-0c2f8a8c1f12", source: "Draft assistant",
+    context: "<img src=x onerror=alert(1)>", link: "javascript:alert(1)", title: "Review the <draft>?",
+    questions: [{...first.questions[0], prompt: "Review the <draft>?"}]
+  };
+  const pending = [first, second, last];
+  const calls = [];
+  let fail = false, stale = false;
+  document.querySelector("#elsewhere").onclick = () => pending.shift();
+  document.querySelector("#offline").onclick = () => fail = true;
+  document.querySelector("#stale").onclick = () => stale = true;
+
+  function list(cursor) {
+    const start = cursor ? 2 : 0;
+    const decisions = pending.slice(start, start + 2);
+    return {
+      content: [], structuredContent: {decisions, next_cursor: pending.length > start + 2 ? "more" : null},
+      _meta: {inbox: {refresh: "reload", answers: Object.fromEntries(decisions.map(d => [d.id, "reply-" + d.id]))}}
+    };
+  }
+  function tool(params) {
+    calls.push(params);
+    const error = code => ({isError: true, content: [], structuredContent: {code}});
+    if (fail) {
+      fail = false;
+      return error("failed");
+    }
+    const args = params.arguments, key = params._meta?.inbox?.key;
+    if (params.name === "refresh_card" && key === "reload") {
+      if (stale && args.cursor) return error("invalid_cursor");
+      return list(args.cursor);
+    }
+    if (params.name !== "answer_decision" || key !== "reply-" + args.id) return error("forbidden");
+    const index = pending.findIndex(d => d.id === args.id);
+    if (index < 0) return error("closed");
+    const [decision] = pending.splice(index, 1);
+    return {content: [], structuredContent: {...decision, status: args.answers ? "answered" : "skipped"}};
+  }
+  window.addEventListener("message", ({source, data}) => {
+    if (source !== frame.contentWindow || data.jsonrpc !== "2.0") return;
+    const send = message => source.postMessage({jsonrpc: "2.0", ...message}, "*");
+    const {method, params, id} = data;
+    if (method === "ui/initialize") {
+      send({id, result: {protocolVersion: "2026-01-26", hostCapabilities: {openLinks: {}},
+        hostInfo: {name: "Test host", version: "1"}, hostContext: {}}});
+    } else if (method === "ui/notifications/initialized") {
+      send({method: "ui/notifications/tool-input", params: {arguments: {}}});
+      send({method: "ui/notifications/tool-result", params: list()});
+    } else if (method === "ui/notifications/size-changed") {
+      frame.height = params.height;
+      frame.style.height = params.height + "px";
+    } else if (method === "tools/call") {
+      send({id, result: tool(params)});
+    } else if (method === "ui/open-link") {
+      send({id, result: {}});
+    }
+  });
+</script>
+</html>

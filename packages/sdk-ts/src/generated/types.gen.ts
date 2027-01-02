@@ -3531,6 +3531,18 @@ export type AgentVersionSummary = {
 };
 
 /**
+ * AnswerDecision
+ */
+export type AnswerDecision = {
+    /**
+     * Answers
+     */
+    answers?: {
+        [key: string]: string | Array<string>;
+    };
+};
+
+/**
  * ApiErrorBody
  *
  * The HTTP error body every AgentFlow error response carries.
@@ -10584,6 +10596,44 @@ export type ConversationUpdateRequest = {
 };
 
 /**
+ * CreateDecision
+ */
+export type CreateDecision = {
+    /**
+     * Context
+     */
+    context?: string | null;
+    /**
+     * Due At
+     */
+    due_at?: string | null;
+    /**
+     * Idempotency Key
+     */
+    idempotency_key: string;
+    /**
+     * Link
+     */
+    link?: string | null;
+    /**
+     * Options
+     */
+    options: Array<DecisionOption>;
+    /**
+     * Recommended Option Id
+     */
+    recommended_option_id?: string | null;
+    /**
+     * Source
+     */
+    source: string;
+    /**
+     * Title
+     */
+    title: string;
+};
+
+/**
  * CredentialTestResponse
  */
 export type CredentialTestResponse = {
@@ -10933,6 +10983,68 @@ export type DatasetQuestionSource = {
 };
 
 /**
+ * Decision
+ */
+export type Decision = {
+    /**
+     * Answers
+     */
+    answers: {
+        [key: string]: string | Array<string>;
+    } | null;
+    /**
+     * Closed At
+     */
+    closed_at: string | null;
+    /**
+     * Context
+     */
+    context: string | null;
+    /**
+     * Conversation Id
+     */
+    conversation_id: string | null;
+    /**
+     * Conversation Title
+     */
+    conversation_title: string | null;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Due At
+     */
+    due_at: string | null;
+    /**
+     * Id
+     */
+    id: string;
+    kind: DecisionKind;
+    /**
+     * Link
+     */
+    link: string | null;
+    /**
+     * Questions
+     */
+    questions: Array<QuestionItem>;
+    /**
+     * Recommended Option Id
+     */
+    recommended_option_id: string | null;
+    /**
+     * Source
+     */
+    source: string;
+    status: DecisionStatus;
+    /**
+     * Title
+     */
+    title: string;
+};
+
+/**
  * DecisionCallback
  */
 export type DecisionCallback = {
@@ -10978,6 +11090,36 @@ export type DecisionItemProgress = {
      * Status
      */
     status: 'pending' | 'processing' | 'succeeded' | 'refused' | 'failed' | 'submission_unknown' | 'cancelled';
+};
+
+export type DecisionKind = 'agent_question' | 'request';
+
+/**
+ * DecisionOption
+ */
+export type DecisionOption = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Label
+     */
+    label: string;
+};
+
+/**
+ * DecisionPage
+ */
+export type DecisionPage = {
+    /**
+     * Decisions
+     */
+    decisions: Array<Decision>;
+    /**
+     * Next Cursor
+     */
+    next_cursor: string | null;
 };
 
 /**
@@ -11135,6 +11277,8 @@ export type DecisionRetry = {
      */
     request_id: string;
 };
+
+export type DecisionStatus = 'pending' | 'answered' | 'skipped' | 'withdrawn';
 
 /**
  * DecisionSubmission
@@ -23243,6 +23387,50 @@ export type QuestionAnswerReceipt = {
      * Success
      */
     success: true;
+};
+
+/**
+ * QuestionItem
+ *
+ * Structured question payload presented to the user.
+ */
+export type QuestionItem = {
+    /**
+     * Allow Freeform
+     */
+    allow_freeform?: boolean;
+    /**
+     * Allow Multiple
+     */
+    allow_multiple?: boolean;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Options
+     */
+    options?: Array<QuestionOption>;
+    /**
+     * Prompt
+     */
+    prompt: string;
+};
+
+/**
+ * QuestionOption
+ *
+ * Single selectable option for a question.
+ */
+export type QuestionOption = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Label
+     */
+    label: string;
 };
 
 /**
@@ -44829,6 +45017,285 @@ export type RetryFailedConversationTurnApiV1ConversationsConversationIdTurnsMess
 };
 
 export type RetryFailedConversationTurnApiV1ConversationsConversationIdTurnsMessageIdRetryPostResponse = RetryFailedConversationTurnApiV1ConversationsConversationIdTurnsMessageIdRetryPostResponses[keyof RetryFailedConversationTurnApiV1ConversationsConversationIdTurnsMessageIdRetryPostResponses];
+
+export type ListDecisionsApiV1DecisionRequestsGetData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Status
+         */
+        status?: 'pending' | 'closed' | 'all';
+        /**
+         * Limit
+         */
+        limit?: number;
+        /**
+         * Cursor
+         */
+        cursor?: string | null;
+    };
+    url: '/api/v1/decision-requests';
+};
+
+export type ListDecisionsApiV1DecisionRequestsGetErrors = {
+    /**
+     * Bad Request
+     */
+    400: ApiErrorBody;
+    /**
+     * Unauthorized
+     */
+    401: ApiErrorBody;
+    /**
+     * Forbidden
+     */
+    403: ApiErrorBody;
+    /**
+     * Not Found
+     */
+    404: ApiErrorBody;
+    /**
+     * Validation Error
+     */
+    422: ApiErrorBody;
+    /**
+     * Service Unavailable
+     */
+    503: ApiErrorBody;
+};
+
+export type ListDecisionsApiV1DecisionRequestsGetError = ListDecisionsApiV1DecisionRequestsGetErrors[keyof ListDecisionsApiV1DecisionRequestsGetErrors];
+
+export type ListDecisionsApiV1DecisionRequestsGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: DecisionPage;
+};
+
+export type ListDecisionsApiV1DecisionRequestsGetResponse = ListDecisionsApiV1DecisionRequestsGetResponses[keyof ListDecisionsApiV1DecisionRequestsGetResponses];
+
+export type CreateDecisionApiV1DecisionRequestsPostData = {
+    body: CreateDecision;
+    path?: never;
+    query?: never;
+    url: '/api/v1/decision-requests';
+};
+
+export type CreateDecisionApiV1DecisionRequestsPostErrors = {
+    /**
+     * Bad Request
+     */
+    400: ApiErrorBody;
+    /**
+     * Unauthorized
+     */
+    401: ApiErrorBody;
+    /**
+     * Forbidden
+     */
+    403: ApiErrorBody;
+    /**
+     * Not Found
+     */
+    404: ApiErrorBody;
+    /**
+     * Conflict
+     */
+    409: ApiErrorBody;
+    /**
+     * Validation Error
+     */
+    422: ApiErrorBody;
+    /**
+     * Too Many Requests
+     */
+    429: ApiErrorBody;
+    /**
+     * Service Unavailable
+     */
+    503: ApiErrorBody;
+};
+
+export type CreateDecisionApiV1DecisionRequestsPostError = CreateDecisionApiV1DecisionRequestsPostErrors[keyof CreateDecisionApiV1DecisionRequestsPostErrors];
+
+export type CreateDecisionApiV1DecisionRequestsPostResponses = {
+    /**
+     * Idempotent replay
+     */
+    200: Decision;
+    /**
+     * Successful Response
+     */
+    201: Decision;
+};
+
+export type CreateDecisionApiV1DecisionRequestsPostResponse = CreateDecisionApiV1DecisionRequestsPostResponses[keyof CreateDecisionApiV1DecisionRequestsPostResponses];
+
+export type GetDecisionApiV1DecisionRequestsDecisionIdGetData = {
+    body?: never;
+    path: {
+        /**
+         * Decision Id
+         *
+         * Canonical decision UUID
+         */
+        decision_id: string;
+    };
+    query?: never;
+    url: '/api/v1/decision-requests/{decision_id}';
+};
+
+export type GetDecisionApiV1DecisionRequestsDecisionIdGetErrors = {
+    /**
+     * Bad Request
+     */
+    400: ApiErrorBody;
+    /**
+     * Unauthorized
+     */
+    401: ApiErrorBody;
+    /**
+     * Forbidden
+     */
+    403: ApiErrorBody;
+    /**
+     * Not Found
+     */
+    404: ApiErrorBody;
+    /**
+     * Validation Error
+     */
+    422: ApiErrorBody;
+    /**
+     * Service Unavailable
+     */
+    503: ApiErrorBody;
+};
+
+export type GetDecisionApiV1DecisionRequestsDecisionIdGetError = GetDecisionApiV1DecisionRequestsDecisionIdGetErrors[keyof GetDecisionApiV1DecisionRequestsDecisionIdGetErrors];
+
+export type GetDecisionApiV1DecisionRequestsDecisionIdGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: Decision;
+};
+
+export type GetDecisionApiV1DecisionRequestsDecisionIdGetResponse = GetDecisionApiV1DecisionRequestsDecisionIdGetResponses[keyof GetDecisionApiV1DecisionRequestsDecisionIdGetResponses];
+
+export type AnswerDecisionApiV1DecisionRequestsDecisionIdAnswerPostData = {
+    body: AnswerDecision;
+    path: {
+        /**
+         * Decision Id
+         *
+         * Canonical decision UUID
+         */
+        decision_id: string;
+    };
+    query?: never;
+    url: '/api/v1/decision-requests/{decision_id}/answer';
+};
+
+export type AnswerDecisionApiV1DecisionRequestsDecisionIdAnswerPostErrors = {
+    /**
+     * Bad Request
+     */
+    400: ApiErrorBody;
+    /**
+     * Unauthorized
+     */
+    401: ApiErrorBody;
+    /**
+     * Forbidden
+     */
+    403: ApiErrorBody;
+    /**
+     * Not Found
+     */
+    404: ApiErrorBody;
+    /**
+     * Conflict
+     */
+    409: ApiErrorBody;
+    /**
+     * Validation Error
+     */
+    422: ApiErrorBody;
+    /**
+     * Service Unavailable
+     */
+    503: ApiErrorBody;
+};
+
+export type AnswerDecisionApiV1DecisionRequestsDecisionIdAnswerPostError = AnswerDecisionApiV1DecisionRequestsDecisionIdAnswerPostErrors[keyof AnswerDecisionApiV1DecisionRequestsDecisionIdAnswerPostErrors];
+
+export type AnswerDecisionApiV1DecisionRequestsDecisionIdAnswerPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: Decision;
+};
+
+export type AnswerDecisionApiV1DecisionRequestsDecisionIdAnswerPostResponse = AnswerDecisionApiV1DecisionRequestsDecisionIdAnswerPostResponses[keyof AnswerDecisionApiV1DecisionRequestsDecisionIdAnswerPostResponses];
+
+export type WithdrawDecisionApiV1DecisionRequestsDecisionIdWithdrawPostData = {
+    body?: never;
+    path: {
+        /**
+         * Decision Id
+         *
+         * Canonical decision UUID
+         */
+        decision_id: string;
+    };
+    query?: never;
+    url: '/api/v1/decision-requests/{decision_id}/withdraw';
+};
+
+export type WithdrawDecisionApiV1DecisionRequestsDecisionIdWithdrawPostErrors = {
+    /**
+     * Bad Request
+     */
+    400: ApiErrorBody;
+    /**
+     * Unauthorized
+     */
+    401: ApiErrorBody;
+    /**
+     * Forbidden
+     */
+    403: ApiErrorBody;
+    /**
+     * Not Found
+     */
+    404: ApiErrorBody;
+    /**
+     * Conflict
+     */
+    409: ApiErrorBody;
+    /**
+     * Validation Error
+     */
+    422: ApiErrorBody;
+    /**
+     * Service Unavailable
+     */
+    503: ApiErrorBody;
+};
+
+export type WithdrawDecisionApiV1DecisionRequestsDecisionIdWithdrawPostError = WithdrawDecisionApiV1DecisionRequestsDecisionIdWithdrawPostErrors[keyof WithdrawDecisionApiV1DecisionRequestsDecisionIdWithdrawPostErrors];
+
+export type WithdrawDecisionApiV1DecisionRequestsDecisionIdWithdrawPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: Decision;
+};
+
+export type WithdrawDecisionApiV1DecisionRequestsDecisionIdWithdrawPostResponse = WithdrawDecisionApiV1DecisionRequestsDecisionIdWithdrawPostResponses[keyof WithdrawDecisionApiV1DecisionRequestsDecisionIdWithdrawPostResponses];
 
 export type CancelEventBindingApiV1DelegationEventsCancelPostData = {
     body: DelegatedExecutionTarget;

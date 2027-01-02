@@ -185,7 +185,11 @@ TABLE_LIFECYCLE: dict[str, Lifecycle] = {
     "core_memory_withdrawals": Bounded(by="one row per memory scope (revision upserted)"),
     # framework/tools/custom_api_service.py:295
     "custom_api_integrations": Bounded(by="authored integrations; archived rows (archived_at) are kept"),
-    "decision_requests": Keep(reason="Personal decisions stay available to their owner and the originating client."),
+    "decision_requests": Retention(
+        clock="closed_at",
+        window="180 days while the decision inbox is enabled. Pending requests never expire",
+        job_type="decision_request_reaper",
+    ),
     "evaluation_candidate_attempts": Cascade(parent="evaluation_questions"),
     "evaluation_environment_sessions": Cascade(parent="conversations"),
     "evaluation_judge_attempts": Cascade(parent="evaluation_candidate_attempts"),

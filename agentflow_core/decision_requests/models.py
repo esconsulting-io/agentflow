@@ -8,6 +8,7 @@ import re
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
+from typing_extensions import TypeAliasType
 
 from agentflow_core.identity.principal import AuthenticatedPrincipal
 from agentflow_core.models.question_models import QuestionAnswer, QuestionItem, QuestionOption
@@ -19,6 +20,7 @@ __all__ = [
     "CreateDecision",
     "Decision",
     "DecisionFilter",
+    "DecisionKind",
     "DecisionOption",
     "DecisionPage",
     "DecisionStatus",
@@ -27,7 +29,8 @@ __all__ = [
 
 
 DecisionFilter = Literal["pending", "closed", "all"]
-DecisionStatus = Literal["pending", "answered", "skipped", "withdrawn"]
+DecisionKind = TypeAliasType("DecisionKind", Literal["agent_question", "request"])
+DecisionStatus = TypeAliasType("DecisionStatus", Literal["pending", "answered", "skipped", "withdrawn"])
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -52,7 +55,9 @@ def _required(value: str) -> str:
 
 _Required = Annotated[str, AfterValidator(_required), Field(min_length=1)]
 _OptionId = Annotated[_Required, Field(max_length=64)]
-_Answer = Annotated[str, AfterValidator(_text), Field(max_length=4000)]
+_ANSWER_LIMIT = 4000
+_Answer = Annotated[str, Field(min_length=1, max_length=_ANSWER_LIMIT), AfterValidator(_text)]
+_Selections = Annotated[list[_Answer], Field(strict=True, min_length=1, max_length=_ANSWER_LIMIT)]
 
 
 class _InboxModel(BaseModel):
@@ -111,12 +116,20 @@ class CreateDecision(_InboxModel):
 
 
 class AnswerDecision(_InboxModel):
-    answers: dict[_Required, _Answer | list[_Answer]] = Field(default_factory=dict)
+    answers: dict[_Required, _Answer | _Selections] = Field(default_factory=dict)
+
+    @field_validator("answers")
+    @classmethod
+    def validate_answer_length(cls, answers: dict[str, QuestionAnswer]) -> dict[str, QuestionAnswer]:
+        for value in answers.values():
+            if isinstance(value, list) and sum(map(len, value)) > _ANSWER_LIMIT:
+                raise ValueError("The selections exceed the answer length limit")
+        return answers
 
 
 class Decision(_InboxModel):
     id: str
-    kind: Literal["agent_question", "request"]
+    kind: DecisionKind
     status: DecisionStatus
     title: str
     context: str | None

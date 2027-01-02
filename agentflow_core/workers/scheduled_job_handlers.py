@@ -336,6 +336,21 @@ async def handle_scheduled_job_execution_reaper(tenant_id: str, config: dict[str
     }
 
 
+_EXPIRED_DECISION_REQUESTS = skip_locked_claim(
+    "WITH expired AS (SELECT id FROM decision_requests WHERE closed_at < now() - interval '180 days' "
+    "ORDER BY closed_at, id LIMIT :limit FOR UPDATE SKIP LOCKED) "
+    "DELETE FROM decision_requests r USING expired e WHERE r.id = e.id"
+)
+
+
+async def handle_decision_request_reaper(_tenant_id: str, config: dict[str, Any]) -> dict[str, Any]:
+    """Remove closed external requests only. A previously scheduled job stays inert after rollback."""
+    if not config_settings.DECISION_INBOX_ENABLED:
+        return {"deleted_requests": 0, "backlog_may_remain": False}
+    result = await _reap(_EXPIRED_DECISION_REQUESTS, {}, config)
+    return {"deleted_requests": result.deleted, "backlog_may_remain": result.backlog_may_remain}
+
+
 _EXPIRED_SLACK_EVENT_RECEIPTS = skip_locked_claim(
     "WITH expired AS ("
     "SELECT id FROM slack_event_receipts "
@@ -528,6 +543,7 @@ def register_all_handlers() -> None:
     register_job_handler("oauth_flow_state_reaper", handle_oauth_flow_state_reaper)
     register_job_handler("sleep_time_maintenance_reconciliation", handle_sleep_time_maintenance_reconciliation)
     register_job_handler("scheduled_job_execution_reaper", handle_scheduled_job_execution_reaper)
+    register_job_handler("decision_request_reaper", handle_decision_request_reaper)
     register_job_handler("slack_event_receipt_reaper", handle_slack_event_receipt_reaper)
     register_job_handler("client_request_fence_reaper", handle_client_request_fence_reaper)
     for job in extension_jobs:

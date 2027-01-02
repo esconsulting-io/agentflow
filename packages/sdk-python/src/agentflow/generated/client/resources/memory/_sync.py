@@ -13,11 +13,11 @@ from uuid import UUID
 from agentflow.generated import models
 
 from ..._operations import (
-    OPERATION_451,
-    OPERATION_452,
-    OPERATION_453,
-    OPERATION_454,
-    OPERATION_455,
+    OPERATION_456,
+    OPERATION_457,
+    OPERATION_458,
+    OPERATION_459,
+    OPERATION_460,
 )
 from ..._runtime.client.client import ClientCore
 from ...options import UNSET, RequestOptions
@@ -70,7 +70,7 @@ class MemoryResource:
         Call GET /api/v1/memories.
         """
         return self._core.execute(
-            OPERATION_451,
+            OPERATION_456,
             (scope, agent_id, kind, limit, offset, after),
             options=options,
             response_media_type=response_media_type,
@@ -88,7 +88,7 @@ class MemoryResource:
         Call POST /api/v1/memories.
         """
         return self._core.execute(
-            OPERATION_452,
+            OPERATION_457,
             (),
             body=body,
             media_type=media_type,
@@ -106,7 +106,7 @@ class MemoryResource:
         Call DELETE /api/v1/memories/{memory_id}.
         """
         return self._core.execute(
-            OPERATION_453,
+            OPERATION_458,
             (memory_id,),
             options=options,
         ).data
@@ -122,7 +122,7 @@ class MemoryResource:
         Call GET /api/v1/memories/{memory_id}.
         """
         return self._core.execute(
-            OPERATION_454,
+            OPERATION_459,
             (memory_id,),
             options=options,
             response_media_type=response_media_type,
@@ -141,7 +141,7 @@ class MemoryResource:
         Call PATCH /api/v1/memories/{memory_id}.
         """
         return self._core.execute(
-            OPERATION_455,
+            OPERATION_460,
             (memory_id,),
             body=body,
             media_type=media_type,
@@ -174,7 +174,7 @@ class MemoryWithResponse:
         Call GET /api/v1/memories.
         """
         return self._core.execute(
-            OPERATION_451,
+            OPERATION_456,
             (scope, agent_id, kind, limit, offset, after),
             options=options,
             response_media_type=response_media_type,
@@ -192,7 +192,7 @@ class MemoryWithResponse:
         Call POST /api/v1/memories.
         """
         return self._core.execute(
-            OPERATION_452,
+            OPERATION_457,
             (),
             body=body,
             media_type=media_type,
@@ -210,7 +210,7 @@ class MemoryWithResponse:
         Call DELETE /api/v1/memories/{memory_id}.
         """
         return self._core.execute(
-            OPERATION_453,
+            OPERATION_458,
             (memory_id,),
             options=options,
         )
@@ -226,7 +226,7 @@ class MemoryWithResponse:
         Call GET /api/v1/memories/{memory_id}.
         """
         return self._core.execute(
-            OPERATION_454,
+            OPERATION_459,
             (memory_id,),
             options=options,
             response_media_type=response_media_type,
@@ -245,7 +245,7 @@ class MemoryWithResponse:
         Call PATCH /api/v1/memories/{memory_id}.
         """
         return self._core.execute(
-            OPERATION_455,
+            OPERATION_460,
             (memory_id,),
             body=body,
             media_type=media_type,
@@ -278,7 +278,7 @@ class MemoryWithRawResponse:
         Call GET /api/v1/memories.
         """
         return self._core.execute_raw(
-            OPERATION_451,
+            OPERATION_456,
             (scope, agent_id, kind, limit, offset, after),
             options=options,
             response_media_type=response_media_type,
@@ -296,7 +296,7 @@ class MemoryWithRawResponse:
         Call POST /api/v1/memories.
         """
         return self._core.execute_raw(
-            OPERATION_452,
+            OPERATION_457,
             (),
             body=body,
             media_type=media_type,
@@ -314,7 +314,7 @@ class MemoryWithRawResponse:
         Call DELETE /api/v1/memories/{memory_id}.
         """
         return self._core.execute_raw(
-            OPERATION_453,
+            OPERATION_458,
             (memory_id,),
             options=options,
         )
@@ -330,7 +330,7 @@ class MemoryWithRawResponse:
         Call GET /api/v1/memories/{memory_id}.
         """
         return self._core.execute_raw(
-            OPERATION_454,
+            OPERATION_459,
             (memory_id,),
             options=options,
             response_media_type=response_media_type,
@@ -349,7 +349,7 @@ class MemoryWithRawResponse:
         Call PATCH /api/v1/memories/{memory_id}.
         """
         return self._core.execute_raw(
-            OPERATION_455,
+            OPERATION_460,
             (memory_id,),
             body=body,
             media_type=media_type,
@@ -382,7 +382,7 @@ class MemoryWithStreamingResponse:
         Call GET /api/v1/memories.
         """
         return self._core.stream(
-            OPERATION_451,
+            OPERATION_456,
             (scope, agent_id, kind, limit, offset, after),
             options=options,
             response_media_type=response_media_type,
@@ -400,7 +400,7 @@ class MemoryWithStreamingResponse:
         Call POST /api/v1/memories.
         """
         return self._core.stream(
-            OPERATION_452,
+            OPERATION_457,
             (),
             body=body,
             media_type=media_type,
@@ -418,7 +418,7 @@ class MemoryWithStreamingResponse:
         Call DELETE /api/v1/memories/{memory_id}.
         """
         return self._core.stream(
-            OPERATION_453,
+            OPERATION_458,
             (memory_id,),
             options=options,
         )
@@ -434,7 +434,7 @@ class MemoryWithStreamingResponse:
         Call GET /api/v1/memories/{memory_id}.
         """
         return self._core.stream(
-            OPERATION_454,
+            OPERATION_459,
             (memory_id,),
             options=options,
             response_media_type=response_media_type,
@@ -453,7 +453,7 @@ class MemoryWithStreamingResponse:
         Call PATCH /api/v1/memories/{memory_id}.
         """
         return self._core.stream(
-            OPERATION_455,
+            OPERATION_460,
             (memory_id,),
             body=body,
             media_type=media_type,

@@ -9,7 +9,8 @@ Two kinds of ``client_id`` are accepted:
   metadata, so nothing is stored. Its ``client_name`` is self-asserted and shown as unverified.
 
 A redirect URI must be registered by the client AND allowed by policy: loopback ``http://localhost|127.0.0.1|[::1]``
-on any port (RFC 8252 §7.3) or an exact entry of ``AGENT_MCP_ALLOWED_REDIRECT_URIS``.
+on any port (RFC 8252 §7.3) or an exact entry of ``AGENT_MCP_ALLOWED_REDIRECT_URIS``. Clients can advertise multiple
+platforms together. Only permitted callbacks enter the registration, including the signed DCR ticket.
 """
 
 from __future__ import annotations
@@ -47,7 +48,7 @@ _KNOWN_DESTINATIONS: Final = {
 
 # Test seam: an ``httpx`` transport used for CIMD fetches instead of the network.
 cimd_transport: httpx.AsyncBaseTransport | None = None
-cimd_cache: TtlLruCache[str, ClientRegistration] = TtlLruCache(
+cimd_cache: TtlLruCache[tuple[str, frozenset[str]], ClientRegistration] = TtlLruCache(
     max_entries=CIMD_CACHE_MAX_ENTRIES, ttl_seconds=CIMD_CACHE_TTL_SECONDS
 )
 
@@ -164,9 +165,9 @@ def validate_client_metadata(
             "invalid_redirect_uri",
             f"redirect_uris must be a list of 1-{MAX_REDIRECT_URIS} URIs of at most {MAX_REDIRECT_URI_LENGTH} chars",
         )
-    disallowed = [uri for uri in redirect_uris if not redirect_uri_allowed_by_policy(uri, allowed_redirect_uris)]
-    if disallowed:
-        raise ClientMetadataError("invalid_redirect_uri", "One or more redirect_uris are not permitted")
+    permitted = tuple(uri for uri in redirect_uris if redirect_uri_allowed_by_policy(uri, allowed_redirect_uris))
+    if not permitted:
+        raise ClientMetadataError("invalid_redirect_uri", "None of the redirect_uris are permitted")
     client_name = document.get("client_name")
     if client_name is not None and (
         not isinstance(client_name, str) or not client_name.strip() or len(client_name) > MAX_CLIENT_NAME_LENGTH
@@ -199,7 +200,7 @@ def validate_client_metadata(
         raise ClientMetadataError("invalid_client_metadata", "response_types must be a list of strings including code")
     if kind == "dcr" and response_types != ["code"]:
         raise ClientMetadataError("invalid_client_metadata", "response_types must be ['code']")
-    return client_name, tuple(redirect_uris)
+    return client_name, permitted
 
 
 def register_dcr_client(document: Any, *, allowed_redirect_uris: frozenset[str]) -> ClientRegistration:
@@ -302,7 +303,9 @@ async def _fetch_cimd_document(url: str) -> Any:
 
 
 async def _cimd_client(client_id: str, allowed_redirect_uris: frozenset[str]) -> ClientRegistration:
-    cached = cimd_cache.get(client_id)
+    # The cached registration contains only the subset permitted by this policy.
+    key = (client_id, allowed_redirect_uris)
+    cached = cimd_cache.get(key)
     if cached is not MISSING:
         return cached
     document = await _fetch_cimd_document(client_id)
@@ -317,7 +320,7 @@ async def _cimd_client(client_id: str, allowed_redirect_uris: frozenset[str]) ->
     registration = ClientRegistration(
         client_id=client_id, client_name=client_name, redirect_uris=redirect_uris, kind="cimd"
     )
-    cimd_cache.set(client_id, registration)
+    cimd_cache.set(key, registration)
     return registration
 
 

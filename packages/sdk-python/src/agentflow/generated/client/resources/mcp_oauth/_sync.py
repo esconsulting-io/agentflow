@@ -9,7 +9,7 @@ from contextlib import AbstractContextManager
 from functools import cached_property
 from typing import Literal
 
-from ..._operations import OPERATION_449, OPERATION_450
+from ..._operations import OPERATION_454, OPERATION_455
 from ..._runtime.client.client import ClientCore
 from ...options import UNSET, RequestOptions
 from ...responses import RawResponse, Response
@@ -56,7 +56,7 @@ class McpOauthResource:
         Call GET /api/v1/mcp/oauth/callback.
         """
         return self._core.execute(
-            OPERATION_449,
+            OPERATION_454,
             (state, code, error, iss),
             options=options,
             response_media_type=response_media_type,
@@ -72,7 +72,7 @@ class McpOauthResource:
         Call GET /api/v1/mcp/oauth/client-metadata.
         """
         return self._core.execute(
-            OPERATION_450,
+            OPERATION_455,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -101,7 +101,7 @@ class McpOauthWithResponse:
         Call GET /api/v1/mcp/oauth/callback.
         """
         return self._core.execute(
-            OPERATION_449,
+            OPERATION_454,
             (state, code, error, iss),
             options=options,
             response_media_type=response_media_type,
@@ -117,7 +117,7 @@ class McpOauthWithResponse:
         Call GET /api/v1/mcp/oauth/client-metadata.
         """
         return self._core.execute(
-            OPERATION_450,
+            OPERATION_455,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -146,7 +146,7 @@ class McpOauthWithRawResponse:
         Call GET /api/v1/mcp/oauth/callback.
         """
         return self._core.execute_raw(
-            OPERATION_449,
+            OPERATION_454,
             (state, code, error, iss),
             options=options,
             response_media_type=response_media_type,
@@ -162,7 +162,7 @@ class McpOauthWithRawResponse:
         Call GET /api/v1/mcp/oauth/client-metadata.
         """
         return self._core.execute_raw(
-            OPERATION_450,
+            OPERATION_455,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -191,7 +191,7 @@ class McpOauthWithStreamingResponse:
         Call GET /api/v1/mcp/oauth/callback.
         """
         return self._core.stream(
-            OPERATION_449,
+            OPERATION_454,
             (state, code, error, iss),
             options=options,
             response_media_type=response_media_type,
@@ -207,7 +207,7 @@ class McpOauthWithStreamingResponse:
         Call GET /api/v1/mcp/oauth/client-metadata.
         """
         return self._core.stream(
-            OPERATION_450,
+            OPERATION_455,
             (),
             options=options,
             response_media_type=response_media_type,
