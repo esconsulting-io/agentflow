@@ -4,7 +4,8 @@ import {
   useState, type ComponentType, type ReactNode, type RefAttributes,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { mountChatConversation, type ChatWorkspaceRequest, type SplitLayoutElement } from '@es-agentflow/acorn-ui-elements';
+import { mountTranscript } from './components/chat/chat-composition.js';
+import { type ChatWorkspaceRequest, type SplitLayoutElement } from '@es-agentflow/acorn-ui-elements';
 import { mountLiveChat, type ChatOptions, type ChatUI, type LeaveGuard, type LiveController, type QuestionSetProps } from './components/chat/live-controller.js';
 import { ChatDialogs } from './components/chat/react-dialogs.js';
 import { createArtifactBridge, type ChatArtifactRendererContext } from './lib/chat-artifact-bridge.js';
@@ -12,7 +13,6 @@ import { createSdkChatRepository, type AgentFlowConversationClient } from './lib
 import { projectRecordedConversation } from './lib/live-chat-workspace-view.js';
 import './components/chat/chat.css';
 import './components/chat/chat-csv-artifact-preview.css';
-import './components/chat/sent-attachments.css';
 import type { AgentLabSeedRequest, BaseAgentRequest } from '@es-agentflow/sdk';
 import type { ChatArtifactRef, ChatEntry, ChatRepository } from './lib/live-chat.js';
 import type { RecordedChatConversation, RecordedChatPart } from './lib/live-chat-workspace-view.js';
@@ -240,7 +240,7 @@ export function ChatSurface(props: ChatSurfaceProps) {
   const { recorded, recordedUser, part, canOpenArtifacts, reviews } = props;
   const root = useRef<HTMLDivElement>(null);
   const latest = useRef(props);
-  const view = useRef<ReturnType<typeof mountChatConversation> | null>(null);
+  const view = useRef<ReturnType<typeof mountTranscript> | null>(null);
   const [targets, setTargets] = useState<{ id: string; anchor: HTMLElement }[]>([]);
   const value = useMemo(() => {
     const entries = projectRecordedConversation(recorded, { part, canOpenArtifacts });
@@ -264,7 +264,7 @@ export function ChatSurface(props: ChatSurfaceProps) {
       const artifact = entry?.artifacts?.find(item => item.id === recordId && item.state !== 'error');
       if (entry && artifact) onArtifact?.(artifact, entry);
     }
-    const mounted = mountChatConversation(root.current, value, request, { presentation: 'transcript' });
+    const mounted = mountTranscript(root.current, value, request);
     if (part) mounted.element.removeAttribute('aria-label');
     view.current = mounted;
     return () => { view.current = null; mounted.dispose(); };

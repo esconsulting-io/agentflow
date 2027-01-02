@@ -318,17 +318,17 @@ onBeforeUnmount(() => {
       <AcornText><div class="message" v-html="html" /></AcornText>
     </template>
     <AcornStack v-if="editor || attachments.length" class="fields">
-      <AcornStack v-for="file in attachments" :key="file.id" direction="inline" class="acorn-chat-attachment-row">
+      <div v-for="file in attachments" :key="file.id" class="acorn-chat-attachment-row">
         <AcornButton v-if="file.read" variant="ghost" size="lg">
-          <button type="button" :aria-label="'Preview ' + file.name" aria-haspopup="dialog" @click="preview = file">
+          <button class="chat-preview-file" type="button" :aria-label="'Preview ' + file.name" aria-haspopup="dialog" @click="preview = file">
             <AcornFileThumbnail presentation="list" :file="thumbnail(file)" />
           </button>
         </AcornButton>
         <AcornFileThumbnail v-else presentation="list" :file="thumbnail(file)" />
-        <AcornButton v-if="editor" class="acorn-chat-attachment-remove" variant="ghost" size="icon-sm">
+        <AcornButton v-if="editor" variant="ghost" size="icon-sm">
           <button type="button" :aria-label="'Remove ' + file.name" :disabled="busy" @click="remove(file)"><AppIcon name="action.close" data-acorn-button-icon="start" /></button>
         </AcornButton>
-      </AcornStack>
+      </div>
       <AcornFileUpload v-if="editor" variant="button" label="Attach files" @file-upload-select-request="attach($event.detail.files)">
         <input type="file" data-acorn-file-upload-input aria-label="Attach files" multiple :disabled="busy || checking" />
       </AcornFileUpload>
@@ -349,6 +349,14 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.acorn-chat-attachment-row {
+  display: flex;
+  align-items: center;
+  min-inline-size: 0;
+  --acorn-state-hover: transparent;
+}
+.acorn-chat-attachment-row > :first-child { flex: 1; min-inline-size: 0; }
+.chat-preview-file { justify-content: flex-start; text-align: start; }
 .email { overflow-wrap: anywhere; --acorn-stack-gap: var(--acorn-space-6); }
 .editor { --acorn-stack-gap: var(--acorn-space-4); }
 .fields { --acorn-stack-gap: var(--acorn-space-2); }

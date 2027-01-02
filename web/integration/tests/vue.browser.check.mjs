@@ -2,31 +2,11 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { test, expect } from '@playwright/test';
 
-test('Vue conversation slots update without replacing the draft', async ({ page }) => {
+async function mountVue(page, contents) {
   const { outputFiles } = await build({
     stdin: {
       resolveDir: fileURLToPath(new URL('../..', import.meta.url)),
-      contents: `
-        import { createApp, h, ref } from 'vue';
-        import { AgentFlowConversation } from './dist/elements/integration/index.js';
-        import '@es-agentflow/acorn-ui-elements/styles.css';
-        import './dist/elements/integration/styles.css';
-        const repository = {
-          key: 'host',
-          async list() { return { conversations: [], agent: { id: 'a', name: 'Assistant' }, nextCursor: null }; },
-        };
-        const visible = ref(true);
-        const hideHeader = ref(false);
-        const app = createApp(() => h(AgentFlowConversation, {
-          repository, mode: 'focused', hideHeader: hideHeader.value, welcome: { heading: 'Start here' },
-        }, {
-          actions: () => h('button', { onClick: () => visible.value = !visible.value }, 'Toggle resources'),
-          'welcome-footer': () => visible.value && h('section', Array.from({ length: 40 }, (_, i) => h('p', 'Resource ' + i))),
-        }));
-        app.mount('main');
-        window.hideHeader = () => { hideHeader.value = true; };
-        window.dispose = () => app.unmount();
-      `,
+      contents,
     },
     bundle: true, write: false, outdir: 'dist', format: 'esm',
     loader: { '.woff2': 'dataurl', '.svg': 'dataurl' },
@@ -38,6 +18,41 @@ test('Vue conversation slots update without replacing the draft', async ({ page 
     return route.fulfill({ contentType: 'text/html', body: '<link rel="stylesheet" href="/stdin.css"><main style="height:600px"></main><script type="module" src="/stdin.js"></script>' });
   });
   await page.goto('http://localhost/');
+}
+
+test('Vue ChatSurface preserves the inbox presentation requested by the host', async ({ page }) => {
+  await mountVue(page, `
+    import { createApp } from 'vue';
+    import { ChatSurface } from './dist/elements/integration/index.js';
+    const surface = createApp(ChatSurface).mount('main');
+    const state = { scopeKey: 'host', items: [], sessions: [], activeId: null, listTitle: 'Inbox' };
+    surface.mountLive(state, () => {}, { presentation: 'inbox' });
+  `);
+  await expect(page.locator('acorn-conversation-list[data-acorn-chat-inbox]')).toBeAttached();
+});
+
+test('Vue conversation slots update without replacing the draft', async ({ page }) => {
+  await mountVue(page, `
+    import { createApp, h, ref } from 'vue';
+    import { AgentFlowConversation } from './dist/elements/integration/index.js';
+    import '@es-agentflow/acorn-ui-elements/styles.css';
+    import './dist/elements/integration/styles.css';
+    const repository = {
+      key: 'host',
+      async list() { return { conversations: [], agent: { id: 'a', name: 'Assistant' }, nextCursor: null }; },
+    };
+    const visible = ref(true);
+    const hideHeader = ref(false);
+    const app = createApp(() => h(AgentFlowConversation, {
+      repository, mode: 'focused', hideHeader: hideHeader.value, welcome: { heading: 'Start here' },
+    }, {
+      actions: () => h('button', { onClick: () => visible.value = !visible.value }, 'Toggle resources'),
+      'welcome-footer': () => visible.value && h('section', Array.from({ length: 40 }, (_, i) => h('p', 'Resource ' + i))),
+    }));
+    app.mount('main');
+    window.hideHeader = () => { hideHeader.value = true; };
+    window.dispose = () => app.unmount();
+  `);
   const toggle = page.getByRole('button', { name: 'Toggle resources' });
   const last = page.getByText('Resource 39');
   const editor = page.locator('[contenteditable=true]').first();

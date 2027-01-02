@@ -37,7 +37,12 @@ try {
   for (const name of Object.keys(pkg.peerDependenciesMeta)) delete dependencies[name];
   const geography = "@es-agentflow/acorn-ui-map-geography";
   const acorn = app.dependencies["@es-agentflow/acorn-ui-elements"];
-  for (const binding of ["core", "elements", "tokens", "vue", "react", "map-geography"]) {
+  const bindings = ["core", "elements", "tokens", "vue", "react", "map-geography"];
+  expect(Object.keys(pkg.peerDependencies).sort()).toEqual([
+    "@es-agentflow/sdk", ...bindings.map(binding => "@es-agentflow/acorn-ui-" + binding),
+  ].sort());
+  expect(pkg.dependencies).not.toHaveProperty("@es-agentflow/acorn-ui-agentflow");
+  for (const binding of bindings) {
     const name = "@es-agentflow/acorn-ui-" + binding;
     expect(pkg.peerDependencies[name], name).toBe(acorn);
     expect(pkg.dependencies).not.toHaveProperty(name);
@@ -57,6 +62,10 @@ try {
       private: true, type: "module", packageManager: app.packageManager, dependencies,
     }));
     execFileSync("pnpm", ["install", "--prefer-offline", "--ignore-scripts", "--no-frozen-lockfile"], { cwd: root, stdio: "inherit" });
+    const installed = JSON.parse(await readFile(join(root, "node_modules", pkg.name, "package.json"), "utf8"));
+    for (const field of ["version", "exports", "dependencies", "peerDependencies", "peerDependenciesMeta"]) {
+      expect(installed[field], "Packed Workspace " + field).toEqual(pkg[field]);
+    }
   }
   async function run(host, entry) {
     console.log("Testing " + host);

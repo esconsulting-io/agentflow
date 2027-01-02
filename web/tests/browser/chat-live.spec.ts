@@ -452,14 +452,15 @@ test('sent files and image thumbnails reopen from saved messages', async ({ cont
  const image = userMessage.getByRole('button', { name: 'Open ' + imageName, exact: true });
  await expect(file).toBeVisible();
  await expect(image.locator('img')).toBeVisible();
- const pillRadius = await file.evaluate(node => getComputedStyle(node).getPropertyValue('--acorn-radius-full').trim());
- await expect(file).toHaveCSS('border-radius', pillRadius);
- await expect(file).toHaveCSS('padding', '2px 6px');
- await expect(file).toHaveCSS('font-size', '13px');
+ const fileBox = (await file.boundingBox())!;
+ const imageBox = (await image.boundingBox())!;
+ const messageBox = (await userMessage.boundingBox())!;
+ expect(fileBox.width).toBeLessThanOrEqual(messageBox.width);
+ expect(imageBox.width).toBeLessThanOrEqual(messageBox.width);
+ expect(imageBox.height).toBeGreaterThan(0);
+ expect(imageBox.width).toBeLessThanOrEqual(200);
  await expect(file.locator('[data-acorn-file-type]')).toHaveText('TXT');
  await expect(file.locator('bdi')).toHaveCount(0);
- await expect(image).toHaveCSS('width', '100px');
- await expect(image).toHaveCSS('height', '75px');
  const tooltip = userMessage.getByRole('tooltip');
  await file.hover();
  await expect(tooltip).toHaveText(fileName);
@@ -470,7 +471,15 @@ test('sent files and image thumbnails reopen from saved messages', async ({ cont
  await image.hover();
  await expect(caption).toHaveCSS('opacity', '1');
  await expect(tooltip).toHaveText(imageName);
- await expect(caption).toHaveCSS('background-color', /^(?:rgba\(0, 0, 0, 0\.5\)|color\(srgb 0 0 0 \/ 0\.5\))$/);
+ const surface = await caption.evaluate(node => {
+   const sample = document.createElement('span');
+   sample.style.background = 'var(--acorn-bg-surface)';
+   node.append(sample);
+   const color = getComputedStyle(sample).backgroundColor;
+   sample.remove();
+   return color;
+ });
+ await expect(caption).toHaveCSS('background-color', surface);
  await expect(page.getByText('Hello from Core', { exact: true })).toBeVisible();
  await expect(userMessage.getByText('No message content was supplied.')).toBeHidden();
 
