@@ -59,7 +59,7 @@ _USER_ID = canonical_test_user_id("interactivity-tester")
 # A non-interactive question must come back on the request path, not after the
 # 300 s production wait. The bound leaves room for a loaded CI host.
 _NON_INTERACTIVE_BOUND_SECONDS = 2.0
-_QUESTION = {"id": "details", "prompt": "Which quarter should I use?", "allow_freeform": True}
+_QUESTION = {"id": "details", "prompt": "Which quarter should I use?"}
 
 INTERACTIVE_ENTRY_POINTS = ("chat", "slack")
 
