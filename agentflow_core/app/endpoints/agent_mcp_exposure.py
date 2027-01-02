@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Path, Query, Response
@@ -210,7 +210,8 @@ class AgentMcpConnectedAppResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str
-    agent_id: str
+    resource_kind: Literal["agent", "inbox"] = "agent"
+    agent_id: str | None
     agent_name: str
     client_id: str
     client_name: str | None
@@ -232,7 +233,9 @@ def _connection_owner(current_user: AuthenticatedPrincipal) -> GrantOwner:
     )
 
 
-@router.get("/agent-mcp-connections", response_model=list[AgentMcpConnectedAppResponse])
+@router.get(
+    "/agent-mcp-connections", response_model=list[AgentMcpConnectedAppResponse], response_model_exclude_defaults=True
+)
 async def get_my_mcp_connections(
     response: Response,
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
@@ -240,7 +243,10 @@ async def get_my_mcp_connections(
     offset: Annotated[int, Query(ge=0, deprecated=True, description=DEPRECATED_OFFSET)] = 0,
     cursor: Annotated[str | None, Query(min_length=1, max_length=2048)] = None,
 ) -> list[AgentMcpConnectedAppResponse]:
-    """The signed-in user's external MCP clients, across all agent exposures, newest first.
+    """The signed-in user's external MCP clients, across agent exposures and the enabled inbox, newest first.
+
+    Agent connections keep their original shape (resource_kind defaults to agent). Inbox connections return
+    resource_kind inbox, a null agent_id and the inbox display name.
 
     The list body is the historical contract; the next page's cursor is the ``X-Next-Cursor`` response header.
     """

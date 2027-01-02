@@ -20,6 +20,9 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from agentflow_core.agent_mcp.contract import (
     ASK_AGENT_TOOL,
     GET_AGENT_RUN_TOOL,
+    INBOX_MCP_PATH,
+    INBOX_SCOPE,
+    INBOX_SCOPES,
     MCP_ROUTE_PREFIX,
     MCP_SCOPE,
     MCP_SCOPES,
@@ -31,7 +34,7 @@ from agentflow_core.agent_mcp.contract import (
     agent_mcp_resource_url,
     protected_resource_metadata_url,
 )
-from agentflow_core.agent_mcp.grant_service import get_active_grant_for_exposure
+from agentflow_core.agent_mcp.grant_service import get_active_grant_for_exposure, has_active_inbox_grant
 from agentflow_core.agent_mcp.tokens import McpAccessClaims, McpTokenError, agent_mcp_issuer, verify_access_token
 from agentflow_core.app.chat_only_access import require_full_member
 from agentflow_core.app.endpoints.request_context import (
@@ -40,21 +43,26 @@ from agentflow_core.app.endpoints.request_context import (
 )
 from agentflow_core.app.endpoints.shared import get_agent_by_id
 from agentflow_core.app.mcp_server.context import AGENT_MCP_SCOPE_KEY, AgentMcpRequestContext, bind_agent_mcp_runtime
+from agentflow_core.app.mcp_server.inbox.server import INBOX_MCP_SCOPE_KEY, inbox_mcp_session_manager
 from agentflow_core.app.mcp_server.server import agent_mcp_session_manager
 from agentflow_core.app.middleware.auth.claims import place_tenant_claim, tenant_claim_path
 from agentflow_core.app.middleware.auth.principals import build_user_principal
 from agentflow_core.app.middleware.auth.tenant import _apply_tenant_context
 from agentflow_core.app.middleware.auth.trust import user_trusted_issuers
 from agentflow_core.config.agent_mcp_login import agent_mcp_login_issuer, is_agent_mcp_login_issuer
+from agentflow_core.config.auth_issuers import issuer_key
 from agentflow_core.config.settings import settings
 from agentflow_core.context.tool_context import set_auth_principal
+from agentflow_core.decision_requests.models import InboxContext
 from agentflow_core.identity.principal import AuthenticatedPrincipal
 from agentflow_core.observability.enhanced_logger import get_logger
+from agentflow_core.observability.metrics import safe_increment
 from agentflow_core.security.redaction import exception_log_data
 
 logger = get_logger()
 
 router = APIRouter(tags=["agent-mcp"], include_in_schema=False)
+inbox_router = APIRouter(tags=["inbox-mcp"], include_in_schema=False)
 
 _RESOURCE_PATH = MCP_ROUTE_PREFIX + "/{public_id}"
 
@@ -94,13 +102,26 @@ def _not_found() -> JSONResponse:
 
 
 def _challenge_response(
-    *, public_id: str, status_code: int, error: str | None, description: str, scopes: tuple[str, ...] = MCP_SCOPES
+    *,
+    public_id: str | None,
+    status_code: int,
+    error: str | None,
+    description: str,
+    scopes: tuple[str, ...] = MCP_SCOPES,
 ) -> JSONResponse:
+    if public_id is None:
+        metadata = f"{agent_mcp_issuer()}{PROTECTED_RESOURCE_METADATA_PREFIX}{INBOX_MCP_PATH}"
+        scopes = (INBOX_SCOPE,)
+        reason = error or "missing_bearer"
+        logger.info("Inbox MCP sign-in refused", event="decision_inbox.mcp.refused", data={"reason": reason})
+        safe_increment("decision_inbox.mcp.refused", tags=[f"reason:{reason}"])
+    else:
+        metadata = protected_resource_metadata_url(agent_mcp_issuer(), public_id)
     params = []
     if error:
         params.append(f'error="{error}"')
         params.append(f'error_description="{description}"')
-    params.append(f'resource_metadata="{protected_resource_metadata_url(agent_mcp_issuer(), public_id)}"')
+    params.append(f'resource_metadata="{metadata}"')
     params.append(f'scope="{" ".join(scopes)}"')
     return JSONResponse(
         status_code=status_code,
@@ -109,7 +130,7 @@ def _challenge_response(
     )
 
 
-def _invalid_token(public_id: str, description: str = "The access token is invalid or expired") -> JSONResponse:
+def _invalid_token(public_id: str | None, description: str = "The access token is invalid or expired") -> JSONResponse:
     return _challenge_response(public_id=public_id, status_code=401, error="invalid_token", description=description)
 
 
@@ -139,7 +160,7 @@ async def agent_mcp_protected_resource_metadata(public_id: str) -> Response:
     )
 
 
-def _verify(request: Request, *, public_id: str, resource: str) -> McpAccessClaims | Response:
+def _verify(request: Request, *, public_id: str | None, resource: str) -> McpAccessClaims | Response:
     """Verify the bearer token for exactly this resource. No I/O."""
     token = _bearer_token(request)
     if token is None:
@@ -164,7 +185,15 @@ def _verify(request: Request, *, public_id: str, resource: str) -> McpAccessClai
             data={"public_id": public_id, "login_issuer_recorded": claims.login_issuer is not None},
         )
         return _invalid_token(public_id)
-    if not claims.scopes & {MCP_SCOPE, READ_SCOPE, RUN_SCOPE}:
+    if public_id is None:
+        if claims.scopes != {INBOX_SCOPE}:
+            return _challenge_response(
+                public_id=None,
+                status_code=403,
+                error="insufficient_scope",
+                description=f"The {INBOX_SCOPE} scope is required",
+            )
+    elif not claims.scopes & {MCP_SCOPE, READ_SCOPE, RUN_SCOPE}:
         return _challenge_response(
             public_id=public_id,
             status_code=403,
@@ -298,3 +327,57 @@ async def agent_mcp_endpoint(request: Request, public_id: str) -> Response:
     request.scope[AGENT_MCP_SCOPE_KEY] = context
     bind_agent_mcp_runtime(context)
     return _ForwardToAsgi(agent_mcp_session_manager.handle_request, body=body)
+
+
+@inbox_router.get(PROTECTED_RESOURCE_METADATA_PREFIX + INBOX_MCP_PATH)
+async def inbox_protected_resource_metadata() -> Response:
+    issuer = agent_mcp_issuer()
+    return JSONResponse(
+        content={
+            "resource": f"{issuer}{INBOX_MCP_PATH}",
+            "authorization_servers": [issuer],
+            "scopes_supported": list(INBOX_SCOPES),
+            "bearer_methods_supported": ["header"],
+            "resource_name": "Decision inbox",
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@inbox_router.api_route(INBOX_MCP_PATH, methods=["GET", "POST", "DELETE"])
+async def inbox_mcp_endpoint(request: Request) -> Response:
+    """Bind the signed-in person and their live connection for just this stateless MCP request."""
+    origin = request.headers.get("origin")
+    if origin is not None and origin.rstrip("/") not in _allowed_origins():
+        return JSONResponse(status_code=status.HTTP_403_FORBIDDEN, content={"detail": "Origin not allowed"})
+    claims = _verify(request, public_id=None, resource=f"{agent_mcp_issuer()}{INBOX_MCP_PATH}")
+    if isinstance(claims, Response):
+        return claims
+    try:
+        tenant = _apply_tenant_context(claims.tenant, invalid_detail="Invalid tenant")
+        if claims.login_issuer is None or not await has_active_inbox_grant(
+            grant_id=claims.grant_id,
+            user_id=claims.subject,
+            client_id=claims.client_id,
+            login_issuer=issuer_key(claims.login_issuer),
+        ):
+            return _invalid_token(None)
+        principal = await _user_principal(claims)
+    except HTTPException as exc:
+        if exc.status_code >= 500:
+            return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+        return _invalid_token(None)
+    if (
+        principal.tenant_name != tenant
+        or principal.principal_kind != "human"
+        or principal.runtime_budget_context is None
+    ):
+        return _invalid_token(None)
+
+    set_resolved_request_tool_context(current_user=principal, credentials=None, is_tenant_admin=False)
+    request.scope[INBOX_MCP_SCOPE_KEY] = InboxContext(
+        tenant=tenant, principal=principal, connection_id=claims.grant_id, client_id=claims.client_id
+    )
+    # The MCP server receives an authenticated context, never a reusable bearer credential.
+    request.scope["headers"] = [(k, v) for k, v in request.scope["headers"] if k.lower() != b"authorization"]
+    return _ForwardToAsgi(inbox_mcp_session_manager.handle_request)

@@ -13,6 +13,7 @@ from agentflow_core.agent_mcp.run_service import maintain_runs
 from agentflow_core.app.endpoints.shared import set_agent_registry
 from agentflow_core.app.eval_improvement import register_eval_improvement
 from agentflow_core.app.job_runtimes import register_app_job_runtimes
+from agentflow_core.app.mcp_server.inbox.server import inbox_mcp_lifespan
 from agentflow_core.app.mcp_server.oauth.config import report_deprecated_login_settings
 from agentflow_core.app.mcp_server.server import agent_mcp_lifespan
 from agentflow_core.app.middleware.auth import get_current_principal, get_current_user
@@ -166,7 +167,10 @@ async def _agent_mcp_server_lifespan() -> AsyncIterator[None]:
         yield
         return
 
-    async with agent_mcp_lifespan():
+    async with contextlib.AsyncExitStack() as stack:
+        await stack.enter_async_context(agent_mcp_lifespan())
+        if settings.DECISION_INBOX_ENABLED:
+            await stack.enter_async_context(inbox_mcp_lifespan())
         yield
 
 

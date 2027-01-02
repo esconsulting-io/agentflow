@@ -6,6 +6,7 @@ providers and the verification of their access tokens (covered by the sign-in te
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -127,8 +128,8 @@ class World:
         if issuer == AUTH0:
             self.monkeypatch.setattr(settings, "AGENT_MCP_AUTH0_AUDIENCE", "https://api.example.test")
 
-    async def consent_ticket(self) -> tuple[str, str]:
-        """Sign in at the configured provider. Returns the MCP client's id and the consent page's ticket."""
+    async def login(self, *, inbox: bool = False) -> tuple[str, httpx.Response]:
+        """Sign in at the configured provider and follow its callback."""
         registered = await self.client.post("/oauth/register", json={"redirect_uris": ["http://localhost/callback"]})
         client_id = registered.json()["client_id"]
         started = await self.client.get(
@@ -139,12 +140,21 @@ class World:
                 "redirect_uri": REDIRECT_URI,
                 "code_challenge": pkce_s256_challenge(VERIFIER),
                 "code_challenge_method": "S256",
-                "scope": "agentflow:read offline_access",
-                "resource": f"{BASE_URL}/mcp/x/{self.public_id}",
+                "scope": "agentflow:inbox offline_access" if inbox else "agentflow:read offline_access",
+                "resource": f"{BASE_URL}/mcp/inbox" if inbox else f"{BASE_URL}/mcp/x/{self.public_id}",
             },
         )
+        assert started.status_code == 302
         login = _query(started.headers["location"])
         page = await self.client.get(login["redirect_uri"], params={"code": "login-code", "state": login["state"]})
+        return client_id, page
+
+    async def consent_ticket(self, *, inbox: bool = False) -> tuple[str, str]:
+        client_id, page = await self.login(inbox=inbox)
+        assert page.status_code == 200
+        if inbox:
+            assert "see, create and answer your decisions" in page.text
+            assert "Sales Agent" not in page.text
         match = re.search(r'name="ticket" value="([^"]+)"', page.text)
         assert match is not None, page.text
         return client_id, html.unescape(match.group(1))
@@ -165,9 +175,9 @@ class World:
             },
         )
 
-    async def connect(self) -> Connection:
+    async def connect(self, *, inbox: bool = False) -> Connection:
         """Connect one MCP client through the configured provider."""
-        client_id, ticket = await self.consent_ticket()
+        client_id, ticket = await self.consent_ticket(inbox=inbox)
         return await self.redeem(client_id, await self.approve(ticket))
 
     async def redeem(self, client_id: str, code: str) -> Connection:
@@ -178,7 +188,9 @@ class World:
             grant_id=claims["mcp_grant_id"], client_id=client_id, refresh_token=tokens.json()["refresh_token"]
         )
 
-    async def refresh(self, connection: Connection) -> httpx.Response:
+    async def refresh(
+        self, connection: Connection, *, resource: str | None = None, scope: str | None = None
+    ) -> httpx.Response:
         """Present the client's refresh token; the client keeps the replacement when there is one."""
         response = await self.client.post(
             "/oauth/token",
@@ -186,6 +198,8 @@ class World:
                 "grant_type": "refresh_token",
                 "client_id": connection.client_id,
                 "refresh_token": connection.refresh_token,
+                **({"resource": resource} if resource is not None else {}),
+                **({"scope": scope} if scope is not None else {}),
             },
         )
         if response.status_code == 200:
@@ -260,6 +274,10 @@ async def deployment(disposable_processing_tenant: str, monkeypatch: pytest.Monk
     finally:
         # The module's tests share one database; deleting the agent deletes its connections.
         async with tenant_context(tenant), get_async_session() as session, session.begin():
+            await session.execute(
+                text("DELETE FROM agent_mcp_grants WHERE resource_kind = 'inbox' AND user_id = :user"),
+                {"user": SUBJECT},
+            )
             await session.execute(text("DELETE FROM agents WHERE id = :id"), {"id": agent_id})
         get_encryption_service.cache_clear()
 
@@ -485,3 +503,185 @@ async def test_a_recorded_issuer_is_never_replaced(deployment: World) -> None:
     assert (await _row(connection)).login_issuer == AUTH0.rstrip("/")
     assert (await deployment.refresh(connection)).status_code == 200
     assert (await _row(connection)).login_issuer == AUTH0.rstrip("/")
+
+
+async def test_inbox_grant_isolated_from_agent_refresh_and_revoked_by_its_owner(deployment: World) -> None:
+    deployment.sign_in_with(PROVIDER_A)
+    deployment.monkeypatch.setattr(settings, "DECISION_INBOX_ENABLED", True)
+    inbox_url = f"{BASE_URL}/mcp/inbox"
+    agent_url = f"{BASE_URL}/mcp/x/{deployment.public_id}"
+    agent = await deployment.connect()
+    inbox = await deployment.connect(inbox=True)
+    for connection, other in ((agent, inbox_url), (inbox, agent_url)):
+        refused = await deployment.refresh(connection, resource=other)
+        assert (refused.status_code, refused.json()["error"]) == (400, "invalid_grant")
+    for connection, other_scope in ((agent, "agentflow:inbox"), (inbox, "agentflow:mcp")):
+        refused = await deployment.refresh(connection, scope=other_scope)
+        assert (refused.status_code, refused.json()["error"]) == (400, "invalid_grant")
+    renewed = await deployment.refresh(inbox)
+    assert renewed.status_code == 200
+    assert renewed.json()["scope"] == "agentflow:inbox offline_access"
+    assert (await deployment.refresh(agent, resource=agent_url)).status_code == 200
+
+    engine = (await get_database()).engine.sync_engine
+    with _grant_statements(engine) as statements:
+        listing = await deployment.client.get("/agent-mcp-connections")
+    assert len(statements) == 1
+    assert listing.status_code == 200
+    item, old = listing.json()
+    assert (item["id"], item["resource_kind"], item["agent_id"], item["agent_name"]) == (
+        inbox.grant_id,
+        "inbox",
+        None,
+        "Decision inbox",
+    )
+    assert old["id"] == agent.grant_id
+    assert "resource_kind" not in old  # Existing strict SDK models reject unknown fields.
+    deployment.sign_in_with(PROVIDER_B)
+    assert await deployment.listed() == []
+    assert await deployment.disconnect(inbox) == 404
+    deployment.sign_in_with(PROVIDER_A)
+    assert await deployment.disconnect(inbox) == 204
+    assert tuple(await _row(inbox)) == (PROVIDER_A, True, False)
+    assert (await deployment.refresh(inbox)).status_code == 400
+    assert await deployment.listed() == [agent.grant_id]
+
+
+async def test_disabled_inbox_refuses_pending_consent_and_refresh_even_without_resource(deployment: World) -> None:
+    deployment.sign_in_with(PROVIDER_A)
+    deployment.monkeypatch.setattr(settings, "DECISION_INBOX_ENABLED", True)
+    inbox = await deployment.connect(inbox=True)
+    client_id, pending = await deployment.consent_ticket(inbox=True)
+    code = await deployment.approve(pending)
+    _, ticket = await deployment.consent_ticket(inbox=True)
+    deployment.monkeypatch.setattr(settings, "DECISION_INBOX_ENABLED", False)
+    refused = await deployment.client.post("/oauth/consent", data={"ticket": ticket, "decision": "approve"})
+    assert refused.status_code == 400
+    assert "location" not in refused.headers
+    exchange = await deployment.exchange(client_id, code)
+    assert (exchange.status_code, exchange.json()["error"]) == (400, "invalid_grant")
+    response = await deployment.refresh(inbox)
+    assert (response.status_code, response.json()["error"]) == (400, "invalid_grant")
+    assert await deployment.listed() == []
+    assert (await _row(inbox)).revoked is False
+
+
+async def test_inbox_mcp_binds_only_its_live_connection_and_never_forwards_credentials(deployment: World) -> None:
+    from fastapi.responses import JSONResponse
+
+    from agentflow_core.app.mcp_server import routes as resources
+    from agentflow_core.app.mcp_server.inbox import server
+
+    deployment.sign_in_with(PROVIDER_A)
+    deployment.monkeypatch.setattr(settings, "DECISION_INBOX_ENABLED", True)
+    deployment.monkeypatch.setattr(resources, "build_user_principal", deployment.providers.principal)
+    inbox = await deployment.connect(inbox=True)
+    agent = await deployment.connect()
+    inbox_url = f"{BASE_URL}/mcp/inbox"
+    agent_url = f"{BASE_URL}/mcp/x/{deployment.public_id}"
+    inbox_token = (await deployment.refresh(inbox, resource=inbox_url)).json()["access_token"]
+    agent_token = (await deployment.refresh(agent)).json()["access_token"]
+
+    async def capture(scope, receive, send):
+        ctx = scope[server.INBOX_MCP_SCOPE_KEY]
+        assert (ctx.tenant, ctx.connection_id, ctx.client_id) == (
+            deployment.providers.tenant,
+            inbox.grant_id,
+            inbox.client_id,
+        )
+        assert ctx.principal.identity.subject == SUBJECT
+        assert ctx.principal.raw_token is None
+        assert ctx.principal.runtime_budget_context is not None
+        assert b"authorization" not in dict(scope["headers"])
+        await JSONResponse({"bound": True})(scope, receive, send)
+
+    deployment.monkeypatch.setattr(server.inbox_mcp_session_manager, "handle_request", capture)
+    app = FastAPI()
+    app.include_router(resources.router)
+    app.include_router(routes.router)
+    app.include_router(resources.inbox_router)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=BASE_URL) as client:
+        missing = await client.post(inbox_url)
+        assert missing.status_code == 401
+        metadata_path = "/.well-known/oauth-protected-resource/mcp/inbox"
+        assert f'resource_metadata="{BASE_URL}{metadata_path}"' in missing.headers["www-authenticate"]
+        discovery = await client.get(metadata_path)
+        assert discovery.json()["resource"] == inbox_url
+        assert discovery.json()["scopes_supported"] == ["agentflow:inbox", "offline_access"]
+        for url, other in ((inbox_url, agent_token), (agent_url, inbox_token)):
+            swapped = await client.post(url, headers={"Authorization": f"Bearer {other}"})
+            assert (swapped.status_code, swapped.json()["error"]) == (401, "invalid_token")
+        headers = {"Authorization": f"Bearer {inbox_token}"}
+        assert (await client.post(inbox_url, headers={**headers, "Origin": "https://evil.test"})).status_code == 403
+        engine = (await get_database()).engine.sync_engine
+        with _grant_statements(engine) as reads:
+            ok = await client.post(inbox_url, headers=headers)
+        assert (ok.status_code, ok.json(), len(reads)) == (200, {"bound": True}, 1)
+        revoked = await client.post("/oauth/revoke", data={"token": inbox_token, "client_id": inbox.client_id})
+        assert revoked.status_code == 200
+        denied = await client.post(inbox_url, headers=headers)
+        assert (denied.status_code, denied.json()["error"]) == (401, "invalid_token")
+
+
+@pytest.mark.parametrize("stage", ["login", "exchange", "refresh"])
+async def test_inbox_requires_the_configured_issuer_even_under_deprecated_settings(
+    deployment: World, stage: str
+) -> None:
+    deployment.sign_in_with(AUTH0)
+    deployment.monkeypatch.setattr(settings, "DECISION_INBOX_ENABLED", True)
+    other = "https://tenant.auth0.test/"
+    if stage == "login":
+        deployment.providers.token_issuer = other
+        _, response = await deployment.login(inbox=True)
+        assert response.status_code == 302
+        assert _query(response.headers["location"])["error"] == "access_denied"
+    else:
+        client_id, ticket = await deployment.consent_ticket(inbox=True)
+        code = await deployment.approve(ticket)
+        if stage == "exchange":
+            deployment.providers.token_issuer = other
+            response = await deployment.exchange(client_id, code)
+        else:
+            inbox = await deployment.redeem(client_id, code)
+            deployment.providers.token_issuer = other
+            response = await deployment.refresh(inbox)
+        assert (response.status_code, response.json()["error"]) == (400, "invalid_grant")
+        assert "access_token" not in response.json()
+    assert await deployment.listed() == []
+
+
+async def test_inbox_never_inherits_legacy_ownership_of_unrecorded_issuers(deployment: World) -> None:
+    deployment.sign_in_with(AUTH0)
+    deployment.monkeypatch.setattr(settings, "DECISION_INBOX_ENABLED", True)
+    inbox = await deployment.connect(inbox=True)
+    await _forget_issuer(inbox)
+    assert await deployment.listed() == []
+    assert await deployment.disconnect(inbox) == 404
+    assert (await deployment.refresh(inbox)).status_code == 400
+
+
+@pytest.mark.parametrize("kind", ["agent", "legacy-agent", "inbox"])
+async def test_concurrent_approval_of_one_consent_ticket_authorizes_only_one_connection(
+    deployment: World, kind: str
+) -> None:
+    deployment.sign_in_with(PROVIDER_A)
+    deployment.monkeypatch.setattr(settings, "DECISION_INBOX_ENABLED", True)
+    client_id, ticket = await deployment.consent_ticket(inbox=kind == "inbox")
+    if kind == "legacy-agent":
+        claims = jwt.decode(ticket, options={"verify_signature": False})
+        claims.pop("grant_id", None)
+        ticket = sign_ticket("consent", claims, ttl_seconds=TRANSACTION_TTL_SECONDS)
+
+    # Both requests already have the same binding cookie before either response can delete it.
+    requests = [
+        deployment.client.build_request("POST", "/oauth/consent", data={"ticket": ticket, "decision": "approve"})
+        for _ in range(2)
+    ]
+    responses = await asyncio.gather(*(deployment.client.send(request) for request in requests))
+    assert all(response.status_code == 303 for response in responses)
+    replies = [_query(response.headers["location"]) for response in responses]
+    assert sorted(reply.get("error", "ok") for reply in replies) == ["access_denied", "ok"]
+    (code,) = [reply["code"] for reply in replies if "code" in reply]
+    connection = await deployment.redeem(client_id, code)
+    assert await deployment.listed() == [connection.grant_id]
+    assert (await deployment.refresh(connection)).status_code == 200

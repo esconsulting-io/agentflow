@@ -728,17 +728,23 @@ class AgentLabUpdateMessageResponseRequest(BaseModel):
     )
 
 
+class ResourceKind(StrEnum):
+    agent = 'agent'
+    inbox = 'inbox'
+
+
 class AgentMcpConnectedAppResponse(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
     )
-    agent_id: str = Field(..., title='Agent Id')
+    agent_id: str | None = Field(..., title='Agent Id')
     agent_name: str = Field(..., title='Agent Name')
     client_id: str = Field(..., title='Client Id')
     client_name: str | None = Field(..., title='Client Name')
     created_at: AwareDatetime = Field(..., title='Created At')
     id: str = Field(..., title='Id')
     last_used_at: AwareDatetime = Field(..., title='Last Used At')
+    resource_kind: ResourceKind | None = Field('agent', title='Resource Kind')
     scope: str = Field(..., title='Scope')
 
 

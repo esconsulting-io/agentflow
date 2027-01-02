@@ -70,6 +70,7 @@ class _Store:
         now = datetime.now(UTC)
         grant = AgentMcpGrant(
             id=f"grant-{self.created}",
+            resource_kind="agent",
             agent_id=record["agent_id"],
             public_id=record["public_id"],
             user_id=record["user_id"],
@@ -801,3 +802,80 @@ async def test_consent_snapshot_does_not_widen_and_no_offline_request_issues_no_
         assert tokens["scope"] == "agentflow:read"
         assert "refresh_token" not in tokens
         assert verify_access_token(tokens["access_token"], resource=RESOURCE).scopes == frozenset({"agentflow:read"})
+
+
+@pytest.mark.parametrize(
+    ("enabled", "target", "scope", "error"),
+    [
+        (False, f"{BASE_URL}/mcp/inbox", "agentflow:inbox", "invalid_target"),
+        (True, f"{BASE_URL}/mcp/inbox/", "agentflow:inbox", "invalid_target"),
+        (True, RESOURCE, "agentflow:inbox", "invalid_scope"),
+        (True, f"{BASE_URL}/mcp/inbox", "agentflow:mcp", "invalid_scope"),
+        (True, f"{BASE_URL}/mcp/inbox", "agentflow:inbox agentflow:run", "invalid_scope"),
+    ],
+)
+async def test_authorize_rejects_cross_resource_scopes_and_noncanonical_targets(
+    monkeypatch, enabled: bool, target: str, scope: str, error: str
+) -> None:
+    monkeypatch.setattr(settings, "DECISION_INBOX_ENABLED", enabled)
+    async with _browser() as browser:
+        client_id = await _register(browser)
+        params = _authorize_params(client_id, resource=target, scope=scope)
+        denied = await browser.get("/oauth/authorize", params=params)
+    assert denied.status_code == 302
+    assert _query(denied.headers["location"])["error"] == error
+
+
+async def test_inbox_discovery_and_login_use_only_inbox_capabilities(monkeypatch, world: _World) -> None:
+    monkeypatch.setattr(settings, "DECISION_INBOX_ENABLED", True)
+    async with _browser() as browser:
+        metadata = await browser.get("/.well-known/oauth-authorization-server")
+        assert metadata.json()["scopes_supported"] == [
+            "agentflow:read",
+            "agentflow:run",
+            "agentflow:mcp",
+            "offline_access",
+            "agentflow:inbox",
+        ]
+        client_id = await _register(browser)
+        params = _authorize_params(client_id, resource=f"{BASE_URL}/mcp/inbox", scope=None)
+        login = await browser.get("/oauth/authorize", params=params)
+        state = _query(login.headers["location"])["state"]
+        response = await browser.get(OIDC_CALLBACK, params={"state": state, "code": "login-code"})
+        assert response.status_code == 200
+        assert "see, create and answer your decisions" in response.text
+        denied = await browser.post(
+            "/oauth/consent", data={"ticket": _consent_ticket(response.text), "decision": "deny"}
+        )
+    assert denied.status_code == 303
+    assert _query(denied.headers["location"])["error"] == "access_denied"
+    assert world.store.created == 0
+
+
+@pytest.mark.parametrize("inbox_enabled", [False, True])
+async def test_real_mcp_router_keeps_agent_sign_in_available_independently_of_inbox(
+    monkeypatch: pytest.MonkeyPatch, inbox_enabled: bool
+) -> None:
+    from agentflow_core.app import asgi
+
+    monkeypatch.setattr(settings, "AGENT_MCP_SERVER_ENABLED", True)
+    monkeypatch.setattr(settings, "DECISION_INBOX_ENABLED", inbox_enabled)
+    app = FastAPI()
+    monkeypatch.setattr(asgi, "app", app)
+    asgi._mount_routers()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=BASE_URL) as client:
+        agent_path = f"/mcp/x/{PUBLIC_ID}"
+        metadata = "/.well-known/oauth-protected-resource"
+        assert (await client.get(metadata + agent_path)).json()["resource"] == BASE_URL + agent_path
+        assert (await client.post(agent_path)).status_code == 401
+        auth = await client.get("/.well-known/oauth-authorization-server")
+        assert ("agentflow:inbox" in auth.json()["scopes_supported"]) == inbox_enabled
+        inbox = await client.get(metadata + "/mcp/inbox")
+        challenge = await client.post("/mcp/inbox")
+        if inbox_enabled:
+            assert inbox.json()["resource"] == BASE_URL + "/mcp/inbox"
+            assert inbox.json()["scopes_supported"] == ["agentflow:inbox", "offline_access"]
+            assert challenge.status_code == 401
+            assert 'scope="agentflow:inbox"' in challenge.headers["www-authenticate"]
+        else:
+            assert (inbox.status_code, challenge.status_code) == (404, 404)

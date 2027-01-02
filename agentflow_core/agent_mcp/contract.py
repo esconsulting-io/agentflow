@@ -9,6 +9,7 @@ upstream login.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import re
 import secrets
 from typing import Final, Literal, get_args
@@ -29,6 +30,7 @@ AGENT_MCP_TOOL_NAMES: Final[tuple[AgentMcpToolName, ...]] = get_args(AgentMcpToo
 ASK_AGENT_TOOL: Final = "ask_agent"
 GET_AGENT_RUN_TOOL: Final = "get_agent_run"
 
+INBOX_SCOPE: Final = "agentflow:inbox"
 MCP_SCOPE: Final = "agentflow:mcp"
 READ_SCOPE: Final = "agentflow:read"
 RUN_SCOPE: Final = "agentflow:run"
@@ -41,6 +43,8 @@ PUBLIC_ID_PREFIX: Final = "agx_"
 PUBLIC_ID_RE: Final = re.compile(r"^agx_[A-Za-z0-9_-]{22}$")
 SERVER_NAME_RE: Final = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
+INBOX_MCP_PATH: Final = "/mcp/inbox"
+INBOX_SCOPES: Final = (INBOX_SCOPE, OFFLINE_ACCESS_SCOPE)
 MCP_ROUTE_PREFIX: Final = "/mcp/x"
 PROTECTED_RESOURCE_METADATA_PREFIX: Final = "/.well-known/oauth-protected-resource"
 AUTHORIZATION_SERVER_METADATA_PATH: Final = "/.well-known/oauth-authorization-server"
@@ -69,3 +73,19 @@ def default_server_name(agent_name: str) -> str:
     """Slug an agent name into a valid MCP server name, e.g. ``MainAgent`` -> ``mainagent``."""
     slug = re.sub(r"[^a-z0-9_-]+", "-", agent_name.lower()).strip("-_")[:64]
     return slug if slug and SERVER_NAME_RE.match(slug) else "agentflow-agent"
+
+
+@dataclass(frozen=True, slots=True)
+class McpResource:
+    """An explicit target. Only an inbox has no public ID. An omitted token request target has no McpResource."""
+
+    public_id: str | None
+
+    @property
+    def is_inbox(self) -> bool:
+        return self.public_id is None
+
+    def url(self, issuer: str) -> str:
+        if self.public_id is None:
+            return f"{issuer}{INBOX_MCP_PATH}"
+        return agent_mcp_resource_url(issuer, self.public_id)

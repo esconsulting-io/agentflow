@@ -20,6 +20,10 @@ _STYLE = (
     "ul{padding-left:20px;margin:0 0 16px}.actions{display:flex;gap:12px;margin-top:20px}"
     "button{flex:1;padding:10px 14px;border-radius:8px;border:1px solid #111;font-size:15px;cursor:pointer}"
     ".approve{background:#111;color:#fff}.deny{background:#fff;color:#111}"
+    "main{overflow-wrap:anywhere}button:focus-visible{outline:3px solid #387bde;outline-offset:3px}"
+    "@media(prefers-color-scheme:dark){body{background:#171719;color:#f5f5f6}"
+    "main{background:#222225;border-color:#48484c}.muted{color:#c4c4c9}button{border-color:#ddd}"
+    ".approve{background:#f5f5f6;color:#111}.deny{background:#222225;color:#fff}}"
 )
 
 
@@ -70,36 +74,50 @@ def consent_page(
     ticket: str,
     client_label: str,
     destination: str,
-    agent_name: str,
+    agent_name: str | None,
     user_label: str,
     redirect_uri: str,
     enabled_tools: tuple[str, ...],
 ) -> HTMLResponse:
-    body = (
-        f"<h1>Connect {escape(agent_name)}?</h1>"
-        f"<p><strong>{escape(client_label)}</strong> wants to use the AgentFlow agent "
-        f"<strong>{escape(agent_name)}</strong> as you ({escape(user_label)}).</p>"
-        "<p>If you approve, it will be able to:</p>"
-        + "<ul>"
-        + "".join(
-            f"<li>{description}</li>"
-            for tools, description in (
-                ({"get_prompt"}, "read this agent's prompt"),
-                ({"list_skills"}, "list this agent's skills"),
-                ({"get_skill"}, "read this agent's skills"),
-                ({"list_knowledgebases"}, "list the knowledge bases this agent can use"),
-                ({"search_knowledgebase"}, "search the knowledge bases this agent can use"),
-                ({"read_knowledgebase_document"}, "read documents in the knowledge bases this agent can use"),
-                (
-                    {"ask_agent"},
-                    "<strong>run this agent as you</strong>: it uses its own tools with your permissions, "
-                    "so it can create and change records on your behalf",
-                ),
-            )
-            if tools.intersection(enabled_tools)
+    if agent_name is None:
+        title = "Connect your decision inbox"
+        body = (
+            f"<h1>{title}?</h1>"
+            f"<p><strong>{escape(client_label)}</strong> wants to connect as {escape(user_label)}.</p>"
+            "<p>This app can <strong>see, create and answer your decisions</strong>. "
+            "It can also skip decisions and withdraw requests.</p>"
+            "<p>Answering a question can resume the agent in your chat. "
+            "Tool approvals stay separate.</p>"
         )
-        + "</ul>"
-        + f'<p class="muted">The authorization will be sent to {escape(destination)}. '
+    else:
+        title = f"Connect {agent_name}"
+        body = (
+            f"<h1>Connect {escape(agent_name)}?</h1>"
+            f"<p><strong>{escape(client_label)}</strong> wants to use the AgentFlow agent "
+            f"<strong>{escape(agent_name)}</strong> as you ({escape(user_label)}).</p>"
+            "<p>If you approve, it will be able to:</p>"
+            + "<ul>"
+            + "".join(
+                f"<li>{description}</li>"
+                for tools, description in (
+                    ({"get_prompt"}, "read this agent's prompt"),
+                    ({"list_skills"}, "list this agent's skills"),
+                    ({"get_skill"}, "read this agent's skills"),
+                    ({"list_knowledgebases"}, "list the knowledge bases this agent can use"),
+                    ({"search_knowledgebase"}, "search the knowledge bases this agent can use"),
+                    ({"read_knowledgebase_document"}, "read documents in the knowledge bases this agent can use"),
+                    (
+                        {"ask_agent"},
+                        "<strong>run this agent as you</strong>: it uses its own tools with your permissions, "
+                        "so it can create and change records on your behalf",
+                    ),
+                )
+                if tools.intersection(enabled_tools)
+            )
+            + "</ul>"
+        )
+    body += (
+        f'<p class="muted">The authorization will be sent to {escape(destination)}. '
         "Only approve if you started this connection.</p>"
         '<form method="post" action="/oauth/consent">'
         f'<input type="hidden" name="ticket" value="{escape(ticket)}">'
@@ -108,4 +126,4 @@ def consent_page(
         '<button class="approve" type="submit" name="decision" value="approve">Approve</button>'
         "</div></form>"
     )
-    return _page(f"Connect {agent_name}", body, status_code=200, form_origin=_origin(redirect_uri))
+    return _page(title, body, status_code=200, form_origin=_origin(redirect_uri))

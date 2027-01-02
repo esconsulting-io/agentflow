@@ -16,7 +16,7 @@ from agentflow_core.agent_mcp.tokens import (
     verify_access_token,
 )
 from agentflow_core.app.mcp_server.oauth.tickets import sign_ticket
-from tests.unit.app.mcp_server.agent_mcp_oauth_support import OTHER_PUBLIC_ID, PUBLIC_ID, RESOURCE, TENANT
+from tests.unit.app.mcp_server.agent_mcp_oauth_support import BASE_URL, OTHER_PUBLIC_ID, PUBLIC_ID, RESOURCE, TENANT
 
 
 def _mint(resource: str = RESOURCE) -> str:
@@ -85,3 +85,23 @@ def test_opaque_token_routes_only_to_the_tenant_it_was_minted_for() -> None:
     # Swapping the routing prefix must not let a caller steer the token endpoint at another tenant database.
     assert opaque_token_tenant(f"globex.{body}") is None
     assert opaque_token_tenant(TENANT + ".short") is None
+
+
+@pytest.mark.parametrize(
+    ("public_id", "login_issuer"),
+    [(None, None), (None, ""), (PUBLIC_ID, "https://idp.example.test/realms/acme")],
+)
+def test_inbox_tokens_require_an_explicit_login_issuer_and_no_agent(
+    public_id: str | None, login_issuer: str | None
+) -> None:
+    resource = f"{BASE_URL}/mcp/inbox"
+    token = _resigned(
+        claims_update={
+            "aud": resource,
+            "scope": "agentflow:inbox",
+            "mcp_public_id": public_id,
+            "mcp_login_issuer": login_issuer,
+        }
+    )
+    with pytest.raises(McpTokenError):
+        verify_access_token(token, resource=resource)

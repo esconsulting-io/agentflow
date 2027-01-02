@@ -4913,8 +4913,15 @@
         "additionalProperties": false,
         "properties": {
           "agent_id": {
-            "title": "Agent Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
           },
           "agent_name": {
             "title": "Agent Name",
@@ -4947,6 +4954,15 @@
           "last_used_at": {
             "format": "date-time",
             "title": "Last Used At",
+            "type": "string"
+          },
+          "resource_kind": {
+            "default": "agent",
+            "enum": [
+              "agent",
+              "inbox"
+            ],
+            "title": "Resource Kind",
             "type": "string"
           },
           "scope": {
@@ -69090,7 +69106,7 @@
     },
     "/api/v1/agent-mcp-connections": {
       "get": {
-        "description": "The signed-in user's external MCP clients, across all agent exposures, newest first.\n\nThe list body is the historical contract; the next page's cursor is the ``X-Next-Cursor`` response header.",
+        "description": "The signed-in user's external MCP clients, across agent exposures and the enabled inbox, newest first.\n\nAgent connections keep their original shape (resource_kind defaults to agent). Inbox connections return\nresource_kind inbox, a null agent_id and the inbox display name.\n\nThe list body is the historical contract; the next page's cursor is the ``X-Next-Cursor`` response header.",
         "operationId": "get_my_mcp_connections_api_v1_agent_mcp_connections_get",
         "parameters": [
           {

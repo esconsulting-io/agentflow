@@ -18,6 +18,7 @@ import re
 import time
 from typing import Final
 from urllib.parse import urlencode, urlsplit, urlunsplit
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import JSONResponse, RedirectResponse, Response
@@ -27,6 +28,9 @@ from starlette.datastructures import ImmutableMultiDict
 from agentflow_core.agent_mcp.contract import (
     ASK_AGENT_TOOL,
     AUTHORIZATION_SERVER_METADATA_PATH,
+    INBOX_MCP_PATH,
+    INBOX_SCOPE,
+    INBOX_SCOPES,
     MCP_ROUTE_PREFIX,
     MCP_SCOPE,
     OFFLINE_ACCESS_SCOPE,
@@ -34,6 +38,7 @@ from agentflow_core.agent_mcp.contract import (
     READ_SCOPE,
     RUN_SCOPE,
     SUPPORTED_SCOPES,
+    McpResource,
     agent_mcp_resource_url,
 )
 from agentflow_core.agent_mcp.grant_service import (
@@ -101,6 +106,7 @@ from agentflow_core.app.mcp_server.oauth.upstream import (
     resolve_upstream_user,
     upstream_authorize_url,
 )
+from agentflow_core.config.settings import settings
 from agentflow_core.database.connection import set_current_tenant
 from agentflow_core.identity.principal import AuthenticatedPrincipal
 from agentflow_core.observability.enhanced_logger import get_logger
@@ -139,27 +145,26 @@ def _single_params(source: ImmutableMultiDict, names: tuple[str, ...]) -> dict[s
     return values
 
 
-def _parse_resource(resource: str, issuer: str) -> str | None:
-    """The ``public_id`` of a well-formed agent MCP resource URL under ``issuer``, else ``None``."""
+def _parse_resource(resource: str, issuer: str) -> McpResource | None:
+    """Accept only exact canonical URLs at the configured origin."""
+    if settings.DECISION_INBOX_ENABLED and resource == f"{issuer}{INBOX_MCP_PATH}":
+        return McpResource(public_id=None)
     prefix = f"{issuer}{MCP_ROUTE_PREFIX}/"
     if not resource.startswith(prefix):
         return None
     public_id = resource.removeprefix(prefix)
     if not PUBLIC_ID_RE.match(public_id) or agent_mcp_resource_url(issuer, public_id) != resource:
         return None
-    return public_id
+    return McpResource(public_id)
 
 
-def _granted_scope(requested: str | None) -> str | None:
-    """The scope string to grant, or ``None`` when the request names an unsupported scope."""
+def _granted_scope(requested: str | None, *, inbox: bool) -> str | None:
+    """Only the addressed resource may define the default and permitted scopes."""
     if requested is None:
-        return MCP_SCOPE
+        return INBOX_SCOPE if inbox else MCP_SCOPE
     names = requested.split(" ")
-    if (
-        any(not name for name in names)
-        or not set(names) <= set(SUPPORTED_SCOPES)
-        or not set(names) & {MCP_SCOPE, READ_SCOPE, RUN_SCOPE}
-    ):
+    allowed = INBOX_SCOPES if inbox else SUPPORTED_SCOPES
+    if not set(names) <= set(allowed) or not set(names) - {OFFLINE_ACCESS_SCOPE}:
         return None
     return " ".join(dict.fromkeys(names))
 
@@ -207,7 +212,9 @@ async def authorization_server_metadata() -> JSONResponse:
             "code_challenge_methods_supported": ["S256"],
             "token_endpoint_auth_methods_supported": ["none"],
             "revocation_endpoint_auth_methods_supported": ["none"],
-            "scopes_supported": list(SUPPORTED_SCOPES),
+            "scopes_supported": [*SUPPORTED_SCOPES, INBOX_SCOPE]
+            if settings.DECISION_INBOX_ENABLED
+            else list(SUPPORTED_SCOPES),
             "authorization_response_iss_parameter_supported": True,
             "client_id_metadata_document_supported": True,
         },
@@ -275,13 +282,14 @@ async def authorize(request: Request) -> Response:
         or not _CODE_CHALLENGE_RE.match(code_challenge)
     ):
         return fail("invalid_request", "PKCE with code_challenge_method=S256 is required")
-    scope = _granted_scope(params["scope"])
-    if scope is None:
-        return fail("invalid_scope", f"Supported scopes: {' '.join(SUPPORTED_SCOPES)}")
     resource = params["resource"]
-    public_id = _parse_resource(resource, config.issuer) if resource is not None else None
-    if resource is None or public_id is None:
-        return fail("invalid_target", "resource must be the URL of an AgentFlow agent MCP server")
+    target = _parse_resource(resource, config.issuer) if resource is not None else None
+    if target is None:
+        return fail("invalid_target", "resource must be the URL of an AgentFlow MCP server")
+    scope = _granted_scope(params["scope"], inbox=target.is_inbox)
+    if scope is None:
+        allowed = INBOX_SCOPES if target.is_inbox else SUPPORTED_SCOPES
+        return fail("invalid_scope", f"Supported scopes: {' '.join(allowed)}")
 
     existing_binding = request.cookies.get(BINDING_COOKIE_NAME)
     binding = existing_binding if is_well_formed_binding(existing_binding) else new_binding_value()
@@ -296,7 +304,7 @@ async def authorize(request: Request) -> Response:
             "code_challenge": code_challenge,
             "scope": scope,
             "resource": resource,
-            "public_id": public_id,
+            "public_id": target.public_id,
             "binding": binding_hash(binding),
         },
         ttl_seconds=TRANSACTION_TTL_SECONDS,
@@ -371,6 +379,9 @@ async def _upstream_callback(request: Request, *, callback_path: str) -> Respons
             "This sign-in was started in a different browser or the session expired. Start the connection again.",
             status_code=status.HTTP_403_FORBIDDEN,
         )
+    target = _parse_resource(txn["resource"], config.issuer)
+    if target is None or target.public_id != txn["public_id"]:
+        return error_page("This MCP server is no longer available.")
     redirect_uri, state = txn["redirect_uri"], txn.get("state")
     try:
         client = await _revalidate_redirect(config, txn["client_id"], redirect_uri)
@@ -388,32 +399,42 @@ async def _upstream_callback(request: Request, *, callback_path: str) -> Respons
     except UpstreamLoginError as exc:
         return deny(exc.description, error="temporarily_unavailable" if exc.retryable else "access_denied")
 
-    exposure = await get_enabled_exposure_by_public_id(txn["public_id"])
-    agent_name = await agent_name_if_accessible(user.principal, exposure.agent_id) if exposure else None
-    if exposure is None or agent_name is None:
-        logger.info(
-            "Agent MCP authorization denied: agent not available to user",
-            event="agent_mcp.oauth.agent_unavailable",
-            data={"tenant": user.tenant, "public_id": txn["public_id"]},
-        )
-        return deny("This agent is not available to your account")
+    if target.public_id is None:
+        # The legacy Auth0 exception for a different trusted issuer applies only to existing agent sign-in.
+        if user.login_issuer != config.upstream.recorded_issuer:
+            return deny("Sign in with the configured identity provider to connect your decision inbox")
+        agent_name = None
+        agent_id = None
+        consented_tools = ()
+        granted_scope = txn["scope"]
+    else:
+        exposure = await get_enabled_exposure_by_public_id(target.public_id)
+        agent_name = await agent_name_if_accessible(user.principal, exposure.agent_id) if exposure else None
+        if exposure is None or agent_name is None:
+            logger.info(
+                "Agent MCP authorization denied: agent not available to user",
+                event="agent_mcp.oauth.agent_unavailable",
+                data={"tenant": user.tenant, "public_id": txn["public_id"]},
+            )
+            return deny("This agent is not available to your account")
 
-    requested_scopes = set(txn["scope"].split())
-    if MCP_SCOPE in requested_scopes:
-        requested_scopes.remove(MCP_SCOPE)
-        requested_scopes.add(READ_SCOPE)
-        if ASK_AGENT_TOOL in exposure.enabled_tools:
-            requested_scopes.add(RUN_SCOPE)
-    if ASK_AGENT_TOOL not in exposure.enabled_tools:
-        requested_scopes.discard(RUN_SCOPE)
-    consented_tools = tuple(
-        name
-        for name in exposure.enabled_tools
-        if (RUN_SCOPE in requested_scopes if name == ASK_AGENT_TOOL else READ_SCOPE in requested_scopes)
-    )
-    if not consented_tools:
-        return deny("None of the requested capabilities are available on this agent")
-    granted_scope = " ".join(name for name in SUPPORTED_SCOPES if name in requested_scopes)
+        requested_scopes = set(txn["scope"].split())
+        if MCP_SCOPE in requested_scopes:
+            requested_scopes.remove(MCP_SCOPE)
+            requested_scopes.add(READ_SCOPE)
+            if ASK_AGENT_TOOL in exposure.enabled_tools:
+                requested_scopes.add(RUN_SCOPE)
+        if ASK_AGENT_TOOL not in exposure.enabled_tools:
+            requested_scopes.discard(RUN_SCOPE)
+        consented_tools = tuple(
+            name
+            for name in exposure.enabled_tools
+            if (RUN_SCOPE in requested_scopes if name == ASK_AGENT_TOOL else READ_SCOPE in requested_scopes)
+        )
+        if not consented_tools:
+            return deny("None of the requested capabilities are available on this agent")
+        granted_scope = " ".join(name for name in SUPPORTED_SCOPES if name in requested_scopes)
+        agent_id = exposure.agent_id
     # Every connection must renew from current user authority, including read-only grants. The consent ticket is
     # signed rather than secret, so it carries ciphertext only.
     upstream = (
@@ -424,16 +445,17 @@ async def _upstream_callback(request: Request, *, callback_path: str) -> Respons
             "The identity provider returned no refresh token, so this connection cannot be completed. Allow the "
             "refresh token grant for the agent MCP client there and request the scope that issues one",
             event="agent_mcp.oauth.no_upstream_refresh_token",
-            data={"tenant": user.tenant, "public_id": exposure.public_id},
+            data={"tenant": user.tenant, "public_id": target.public_id},
         )
     consent_ticket = sign_ticket(
         "consent",
         {
             **{key: txn[key] for key in ("client_id", "redirect_uri", "code_challenge", "scope", "resource")},
+            "grant_id": str(uuid4()),
             "scope": granted_scope,
             "state": state,
-            "public_id": exposure.public_id,
-            "agent_id": exposure.agent_id,
+            "public_id": target.public_id,
+            "agent_id": agent_id,
             "client_name": client.client_name,
             "sub": user.subject,
             "login_issuer": user.login_issuer,
@@ -478,6 +500,9 @@ async def consent(request: Request) -> Response:
             "This approval was opened in a different browser or the session expired. Start the connection again.",
             status_code=status.HTTP_403_FORBIDDEN,
         )
+    target = _parse_resource(ticket["resource"], config.issuer)
+    if target is None or target.public_id != ticket["public_id"]:
+        return error_page("This MCP server is no longer available.")
     redirect_uri, state = ticket["redirect_uri"], ticket.get("state")
     try:
         await _revalidate_redirect(config, ticket["client_id"], redirect_uri)
@@ -496,10 +521,18 @@ async def consent(request: Request) -> Response:
             status_code=status.HTTP_303_SEE_OTHER,
         )
 
+    if target.public_id is None and ticket.get("login_issuer") != config.upstream.recorded_issuer:
+        return error_page("The sign-in provider has changed. Start the connection again.")
+    # A page opened on an older server has no grant id. Derive one from its signed header and payload so
+    # retries of that ticket hit the same primary key even across servers and different signature encodings.
+    approval_id = ticket.get("grant_id")
+    if approval_id is None:
+        approval_id = str(uuid5(NAMESPACE_URL, params["ticket"].rsplit(".", 1)[0]))
     tenant = ticket["tenant"]
     set_current_tenant(tenant)
     code = new_opaque_token(tenant)
     grant_id = await create_grant_with_code(
+        grant_id=approval_id,
         public_id=ticket["public_id"],
         agent_id=ticket["agent_id"],
         user_id=ticket["sub"],
@@ -523,7 +556,7 @@ async def consent(request: Request) -> Response:
             redirect_uri=redirect_uri,
             state=state,
             error="access_denied",
-            description="This agent is no longer available",
+            description="This approval was already used or the server is no longer available",
             status_code=status.HTTP_303_SEE_OTHER,
         )
     logger.info(
@@ -557,7 +590,7 @@ _TOKEN_PARAMS: Final = (
 
 def _token_response(config: OAuthServerConfig, grant: AgentMcpGrant, *, tenant: str, refresh_token: str) -> Response:
     access_token, expires_in = mint_access_token(
-        resource=agent_mcp_resource_url(config.issuer, grant.public_id),
+        resource=McpResource(grant.public_id).url(config.issuer),
         subject=grant.user_id,
         tenant=tenant,
         public_id=grant.public_id,
@@ -597,11 +630,11 @@ async def token(request: Request) -> Response:
     grant_type, client_id = params["grant_type"], params["client_id"]
     if grant_type is None or client_id is None:
         return _oauth_error("invalid_request", "grant_type and client_id are required")
-    public_id: str | None = None
+    target = None
     if params["resource"] is not None:
-        public_id = _parse_resource(params["resource"], config.issuer)
-        if public_id is None:
-            return _oauth_error("invalid_target", "resource must be the URL of an AgentFlow agent MCP server")
+        target = _parse_resource(params["resource"], config.issuer)
+        if target is None:
+            return _oauth_error("invalid_target", "resource must be the URL of an AgentFlow MCP server")
 
     if grant_type == "authorization_code":
         code, redirect_uri, verifier = params["code"], params["redirect_uri"], params["code_verifier"]
@@ -619,7 +652,7 @@ async def token(request: Request) -> Response:
                 code_hash=hash_opaque_token(code),
                 client_id=client_id,
                 redirect_uri=redirect_uri,
-                public_id=public_id,
+                resource=target,
                 code_verifier=verifier,
                 refresh_token_hash=hash_opaque_token(refresh_token),
                 refresh_ttl_seconds=config.refresh_token_ttl_seconds,
@@ -637,8 +670,15 @@ async def token(request: Request) -> Response:
         presented = params["refresh_token"]
         if presented is None:
             return _oauth_error("invalid_request", "refresh_token is required")
-        if params["scope"] is not None and _granted_scope(params["scope"]) is None:
-            return _oauth_error("invalid_scope", f"Supported scopes: {' '.join(SUPPORTED_SCOPES)}")
+        requested_scope = params["scope"]
+        if requested_scope is not None:
+            inbox = (
+                target.is_inbox
+                if target
+                else settings.DECISION_INBOX_ENABLED and INBOX_SCOPE in requested_scope.split()
+            )
+            if _granted_scope(requested_scope, inbox=inbox) is None:
+                return _oauth_error("invalid_scope", "The requested scope is not supported for this resource")
         tenant = opaque_token_tenant(presented)
         if tenant is None:
             return _oauth_error("invalid_grant", "The refresh token is invalid, expired, or revoked")
@@ -648,7 +688,8 @@ async def token(request: Request) -> Response:
             grant = await rotate_refresh_token(
                 refresh_token_hash=hash_opaque_token(presented),
                 client_id=client_id,
-                public_id=public_id,
+                resource=target,
+                requested_scope=requested_scope,
                 login_issuer=config.upstream.recorded_issuer,
                 new_refresh_token_hash=hash_opaque_token(refresh_token),
                 refresh_ttl_seconds=config.refresh_token_ttl_seconds,
