@@ -585,6 +585,53 @@ test.each([
   } finally { chat.dispose(); }
 });
 
+test('an artifact action refreshes when its reply leaves a question open', async () => {
+  const ref = { id: 'report', type: 'report', title: 'Orders', state: 'ready' as const };
+  const history = { id: 'turn', kind: 'assistant' as const, status: 'completed' as const, text: '', artifacts: [ref] };
+  const reply = { id: 'updated', kind: 'assistant' as const, status: 'completed' as const, text: 'Report revised.' };
+  const question = { id: 'question', kind: 'interaction' as const, status: 'pending' as const, text: '', interaction: {
+    type: 'question' as const, requestId: 'format', state: 'open' as const,
+    questions: [{ id: 'format', kind: 'free-text' as const, prompt: 'Which format?' }],
+  } };
+  const deadline = new AbortController();
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+  let answer!: () => void;
+  const answered = new Promise<void>(resolve => { answer = resolve; });
+  let content = 'Original';
+  let submit!: () => void;
+  const chat = createLiveChat({
+    key: 'report', list: vi.fn(), retire() {},
+    load: async () => ({ conversation: savedConversation, entries: [history] }),
+    async artifact(_conversation, _id, _signal, onWrite) {
+      submit = () => onWrite?.('call');
+      return { ...ref, generating: false, content: { content } };
+    },
+    async *watchBackground(_id, signal) {
+      yield { conversation: savedConversation, entries: [history, reply, question] };
+      await answered;
+      signal.throwIfAborted();
+      yield { conversation: savedConversation, entries: [
+        history, reply,
+        { ...question, status: 'completed', interaction: { ...question.interaction, state: 'answered', answers: { format: 'CSV' } } },
+      ] };
+    },
+  }, () => {});
+  try {
+    await chat.openConversation('saved');
+    await chat.openArtifact(ref);
+    content = 'Revised';
+    submit();
+    await vi.waitFor(() => expect(chat.active?.artifact?.value?.content).toEqual({ content: 'Revised' }));
+    expect(chat.active?.entries.at(-1)?.interaction?.state).toBe('open');
+    deadline.abort();
+    answer();
+    await vi.waitFor(() => expect(chat.active?.entries.at(-1)?.interaction?.state).toBe('answered'));
+  } finally {
+    timeout.mockRestore();
+    chat.dispose();
+  }
+});
+
 test('a failed refresh keeps the last report until retry succeeds or access is revoked', async () => {
   const ref = { id: 'report', type: 'report', title: 'Orders', state: 'ready' as const };
   const history = { id: 'turn', kind: 'assistant' as const, status: 'completed' as const, text: '', artifacts: [ref] };
