@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 import html
+import logging
 import re
 from types import SimpleNamespace
 from typing import Any
@@ -23,6 +24,7 @@ from agentflow_core.agent_mcp.grant_service import AgentMcpGrant, GrantAuthority
 from agentflow_core.agent_mcp.tokens import new_opaque_token, pkce_s256_challenge, verify_access_token
 from agentflow_core.app.mcp_server.oauth import clients, routes
 from agentflow_core.app.mcp_server.oauth.upstream import UpstreamLoginError, UpstreamUser
+from agentflow_core.config.settings import settings
 from tests.unit.app.mcp_server.agent_mcp_oauth_support import (
     AUTH0_CALLBACK,
     AUTH0_ISSUER,
@@ -42,6 +44,8 @@ from tests.unit.app.mcp_server.agent_mcp_oauth_support import (
 VERIFIER = "x" * 64
 LOOPBACK_REDIRECT = "http://localhost:4567/callback"
 CLAUDE_CLIENT_ID = "https://claude.ai/oauth/mcp-oauth-client-metadata"
+CURSOR_NATIVE = "cursor://anysphere.cursor-mcp/oauth/callback"
+CURSOR_WEB = "https://www.cursor.com/agents/mcp/oauth/callback"
 
 
 @dataclass
@@ -213,6 +217,23 @@ async def _approve(browser: httpx.AsyncClient, client_id: str) -> str:
     )
     assert approved.status_code == 303
     return _query(approved.headers["location"])["code"]
+
+
+@pytest.mark.parametrize("path", ["/oauth/authorize", "/oauth/callback/oidc", "/oauth/callback/auth0"])
+def test_access_log_keeps_the_oauth_route_without_the_query(path: str) -> None:
+    from agentflow_core.app.asgi import _UvicornAccessFilter
+
+    record = logging.LogRecord(
+        "uvicorn.access",
+        logging.INFO,
+        __file__,
+        0,
+        '%s - "%s %s HTTP/%s" %d',
+        ("local", "GET", f"{path}?code=one-time-code&state=private&client_id=client", "1.1", 302),
+        None,
+    )
+    assert _UvicornAccessFilter().filter(record)
+    assert record.getMessage() == f'local - "GET {path} HTTP/1.1" 302'
 
 
 async def test_metadata_advertises_what_claude_needs_to_use_cimd_and_pkce(world: _World) -> None:
@@ -614,11 +635,94 @@ async def test_code_minted_for_another_tenant_prefix_never_reaches_a_database(
     assert bound_tenants == []
 
 
-async def test_registration_refuses_redirects_outside_policy(world: _World) -> None:
+async def test_registration_keeps_only_permitted_redirects_in_the_signed_client_id(monkeypatch) -> None:
+    loopback = "http://localhost:8787/callback"
+    other = CURSOR_WEB + "?extra=1"
+    monkeypatch.setattr(settings, "AGENT_MCP_ALLOWED_REDIRECT_URIS", CURSOR_WEB)
     async with _browser() as browser:
-        response = await browser.post("/oauth/register", json={"redirect_uris": ["https://evil.test/callback"]})
+        response = await browser.post(
+            "/oauth/register", json={"redirect_uris": [CURSOR_NATIVE, CURSOR_WEB, loopback, other]}
+        )
+        assert response.status_code == 201
+        assert response.json()["redirect_uris"] == [CURSOR_WEB, loopback]
+        client_id = response.json()["client_id"]
+        # A later policy expansion cannot resurrect a callback discarded at registration.
+        monkeypatch.setattr(settings, "AGENT_MCP_ALLOWED_REDIRECT_URIS", f"{CURSOR_WEB},{other}")
+        for uri in (CURSOR_NATIVE, other):
+            denied = await browser.get("/oauth/authorize", params=_authorize_params(client_id, redirect_uri=uri))
+            assert denied.status_code == 400
+            assert "location" not in denied.headers
+        started = await browser.get("/oauth/authorize", params=_authorize_params(client_id, redirect_uri=CURSOR_WEB))
+        assert started.status_code == 302
+        assert started.headers["location"].startswith(f"{OIDC_AUTHORIZE_URL}?")
+
+
+@pytest.mark.parametrize(
+    "redirects",
+    [
+        [CURSOR_NATIVE, "https://evil.test/callback"],
+        [CLAUDE_CALLBACK, None],
+        [CLAUDE_CALLBACK, "x" * 513],
+        [CLAUDE_CALLBACK, *([CURSOR_NATIVE] * 10)],
+    ],
+)
+async def test_registration_refuses_unusable_or_malformed_redirect_lists(redirects) -> None:
+    async with _browser() as browser:
+        response = await browser.post("/oauth/register", json={"redirect_uris": redirects})
 
     assert (response.status_code, response.json()["error"]) == (400, "invalid_redirect_uri")
+    assert "client_id" not in response.json()
+
+
+@pytest.mark.parametrize("stage", ["callback", "consent"])
+async def test_removing_a_redirect_during_sign_in_blocks_that_destination(
+    world: _World, monkeypatch, stage: str
+) -> None:
+    async with _browser() as browser:
+        registered = await browser.post("/oauth/register", json={"redirect_uris": [CLAUDE_CALLBACK, LOOPBACK_REDIRECT]})
+        params = _authorize_params(registered.json()["client_id"], redirect_uri=CLAUDE_CALLBACK)
+        started = await browser.get("/oauth/authorize", params=params)
+        callback_params = {"code": "login-code", "state": _query(started.headers["location"])["state"]}
+        if stage == "callback":
+            monkeypatch.setattr(settings, "AGENT_MCP_ALLOWED_REDIRECT_URIS", "")
+            response = await browser.get(OIDC_CALLBACK, params=callback_params)
+        else:
+            callback = await browser.get(OIDC_CALLBACK, params=callback_params)
+            monkeypatch.setattr(settings, "AGENT_MCP_ALLOWED_REDIRECT_URIS", "")
+            response = await browser.post(
+                "/oauth/consent", data={"ticket": _consent_ticket(callback.text), "decision": "approve"}
+            )
+
+    assert response.status_code == 400
+    assert "location" not in response.headers
+    assert "no longer permitted" in response.text
+    assert world.store.created == 0
+
+
+@pytest.mark.parametrize("stage", ["callback", "approve", "deny"])
+async def test_sign_in_refuses_a_destination_removed_from_the_client_document(
+    world: _World, cimd_document: dict[str, Any], stage: str
+) -> None:
+    async with _browser() as browser:
+        params = _authorize_params(CLAUDE_CLIENT_ID, redirect_uri=CLAUDE_CALLBACK)
+        started = await browser.get("/oauth/authorize", params=params)
+        callback_params = {"code": "login-code", "state": _query(started.headers["location"])["state"]}
+        ticket = None
+        if stage != "callback":
+            page = await browser.get(OIDC_CALLBACK, params=callback_params)
+            ticket = _consent_ticket(page.text)
+
+        cimd_document["redirect_uris"] = [LOOPBACK_REDIRECT]
+        clients.cimd_cache.clear()
+        if ticket is None:
+            response = await browser.get(OIDC_CALLBACK, params=callback_params)
+        else:
+            response = await browser.post("/oauth/consent", data={"ticket": ticket, "decision": stage})
+
+    assert response.status_code == 400
+    assert "location" not in response.headers
+    assert "not registered" in response.text
+    assert world.store.created == 0
 
 
 async def test_unexposed_resource_is_denied_after_login(world: _World) -> None:
