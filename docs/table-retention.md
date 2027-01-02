@@ -11,7 +11,7 @@ How each table in a tenant database stops growing, for sizing storage on a self-
 - **kept**: rows grow with use and are kept on purpose; the note says why.
 - **unbounded**: rows grow with traffic and nothing deletes them yet. Plan storage for these.
 
-Totals: bounded 45, cascade 62, kept 32, retention 15, unbounded 6.
+Totals: bounded 45, cascade 62, kept 33, retention 15, unbounded 6.
 
 | Table | Lifecycle | Notes |
 | --- | --- | --- |
@@ -76,6 +76,7 @@ Totals: bounded 45, cascade 62, kept 32, retention 15, unbounded 6.
 | `conversations` | kept | User conversations: grow with use, deleted by the owner; dependents cascade. |
 | `core_memory_withdrawals` | bounded | one row per memory scope (revision upserted) |
 | `custom_api_integrations` | bounded | authored integrations; archived rows (archived_at) are kept |
+| `decision_requests` | kept | Personal decisions stay available to their owner and the originating client. |
 | `evaluation_candidate_attempts` | cascade | Deleted with its `evaluation_questions` row. |
 | `evaluation_environment_sessions` | cascade | Deleted with its `conversations` row. |
 | `evaluation_judge_attempts` | cascade | Deleted with its `evaluation_candidate_attempts` row. |
