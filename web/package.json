@@ -28,6 +28,8 @@
     "sdk:check-contract": "node --experimental-strip-types scripts/ci/sdk-contract.mjs",
     "dev": "vite --host 127.0.0.1",
     "build": "vue-tsc -p tsconfig.json --noEmit && vite build",
+    "pack:admin": "pnpm acorn:check-release && pnpm sdk:check-contract && pnpm build:node && node scripts/pack-admin.mjs",
+    "test:admin-package": "node scripts/test-admin-package.mjs",
     "build:node": "vue-tsc -p tsconfig.json --noEmit && vite build --mode node",
     "start:node": "node dist/node/server/node.mjs",
     "preview": "vite preview --host 127.0.0.1",
