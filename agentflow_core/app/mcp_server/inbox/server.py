@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from functools import cache
 import hmac
 from importlib.resources import files
 import json
@@ -31,6 +32,14 @@ from agentflow_core.decision_requests.models import AnswerDecision, CreateDecisi
 from agentflow_core.observability.enhanced_logger import get_logger
 from agentflow_core.observability.metrics import safe_increment
 from agentflow_core.utils.validation import require_exact_str
+
+__all__ = [
+    "INBOX_MCP_SCOPE_KEY",
+    "build_inbox_mcp_server",
+    "build_inbox_mcp_session_manager",
+    "inbox_mcp_lifespan",
+    "inbox_mcp_session_manager",
+]
 
 logger = get_logger()
 INBOX_MCP_SCOPE_KEY = "agentflow.inbox_mcp"
@@ -77,7 +86,11 @@ def _authorize(ctx: InboxContext, params: types.CallToolRequestParams, decision_
         raise DecisionForbidden
 
 
-_Id = Annotated[str, Field(min_length=1, max_length=255), AfterValidator(lambda v: require_exact_str(v, "id"))]
+_Id = Annotated[
+    str,
+    Field(min_length=1, max_length=255, pattern=r"^[^\x00]+$"),
+    AfterValidator(lambda v: require_exact_str(v, "id")),
+]
 
 
 class _List(BaseModel):
@@ -102,7 +115,7 @@ def _tool(name: str, description: str, model: type[BaseModel], *, app_only: bool
     if name == "list_decisions":
         ui["resourceUri"] = _CARD_URI
         meta["ui/resourceUri"] = _CARD_URI
-    return types.Tool(name=name, description=description, input_schema=model.model_json_schema(), meta=meta)
+    return types.Tool(name=name, description=description, input_schema=model.model_json_schema(), _meta=meta)
 
 
 _TOOLS = [
@@ -124,7 +137,7 @@ def _result(payload: BaseModel, *, meta: dict[str, Any] | None = None) -> types.
     return types.CallToolResult(
         content=[types.TextContent(type="text", text=json.dumps(data))],
         structured_content=data,
-        meta=meta,
+        _meta=meta,
     )
 
 
@@ -192,7 +205,14 @@ async def _call(ctx: ServerRequestContext[Any], params: types.CallToolRequestPar
             result = _error("invalid_cursor", "Reload from the first page.")
         else:
             result = _error(exc.code, exc.message)
-    except Exception:  # noqa: BLE001 - failures can contain private questions, answers and credentials.
+    except Exception as exc:  # noqa: BLE001 - return a tool error without exposing private data.
+        # Keep the stack frames, replacing the exception and its cause chain. Both can include answers or keys.
+        logger.error(
+            "Inbox tool failed",
+            event="decision_inbox.mcp.failed",
+            data={"tool": name, "error_type": type(exc).__name__},
+            exc_info=(RuntimeError, RuntimeError("Private details omitted"), exc.__traceback__),
+        )
         result = _error("failed", "Could not complete the request. Try again.")
     outcome = result.structured_content["code"] if result.is_error else "ok"
     safe_increment("decision_inbox.mcp.calls", tags=[f"tool:{name}", f"outcome:{outcome}"])
@@ -210,17 +230,21 @@ async def _resources(
 ) -> types.ListResourcesResult:
     _context(ctx)
     return types.ListResourcesResult(
-        resources=[types.Resource(uri=_CARD_URI, name="Decisions", mime_type=_CARD_MIME, meta=_CARD_META)]
+        resources=[types.Resource(uri=_CARD_URI, name="Decisions", mime_type=_CARD_MIME, _meta=_CARD_META)]
     )
+
+
+@cache
+def _card_html() -> str:
+    return files("agentflow_core.app.mcp_server.inbox").joinpath("card.html").read_text(encoding="utf-8")
 
 
 async def _read(ctx: ServerRequestContext[Any], params: types.ReadResourceRequestParams) -> types.ReadResourceResult:
     _context(ctx)
     if params.uri != _CARD_URI:
         raise MCPError(-32002, "Resource not found.")
-    html = files("agentflow_core.app.mcp_server.inbox").joinpath("card.html").read_text(encoding="utf-8")
     return types.ReadResourceResult(
-        contents=[types.TextResourceContents(uri=_CARD_URI, mime_type=_CARD_MIME, text=html, meta=_CARD_META)]
+        contents=[types.TextResourceContents(uri=_CARD_URI, mime_type=_CARD_MIME, text=_card_html(), _meta=_CARD_META)]
     )
 
 
@@ -235,7 +259,13 @@ def build_inbox_mcp_server() -> Server[Any]:
     )
 
 
-inbox_mcp_session_manager = StreamableHTTPSessionManager(app=build_inbox_mcp_server(), stateless=True)
+def build_inbox_mcp_session_manager() -> StreamableHTTPSessionManager:
+    # The SSE writer logs whole chunks at DEBUG, including private answers and app-only metadata.
+    # These calls need one response each, so use Streamable HTTP's JSON response mode.
+    return StreamableHTTPSessionManager(app=build_inbox_mcp_server(), stateless=True, json_response=True)
+
+
+inbox_mcp_session_manager = build_inbox_mcp_session_manager()
 
 
 @asynccontextmanager

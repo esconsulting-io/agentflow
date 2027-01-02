@@ -6,11 +6,11 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 import json
+import logging
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
-from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from pydantic import SecretStr
 import pytest
 
@@ -19,6 +19,7 @@ from agentflow_core.config.settings import settings
 from agentflow_core.decision_requests import service
 from agentflow_core.decision_requests.errors import DecisionConflict, DecisionInvalid
 from agentflow_core.decision_requests.models import CreateDecision, Decision, DecisionPage, InboxContext
+from agentflow_core.observability.enhanced_logger import EnhancedJSONFormatter
 from tests.fixtures.principals import authenticated_principal_fixture
 
 
@@ -31,8 +32,17 @@ def context(tenant="north", user="pat"):
     )
 
 
+def rendered_logs(caplog):
+    formatter = EnhancedJSONFormatter()
+    logs = "\n".join(formatter.format(record) for record in caplog.records)
+    assert "decision_inbox.mcp.call" in logs
+    return logs
+
+
 @pytest.fixture(autouse=True)
-def enabled(monkeypatch):
+def enabled(monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="agent_framework")
+    caplog.set_level(logging.DEBUG, logger="sse_starlette.sse")
     monkeypatch.setattr(settings, "DECISION_INBOX_ENABLED", True)
     monkeypatch.setattr(settings, "AGENT_MCP_TOKEN_SECRET", SecretStr("test-only" * 5))
 
@@ -66,7 +76,7 @@ def decision():
 
 @asynccontextmanager
 async def replica(identity):
-    manager = StreamableHTTPSessionManager(app=server.build_inbox_mcp_server(), stateless=True, json_response=True)
+    manager = server.build_inbox_mcp_session_manager()
 
     async def route(scope, receive, send):
         scope[server.INBOX_MCP_SCOPE_KEY] = identity
@@ -79,6 +89,7 @@ async def replica(identity):
             json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
         )
         assert response.status_code == 200
+        assert response.headers["content-type"] == "application/json"
         return response.json()
 
     async def call(name, arguments=None, *, key=None):
@@ -90,6 +101,14 @@ async def replica(identity):
     transport = httpx.ASGITransport(app=route)
     async with manager.run(), httpx.AsyncClient(transport=transport, base_url="https://api.agentflow.test") as client:
         yield rpc, call
+
+
+async def test_server_rejects_a_missing_connection_and_disabled_inbox(monkeypatch):
+    async with replica(replace(context(), connection_id=None)) as (rpc, _):
+        assert (await rpc("tools/list"))["error"]["code"] == -32600
+    monkeypatch.setattr(settings, "DECISION_INBOX_ENABLED", False)
+    async with replica(context()) as (rpc, _):
+        assert (await rpc("resources/list"))["error"]["code"] == -32600
 
 
 async def test_only_list_opens_the_packaged_app_and_only_the_app_can_refresh_or_answer():
@@ -158,6 +177,9 @@ async def test_capabilities_cross_replicas_only_in_metadata_and_scope_to_the_exa
         refreshed = await call("refresh_card", {"cursor": "next"}, key=keys["refresh"])
         listing.assert_awaited_with(owner, limit=5, cursor="next")
         assert refreshed["structuredContent"] == page.model_dump(mode="json")
+        renewed = refreshed.pop("_meta")["inbox"]
+        assert renewed["answers"][decision.id] not in json.dumps(refreshed)
+        assert renewed["refresh"] not in json.dumps(refreshed)
         reply = await call("answer_decision", args, key=key)
         answering.assert_awaited_once_with(owner, decision.id, args["answers"])
         assert reply["structuredContent"]["status"] == "answered"
@@ -168,8 +190,9 @@ async def test_capabilities_cross_replicas_only_in_metadata_and_scope_to_the_exa
         listing.side_effect = DecisionInvalid
         stale = await call("refresh_card", {"cursor": "old"}, key=keys["refresh"])
         assert stale["structuredContent"] == {"code": "invalid_cursor"}
+    logs = rendered_logs(caplog)
     for secret in [key, keys["refresh"], decision.title, "private reply"]:
-        assert secret not in caplog.text
+        assert secret not in logs
 
 
 async def test_expired_card_cannot_read_or_write(monkeypatch, decision):
@@ -209,6 +232,9 @@ async def test_external_request_round_trip_and_safe_errors(monkeypatch, decision
         created = await call("create_decision", payload)
         assert created["structuredContent"]["id"] == decision.id
         create.assert_awaited_once_with(owner, CreateDecision.model_validate(payload))
+        malformed = await call("get_decision", {"id": "before\x00after"})
+        assert malformed["structuredContent"] == {"code": "invalid"}
+        read.assert_not_awaited()
         found = await call("get_decision", {"id": decision.id})
         assert found["structuredContent"] == decision.model_dump(mode="json")
         read.assert_awaited_once_with(owner, decision.id)
@@ -219,4 +245,4 @@ async def test_external_request_round_trip_and_safe_errors(monkeypatch, decision
         read.side_effect = RuntimeError(decision.title)
         failure = await call("get_decision", {"id": decision.id})
         assert failure["isError"] is True and failure["structuredContent"] == {"code": "failed"}
-        assert decision.title not in json.dumps(failure) + caplog.text
+        assert decision.title not in json.dumps(failure) + rendered_logs(caplog)
