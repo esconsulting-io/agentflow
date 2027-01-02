@@ -58,6 +58,7 @@ if TYPE_CHECKING:
     from .resources.connections_oauth._async import AsyncConnectionsOauthResource
     from .resources.conversation_topics._async import AsyncConversationTopicsResource
     from .resources.conversations._async import AsyncConversationsResource
+    from .resources.decision_requests._async import AsyncDecisionRequestsResource
     from .resources.decisions._async import AsyncDecisionsResource
     from .resources.delegation_events._async import AsyncDelegationEventsResource
     from .resources.documents._async import AsyncDocumentsResource
@@ -485,6 +486,13 @@ class AsyncClientView:
         )
 
         return AsyncEvaluationDatasetsResource(self._core)
+
+    @cached_property
+    def decision_requests(self) -> AsyncDecisionRequestsResource:
+        """The decision_requests operations."""
+        from .resources.decision_requests._async import AsyncDecisionRequestsResource
+
+        return AsyncDecisionRequestsResource(self._core)
 
     @cached_property
     def delegation_events(self) -> AsyncDelegationEventsResource:

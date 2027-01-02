@@ -258,6 +258,18 @@ async def seed(
         agents = (await client.get("/api/v1/agents")).raise_for_status().json()
         agent_id = next(agent["id"] for agent in agents if agent["name"] == agent_name)
         evaluation_reads = await seed_evaluation_reads(agent_id) if local_fixtures else None
+        if local_fixtures and os.getenv("DECISION_INBOX_ENABLED") == "true":
+            response = await client.post(
+                "/api/v1/decision-requests",
+                json={
+                    "title": "Choose a time",
+                    "source": "Load test",
+                    "options": [{"id": "am", "label": "Morning"}, {"id": "pm", "label": "Afternoon"}],
+                    "idempotency_key": "load-test-read-path",
+                },
+            )
+            response.raise_for_status()
+            seeded_objects.append("decision_request")
         icon_asset_id = await seed_icon(client)
         present = await existing_titles(client)
         # Conversations run their turns side by side; a conversation's own turns run in order.

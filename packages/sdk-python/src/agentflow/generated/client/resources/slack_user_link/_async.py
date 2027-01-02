@@ -11,7 +11,7 @@ from typing import Literal
 
 from agentflow.generated import models
 
-from ..._operations import OPERATION_517, OPERATION_518, OPERATION_519, OPERATION_520
+from ..._operations import OPERATION_522, OPERATION_523, OPERATION_524, OPERATION_525
 from ..._runtime.client.client import AsyncClientCore
 from ...options import RequestOptions
 from ...responses import AsyncRawResponse, Response
@@ -57,7 +57,7 @@ class AsyncSlackUserLinkResource:
         """
         return (
             await self._core.execute(
-                OPERATION_517,
+                OPERATION_522,
                 (),
                 options=options,
                 response_media_type=response_media_type,
@@ -77,7 +77,7 @@ class AsyncSlackUserLinkResource:
         """
         return (
             await self._core.execute(
-                OPERATION_518,
+                OPERATION_523,
                 (),
                 body=body,
                 media_type=media_type,
@@ -99,7 +99,7 @@ class AsyncSlackUserLinkResource:
         """
         return (
             await self._core.execute(
-                OPERATION_519,
+                OPERATION_524,
                 (),
                 body=body,
                 media_type=media_type,
@@ -120,7 +120,7 @@ class AsyncSlackUserLinkResource:
         """
         return (
             await self._core.execute(
-                OPERATION_520,
+                OPERATION_525,
                 (slack_team_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -146,7 +146,7 @@ class AsyncSlackUserLinkWithResponse:
         Call GET /api/v1/slack/user-link.
         """
         return await self._core.execute(
-            OPERATION_517,
+            OPERATION_522,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -164,7 +164,7 @@ class AsyncSlackUserLinkWithResponse:
         Call POST /api/v1/slack/user-link/oauth/complete.
         """
         return await self._core.execute(
-            OPERATION_518,
+            OPERATION_523,
             (),
             body=body,
             media_type=media_type,
@@ -184,7 +184,7 @@ class AsyncSlackUserLinkWithResponse:
         Call POST /api/v1/slack/user-link/oauth/start.
         """
         return await self._core.execute(
-            OPERATION_519,
+            OPERATION_524,
             (),
             body=body,
             media_type=media_type,
@@ -203,7 +203,7 @@ class AsyncSlackUserLinkWithResponse:
         Call DELETE /api/v1/slack/user-link/{slack_team_id}.
         """
         return await self._core.execute(
-            OPERATION_520,
+            OPERATION_525,
             (slack_team_id,),
             options=options,
             response_media_type=response_media_type,
@@ -228,7 +228,7 @@ class AsyncSlackUserLinkWithRawResponse:
         Call GET /api/v1/slack/user-link.
         """
         return await self._core.execute_raw(
-            OPERATION_517,
+            OPERATION_522,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -246,7 +246,7 @@ class AsyncSlackUserLinkWithRawResponse:
         Call POST /api/v1/slack/user-link/oauth/complete.
         """
         return await self._core.execute_raw(
-            OPERATION_518,
+            OPERATION_523,
             (),
             body=body,
             media_type=media_type,
@@ -266,7 +266,7 @@ class AsyncSlackUserLinkWithRawResponse:
         Call POST /api/v1/slack/user-link/oauth/start.
         """
         return await self._core.execute_raw(
-            OPERATION_519,
+            OPERATION_524,
             (),
             body=body,
             media_type=media_type,
@@ -285,7 +285,7 @@ class AsyncSlackUserLinkWithRawResponse:
         Call DELETE /api/v1/slack/user-link/{slack_team_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_520,
+            OPERATION_525,
             (slack_team_id,),
             options=options,
             response_media_type=response_media_type,
@@ -310,7 +310,7 @@ class AsyncSlackUserLinkWithStreamingResponse:
         Call GET /api/v1/slack/user-link.
         """
         return self._core.stream(
-            OPERATION_517,
+            OPERATION_522,
             (),
             options=options,
             response_media_type=response_media_type,
@@ -328,7 +328,7 @@ class AsyncSlackUserLinkWithStreamingResponse:
         Call POST /api/v1/slack/user-link/oauth/complete.
         """
         return self._core.stream(
-            OPERATION_518,
+            OPERATION_523,
             (),
             body=body,
             media_type=media_type,
@@ -348,7 +348,7 @@ class AsyncSlackUserLinkWithStreamingResponse:
         Call POST /api/v1/slack/user-link/oauth/start.
         """
         return self._core.stream(
-            OPERATION_519,
+            OPERATION_524,
             (),
             body=body,
             media_type=media_type,
@@ -367,7 +367,7 @@ class AsyncSlackUserLinkWithStreamingResponse:
         Call DELETE /api/v1/slack/user-link/{slack_team_id}.
         """
         return self._core.stream(
-            OPERATION_520,
+            OPERATION_525,
             (slack_team_id,),
             options=options,
             response_media_type=response_media_type,

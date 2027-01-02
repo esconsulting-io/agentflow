@@ -84,6 +84,7 @@ TIERS: tuple[tuple[str, frozenset[str]], ...] = (
                 "bootstrap",
                 "chat_runs",
                 "cli",
+                "decision_requests",
                 "decorators",
                 "extensions",
                 "first_party",

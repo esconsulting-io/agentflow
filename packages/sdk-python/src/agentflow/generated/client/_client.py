@@ -56,6 +56,7 @@ if TYPE_CHECKING:
     from .resources.connections_oauth._sync import ConnectionsOauthResource
     from .resources.conversation_topics._sync import ConversationTopicsResource
     from .resources.conversations._sync import ConversationsResource
+    from .resources.decision_requests._sync import DecisionRequestsResource
     from .resources.decisions._sync import DecisionsResource
     from .resources.delegation_events._sync import DelegationEventsResource
     from .resources.documents._sync import DocumentsResource
@@ -471,6 +472,13 @@ class ClientView:
         from .resources.evaluation_datasets._sync import EvaluationDatasetsResource
 
         return EvaluationDatasetsResource(self._core)
+
+    @cached_property
+    def decision_requests(self) -> DecisionRequestsResource:
+        """The decision_requests operations."""
+        from .resources.decision_requests._sync import DecisionRequestsResource
+
+        return DecisionRequestsResource(self._core)
 
     @cached_property
     def delegation_events(self) -> DelegationEventsResource:

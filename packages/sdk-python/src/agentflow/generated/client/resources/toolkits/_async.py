@@ -12,11 +12,11 @@ from typing import Literal
 from agentflow.generated import models
 
 from ..._operations import (
-    OPERATION_533,
-    OPERATION_534,
-    OPERATION_535,
-    OPERATION_536,
-    OPERATION_537,
+    OPERATION_538,
+    OPERATION_539,
+    OPERATION_540,
+    OPERATION_541,
+    OPERATION_542,
 )
 from ..._runtime.client.client import AsyncClientCore
 from ...options import RequestOptions
@@ -65,7 +65,7 @@ class AsyncToolkitsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_533,
+                OPERATION_538,
                 (limit,),
                 options=options,
                 response_media_type=response_media_type,
@@ -85,7 +85,7 @@ class AsyncToolkitsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_534,
+                OPERATION_539,
                 (),
                 body=body,
                 media_type=media_type,
@@ -107,7 +107,7 @@ class AsyncToolkitsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_535,
+                OPERATION_540,
                 (),
                 body=body,
                 media_type=media_type,
@@ -128,7 +128,7 @@ class AsyncToolkitsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_536,
+                OPERATION_541,
                 (module_name,),
                 options=options,
                 response_media_type=response_media_type,
@@ -147,7 +147,7 @@ class AsyncToolkitsResource:
         """
         return (
             await self._core.execute(
-                OPERATION_537,
+                OPERATION_542,
                 (module_name,),
                 options=options,
                 response_media_type=response_media_type,
@@ -174,7 +174,7 @@ class AsyncToolkitsWithResponse:
         Call GET /api/v1/toolkits.
         """
         return await self._core.execute(
-            OPERATION_533,
+            OPERATION_538,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -192,7 +192,7 @@ class AsyncToolkitsWithResponse:
         Call POST /api/v1/toolkits/import.
         """
         return await self._core.execute(
-            OPERATION_534,
+            OPERATION_539,
             (),
             body=body,
             media_type=media_type,
@@ -212,7 +212,7 @@ class AsyncToolkitsWithResponse:
         Call POST /api/v1/toolkits/validate.
         """
         return await self._core.execute(
-            OPERATION_535,
+            OPERATION_540,
             (),
             body=body,
             media_type=media_type,
@@ -231,7 +231,7 @@ class AsyncToolkitsWithResponse:
         Call DELETE /api/v1/toolkits/{module_name}.
         """
         return await self._core.execute(
-            OPERATION_536,
+            OPERATION_541,
             (module_name,),
             options=options,
             response_media_type=response_media_type,
@@ -248,7 +248,7 @@ class AsyncToolkitsWithResponse:
         Call GET /api/v1/toolkits/{module_name}/export.
         """
         return await self._core.execute(
-            OPERATION_537,
+            OPERATION_542,
             (module_name,),
             options=options,
             response_media_type=response_media_type,
@@ -274,7 +274,7 @@ class AsyncToolkitsWithRawResponse:
         Call GET /api/v1/toolkits.
         """
         return await self._core.execute_raw(
-            OPERATION_533,
+            OPERATION_538,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -292,7 +292,7 @@ class AsyncToolkitsWithRawResponse:
         Call POST /api/v1/toolkits/import.
         """
         return await self._core.execute_raw(
-            OPERATION_534,
+            OPERATION_539,
             (),
             body=body,
             media_type=media_type,
@@ -312,7 +312,7 @@ class AsyncToolkitsWithRawResponse:
         Call POST /api/v1/toolkits/validate.
         """
         return await self._core.execute_raw(
-            OPERATION_535,
+            OPERATION_540,
             (),
             body=body,
             media_type=media_type,
@@ -331,7 +331,7 @@ class AsyncToolkitsWithRawResponse:
         Call DELETE /api/v1/toolkits/{module_name}.
         """
         return await self._core.execute_raw(
-            OPERATION_536,
+            OPERATION_541,
             (module_name,),
             options=options,
             response_media_type=response_media_type,
@@ -348,7 +348,7 @@ class AsyncToolkitsWithRawResponse:
         Call GET /api/v1/toolkits/{module_name}/export.
         """
         return await self._core.execute_raw(
-            OPERATION_537,
+            OPERATION_542,
             (module_name,),
             options=options,
             response_media_type=response_media_type,
@@ -374,7 +374,7 @@ class AsyncToolkitsWithStreamingResponse:
         Call GET /api/v1/toolkits.
         """
         return self._core.stream(
-            OPERATION_533,
+            OPERATION_538,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -392,7 +392,7 @@ class AsyncToolkitsWithStreamingResponse:
         Call POST /api/v1/toolkits/import.
         """
         return self._core.stream(
-            OPERATION_534,
+            OPERATION_539,
             (),
             body=body,
             media_type=media_type,
@@ -412,7 +412,7 @@ class AsyncToolkitsWithStreamingResponse:
         Call POST /api/v1/toolkits/validate.
         """
         return self._core.stream(
-            OPERATION_535,
+            OPERATION_540,
             (),
             body=body,
             media_type=media_type,
@@ -431,7 +431,7 @@ class AsyncToolkitsWithStreamingResponse:
         Call DELETE /api/v1/toolkits/{module_name}.
         """
         return self._core.stream(
-            OPERATION_536,
+            OPERATION_541,
             (module_name,),
             options=options,
             response_media_type=response_media_type,
@@ -448,7 +448,7 @@ class AsyncToolkitsWithStreamingResponse:
         Call GET /api/v1/toolkits/{module_name}/export.
         """
         return self._core.stream(
-            OPERATION_537,
+            OPERATION_542,
             (module_name,),
             options=options,
             response_media_type=response_media_type,

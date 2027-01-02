@@ -17,11 +17,6 @@ from ..._operations import (
     OPERATION_153,
     OPERATION_154,
     OPERATION_155,
-    OPERATION_469,
-    OPERATION_470,
-    OPERATION_471,
-    OPERATION_472,
-    OPERATION_473,
     OPERATION_474,
     OPERATION_475,
     OPERATION_476,
@@ -31,6 +26,11 @@ from ..._operations import (
     OPERATION_480,
     OPERATION_481,
     OPERATION_482,
+    OPERATION_483,
+    OPERATION_484,
+    OPERATION_485,
+    OPERATION_486,
+    OPERATION_487,
 )
 from ..._runtime.client.client import AsyncClientCore
 from ...options import UNSET, RequestOptions
@@ -200,7 +200,7 @@ class AsyncPromptBlocksResource:
         """
         return (
             await self._core.execute(
-                OPERATION_469,
+                OPERATION_474,
                 (limit,),
                 options=options,
                 response_media_type=response_media_type,
@@ -220,7 +220,7 @@ class AsyncPromptBlocksResource:
         """
         return (
             await self._core.execute(
-                OPERATION_470,
+                OPERATION_475,
                 (),
                 body=body,
                 media_type=media_type,
@@ -242,7 +242,7 @@ class AsyncPromptBlocksResource:
         """
         return (
             await self._core.execute(
-                OPERATION_471,
+                OPERATION_476,
                 (prompt_block_id, expected_revision, owner_agent_id),
                 options=options,
             )
@@ -261,7 +261,7 @@ class AsyncPromptBlocksResource:
         """
         return (
             await self._core.execute(
-                OPERATION_472,
+                OPERATION_477,
                 (prompt_block_id, owner_agent_id),
                 options=options,
                 response_media_type=response_media_type,
@@ -282,7 +282,7 @@ class AsyncPromptBlocksResource:
         """
         return (
             await self._core.execute(
-                OPERATION_473,
+                OPERATION_478,
                 (prompt_block_id,),
                 body=body,
                 media_type=media_type,
@@ -304,7 +304,7 @@ class AsyncPromptBlocksResource:
         """
         return (
             await self._core.execute(
-                OPERATION_474,
+                OPERATION_479,
                 (prompt_block_id, owner_agent_id),
                 options=options,
                 response_media_type=response_media_type,
@@ -324,7 +324,7 @@ class AsyncPromptBlocksResource:
         """
         return (
             await self._core.execute(
-                OPERATION_475,
+                OPERATION_480,
                 (prompt_block_id, owner_agent_id),
                 options=options,
                 response_media_type=response_media_type,
@@ -343,7 +343,7 @@ class AsyncPromptBlocksResource:
         """
         return (
             await self._core.execute(
-                OPERATION_476,
+                OPERATION_481,
                 (prompt_block_id,),
                 options=options,
                 response_media_type=response_media_type,
@@ -364,7 +364,7 @@ class AsyncPromptBlocksResource:
         """
         return (
             await self._core.execute(
-                OPERATION_477,
+                OPERATION_482,
                 (prompt_block_id,),
                 body=body,
                 media_type=media_type,
@@ -386,7 +386,7 @@ class AsyncPromptBlocksResource:
         """
         return (
             await self._core.execute(
-                OPERATION_478,
+                OPERATION_483,
                 (prompt_block_id, expected_revision),
                 options=options,
                 response_media_type=response_media_type,
@@ -408,7 +408,7 @@ class AsyncPromptBlocksResource:
         """
         return (
             await self._core.execute(
-                OPERATION_479,
+                OPERATION_484,
                 (prompt_block_id, owner_agent_id, before_revision, limit),
                 options=options,
                 response_media_type=response_media_type,
@@ -429,7 +429,7 @@ class AsyncPromptBlocksResource:
         """
         return (
             await self._core.execute(
-                OPERATION_480,
+                OPERATION_485,
                 (prompt_block_id, revision, owner_agent_id),
                 options=options,
                 response_media_type=response_media_type,
@@ -450,7 +450,7 @@ class AsyncPromptBlocksResource:
         """
         return (
             await self._core.execute(
-                OPERATION_481,
+                OPERATION_486,
                 (prompt_block_id, revision, owner_agent_id),
                 options=options,
                 response_media_type=response_media_type,
@@ -473,7 +473,7 @@ class AsyncPromptBlocksResource:
         """
         return (
             await self._core.execute(
-                OPERATION_482,
+                OPERATION_487,
                 (prompt_block_id, revision, owner_agent_id),
                 body=body,
                 media_type=media_type,
@@ -599,7 +599,7 @@ class AsyncPromptBlocksWithResponse:
         Call GET /api/v1/prompt-blocks.
         """
         return await self._core.execute(
-            OPERATION_469,
+            OPERATION_474,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -617,7 +617,7 @@ class AsyncPromptBlocksWithResponse:
         Call POST /api/v1/prompt-blocks.
         """
         return await self._core.execute(
-            OPERATION_470,
+            OPERATION_475,
             (),
             body=body,
             media_type=media_type,
@@ -637,7 +637,7 @@ class AsyncPromptBlocksWithResponse:
         Call DELETE /api/v1/prompt-blocks/{prompt_block_id}.
         """
         return await self._core.execute(
-            OPERATION_471,
+            OPERATION_476,
             (prompt_block_id, expected_revision, owner_agent_id),
             options=options,
         )
@@ -654,7 +654,7 @@ class AsyncPromptBlocksWithResponse:
         Call GET /api/v1/prompt-blocks/{prompt_block_id}.
         """
         return await self._core.execute(
-            OPERATION_472,
+            OPERATION_477,
             (prompt_block_id, owner_agent_id),
             options=options,
             response_media_type=response_media_type,
@@ -673,7 +673,7 @@ class AsyncPromptBlocksWithResponse:
         Call PATCH /api/v1/prompt-blocks/{prompt_block_id}.
         """
         return await self._core.execute(
-            OPERATION_473,
+            OPERATION_478,
             (prompt_block_id,),
             body=body,
             media_type=media_type,
@@ -693,7 +693,7 @@ class AsyncPromptBlocksWithResponse:
         Call GET /api/v1/prompt-blocks/{prompt_block_id}/export.
         """
         return await self._core.execute(
-            OPERATION_474,
+            OPERATION_479,
             (prompt_block_id, owner_agent_id),
             options=options,
             response_media_type=response_media_type,
@@ -711,7 +711,7 @@ class AsyncPromptBlocksWithResponse:
         Call GET /api/v1/prompt-blocks/{prompt_block_id}/impact.
         """
         return await self._core.execute(
-            OPERATION_475,
+            OPERATION_480,
             (prompt_block_id, owner_agent_id),
             options=options,
             response_media_type=response_media_type,
@@ -730,7 +730,7 @@ class AsyncPromptBlocksWithResponse:
         Call POST /api/v1/prompt-blocks/{prompt_block_id}/invalidate-cache.
         """
         return await self._core.execute(
-            OPERATION_476,
+            OPERATION_481,
             (prompt_block_id,),
             options=options,
             response_media_type=response_media_type,
@@ -749,7 +749,7 @@ class AsyncPromptBlocksWithResponse:
         Call POST /api/v1/prompt-blocks/{prompt_block_id}/preview.
         """
         return await self._core.execute(
-            OPERATION_477,
+            OPERATION_482,
             (prompt_block_id,),
             body=body,
             media_type=media_type,
@@ -771,7 +771,7 @@ class AsyncPromptBlocksWithResponse:
         Call POST /api/v1/prompt-blocks/{prompt_block_id}/revert.
         """
         return await self._core.execute(
-            OPERATION_478,
+            OPERATION_483,
             (prompt_block_id, expected_revision),
             options=options,
             response_media_type=response_media_type,
@@ -791,7 +791,7 @@ class AsyncPromptBlocksWithResponse:
         Call GET /api/v1/prompt-blocks/{prompt_block_id}/versions.
         """
         return await self._core.execute(
-            OPERATION_479,
+            OPERATION_484,
             (prompt_block_id, owner_agent_id, before_revision, limit),
             options=options,
             response_media_type=response_media_type,
@@ -812,7 +812,7 @@ class AsyncPromptBlocksWithResponse:
         Call GET /api/v1/prompt-blocks/{prompt_block_id}/versions/{revision}.
         """
         return await self._core.execute(
-            OPERATION_480,
+            OPERATION_485,
             (prompt_block_id, revision, owner_agent_id),
             options=options,
             response_media_type=response_media_type,
@@ -833,7 +833,7 @@ class AsyncPromptBlocksWithResponse:
         Call GET /api/v1/prompt-blocks/{prompt_block_id}/versions/{revision}/comparison.
         """
         return await self._core.execute(
-            OPERATION_481,
+            OPERATION_486,
             (prompt_block_id, revision, owner_agent_id),
             options=options,
             response_media_type=response_media_type,
@@ -856,7 +856,7 @@ class AsyncPromptBlocksWithResponse:
         Call POST /api/v1/prompt-blocks/{prompt_block_id}/versions/{revision}/restore.
         """
         return await self._core.execute(
-            OPERATION_482,
+            OPERATION_487,
             (prompt_block_id, revision, owner_agent_id),
             body=body,
             media_type=media_type,
@@ -979,7 +979,7 @@ class AsyncPromptBlocksWithRawResponse:
         Call GET /api/v1/prompt-blocks.
         """
         return await self._core.execute_raw(
-            OPERATION_469,
+            OPERATION_474,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -997,7 +997,7 @@ class AsyncPromptBlocksWithRawResponse:
         Call POST /api/v1/prompt-blocks.
         """
         return await self._core.execute_raw(
-            OPERATION_470,
+            OPERATION_475,
             (),
             body=body,
             media_type=media_type,
@@ -1017,7 +1017,7 @@ class AsyncPromptBlocksWithRawResponse:
         Call DELETE /api/v1/prompt-blocks/{prompt_block_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_471,
+            OPERATION_476,
             (prompt_block_id, expected_revision, owner_agent_id),
             options=options,
         )
@@ -1034,7 +1034,7 @@ class AsyncPromptBlocksWithRawResponse:
         Call GET /api/v1/prompt-blocks/{prompt_block_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_472,
+            OPERATION_477,
             (prompt_block_id, owner_agent_id),
             options=options,
             response_media_type=response_media_type,
@@ -1053,7 +1053,7 @@ class AsyncPromptBlocksWithRawResponse:
         Call PATCH /api/v1/prompt-blocks/{prompt_block_id}.
         """
         return await self._core.execute_raw(
-            OPERATION_473,
+            OPERATION_478,
             (prompt_block_id,),
             body=body,
             media_type=media_type,
@@ -1073,7 +1073,7 @@ class AsyncPromptBlocksWithRawResponse:
         Call GET /api/v1/prompt-blocks/{prompt_block_id}/export.
         """
         return await self._core.execute_raw(
-            OPERATION_474,
+            OPERATION_479,
             (prompt_block_id, owner_agent_id),
             options=options,
             response_media_type=response_media_type,
@@ -1091,7 +1091,7 @@ class AsyncPromptBlocksWithRawResponse:
         Call GET /api/v1/prompt-blocks/{prompt_block_id}/impact.
         """
         return await self._core.execute_raw(
-            OPERATION_475,
+            OPERATION_480,
             (prompt_block_id, owner_agent_id),
             options=options,
             response_media_type=response_media_type,
@@ -1108,7 +1108,7 @@ class AsyncPromptBlocksWithRawResponse:
         Call POST /api/v1/prompt-blocks/{prompt_block_id}/invalidate-cache.
         """
         return await self._core.execute_raw(
-            OPERATION_476,
+            OPERATION_481,
             (prompt_block_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1127,7 +1127,7 @@ class AsyncPromptBlocksWithRawResponse:
         Call POST /api/v1/prompt-blocks/{prompt_block_id}/preview.
         """
         return await self._core.execute_raw(
-            OPERATION_477,
+            OPERATION_482,
             (prompt_block_id,),
             body=body,
             media_type=media_type,
@@ -1147,7 +1147,7 @@ class AsyncPromptBlocksWithRawResponse:
         Call POST /api/v1/prompt-blocks/{prompt_block_id}/revert.
         """
         return await self._core.execute_raw(
-            OPERATION_478,
+            OPERATION_483,
             (prompt_block_id, expected_revision),
             options=options,
             response_media_type=response_media_type,
@@ -1167,7 +1167,7 @@ class AsyncPromptBlocksWithRawResponse:
         Call GET /api/v1/prompt-blocks/{prompt_block_id}/versions.
         """
         return await self._core.execute_raw(
-            OPERATION_479,
+            OPERATION_484,
             (prompt_block_id, owner_agent_id, before_revision, limit),
             options=options,
             response_media_type=response_media_type,
@@ -1186,7 +1186,7 @@ class AsyncPromptBlocksWithRawResponse:
         Call GET /api/v1/prompt-blocks/{prompt_block_id}/versions/{revision}.
         """
         return await self._core.execute_raw(
-            OPERATION_480,
+            OPERATION_485,
             (prompt_block_id, revision, owner_agent_id),
             options=options,
             response_media_type=response_media_type,
@@ -1205,7 +1205,7 @@ class AsyncPromptBlocksWithRawResponse:
         Call GET /api/v1/prompt-blocks/{prompt_block_id}/versions/{revision}/comparison.
         """
         return await self._core.execute_raw(
-            OPERATION_481,
+            OPERATION_486,
             (prompt_block_id, revision, owner_agent_id),
             options=options,
             response_media_type=response_media_type,
@@ -1226,7 +1226,7 @@ class AsyncPromptBlocksWithRawResponse:
         Call POST /api/v1/prompt-blocks/{prompt_block_id}/versions/{revision}/restore.
         """
         return await self._core.execute_raw(
-            OPERATION_482,
+            OPERATION_487,
             (prompt_block_id, revision, owner_agent_id),
             body=body,
             media_type=media_type,
@@ -1349,7 +1349,7 @@ class AsyncPromptBlocksWithStreamingResponse:
         Call GET /api/v1/prompt-blocks.
         """
         return self._core.stream(
-            OPERATION_469,
+            OPERATION_474,
             (limit,),
             options=options,
             response_media_type=response_media_type,
@@ -1367,7 +1367,7 @@ class AsyncPromptBlocksWithStreamingResponse:
         Call POST /api/v1/prompt-blocks.
         """
         return self._core.stream(
-            OPERATION_470,
+            OPERATION_475,
             (),
             body=body,
             media_type=media_type,
@@ -1387,7 +1387,7 @@ class AsyncPromptBlocksWithStreamingResponse:
         Call DELETE /api/v1/prompt-blocks/{prompt_block_id}.
         """
         return self._core.stream(
-            OPERATION_471,
+            OPERATION_476,
             (prompt_block_id, expected_revision, owner_agent_id),
             options=options,
         )
@@ -1404,7 +1404,7 @@ class AsyncPromptBlocksWithStreamingResponse:
         Call GET /api/v1/prompt-blocks/{prompt_block_id}.
         """
         return self._core.stream(
-            OPERATION_472,
+            OPERATION_477,
             (prompt_block_id, owner_agent_id),
             options=options,
             response_media_type=response_media_type,
@@ -1423,7 +1423,7 @@ class AsyncPromptBlocksWithStreamingResponse:
         Call PATCH /api/v1/prompt-blocks/{prompt_block_id}.
         """
         return self._core.stream(
-            OPERATION_473,
+            OPERATION_478,
             (prompt_block_id,),
             body=body,
             media_type=media_type,
@@ -1443,7 +1443,7 @@ class AsyncPromptBlocksWithStreamingResponse:
         Call GET /api/v1/prompt-blocks/{prompt_block_id}/export.
         """
         return self._core.stream(
-            OPERATION_474,
+            OPERATION_479,
             (prompt_block_id, owner_agent_id),
             options=options,
             response_media_type=response_media_type,
@@ -1461,7 +1461,7 @@ class AsyncPromptBlocksWithStreamingResponse:
         Call GET /api/v1/prompt-blocks/{prompt_block_id}/impact.
         """
         return self._core.stream(
-            OPERATION_475,
+            OPERATION_480,
             (prompt_block_id, owner_agent_id),
             options=options,
             response_media_type=response_media_type,
@@ -1478,7 +1478,7 @@ class AsyncPromptBlocksWithStreamingResponse:
         Call POST /api/v1/prompt-blocks/{prompt_block_id}/invalidate-cache.
         """
         return self._core.stream(
-            OPERATION_476,
+            OPERATION_481,
             (prompt_block_id,),
             options=options,
             response_media_type=response_media_type,
@@ -1497,7 +1497,7 @@ class AsyncPromptBlocksWithStreamingResponse:
         Call POST /api/v1/prompt-blocks/{prompt_block_id}/preview.
         """
         return self._core.stream(
-            OPERATION_477,
+            OPERATION_482,
             (prompt_block_id,),
             body=body,
             media_type=media_type,
@@ -1517,7 +1517,7 @@ class AsyncPromptBlocksWithStreamingResponse:
         Call POST /api/v1/prompt-blocks/{prompt_block_id}/revert.
         """
         return self._core.stream(
-            OPERATION_478,
+            OPERATION_483,
             (prompt_block_id, expected_revision),
             options=options,
             response_media_type=response_media_type,
@@ -1537,7 +1537,7 @@ class AsyncPromptBlocksWithStreamingResponse:
         Call GET /api/v1/prompt-blocks/{prompt_block_id}/versions.
         """
         return self._core.stream(
-            OPERATION_479,
+            OPERATION_484,
             (prompt_block_id, owner_agent_id, before_revision, limit),
             options=options,
             response_media_type=response_media_type,
@@ -1556,7 +1556,7 @@ class AsyncPromptBlocksWithStreamingResponse:
         Call GET /api/v1/prompt-blocks/{prompt_block_id}/versions/{revision}.
         """
         return self._core.stream(
-            OPERATION_480,
+            OPERATION_485,
             (prompt_block_id, revision, owner_agent_id),
             options=options,
             response_media_type=response_media_type,
@@ -1575,7 +1575,7 @@ class AsyncPromptBlocksWithStreamingResponse:
         Call GET /api/v1/prompt-blocks/{prompt_block_id}/versions/{revision}/comparison.
         """
         return self._core.stream(
-            OPERATION_481,
+            OPERATION_486,
             (prompt_block_id, revision, owner_agent_id),
             options=options,
             response_media_type=response_media_type,
@@ -1596,7 +1596,7 @@ class AsyncPromptBlocksWithStreamingResponse:
         Call POST /api/v1/prompt-blocks/{prompt_block_id}/versions/{revision}/restore.
         """
         return self._core.stream(
-            OPERATION_482,
+            OPERATION_487,
             (prompt_block_id, revision, owner_agent_id),
             body=body,
             media_type=media_type,

@@ -48,6 +48,7 @@ from agentflow_core.app.endpoints.connections import (
 )
 from agentflow_core.app.endpoints.conversation_topics import router as conversation_topics_router
 from agentflow_core.app.endpoints.conversations import router as conversations_router
+from agentflow_core.app.endpoints.decision_requests import router as decision_requests_router
 from agentflow_core.app.endpoints.delegation_events import router as delegation_events_router
 from agentflow_core.app.endpoints.document_viewer import router as document_viewer_router
 from agentflow_core.app.endpoints.evals import router as evals_router
@@ -152,6 +153,7 @@ V1_ROUTERS = (
     knowledge_bases_catalog_router,
     knowledge_bases_router,
     llm_router,
+    decision_requests_router,
     decisions_router,
     manifests_router,
     agent_context_router,

@@ -8,6 +8,7 @@ API therefore shows up in the next run without anyone editing a list.
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 import json
+import os
 from pathlib import Path
 import re
 from typing import Any
@@ -91,6 +92,9 @@ async def discover_fixtures(client: httpx.AsyncClient, *, agent_name: str, tenan
         "guardrail_id": _first(await get("/api/v1/guardrails"), "id"),
         "mention_type_id": _first(await get("/api/v1/mention-types"), "id"),
     }
+    if os.getenv("DECISION_INBOX_ENABLED") == "true":
+        decisions = (await get("/api/v1/decision-requests?limit=1"))["decisions"]
+        candidates["decision_id"] = _first(decisions, "id")
     runs = (await get("/api/v1/evals/runs?limit=1"))["runs"]
     if runs:
         candidates["run_id"] = runs[0]["id"]

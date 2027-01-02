@@ -14,17 +14,17 @@ from agentflow.generated import models
 from pydantic import AwareDatetime
 
 from ..._operations import (
-    OPERATION_553,
-    OPERATION_554,
-    OPERATION_555,
-    OPERATION_556,
-    OPERATION_557,
     OPERATION_558,
     OPERATION_559,
     OPERATION_560,
     OPERATION_561,
     OPERATION_562,
     OPERATION_563,
+    OPERATION_564,
+    OPERATION_565,
+    OPERATION_566,
+    OPERATION_567,
+    OPERATION_568,
 )
 from ..._runtime.client.client import ClientCore
 from ...options import UNSET, RequestOptions
@@ -78,7 +78,7 @@ class WikiResource:
         Call GET /api/v1/wiki/citation.
         """
         return self._core.execute(
-            OPERATION_553,
+            OPERATION_558,
             (source,),
             options=options,
             response_media_type=response_media_type,
@@ -96,7 +96,7 @@ class WikiResource:
         Call DELETE /api/v1/wiki/page.
         """
         return self._core.execute(
-            OPERATION_554,
+            OPERATION_559,
             (path, expected_updated_at, scope),
             options=options,
         ).data
@@ -113,7 +113,7 @@ class WikiResource:
         Call GET /api/v1/wiki/page.
         """
         return self._core.execute(
-            OPERATION_555,
+            OPERATION_560,
             (path, scope),
             options=options,
             response_media_type=response_media_type,
@@ -132,7 +132,7 @@ class WikiResource:
         Call PUT /api/v1/wiki/page.
         """
         return self._core.execute(
-            OPERATION_556,
+            OPERATION_561,
             (scope,),
             body=body,
             media_type=media_type,
@@ -153,7 +153,7 @@ class WikiResource:
         Call POST /api/v1/wiki/page/move.
         """
         return self._core.execute(
-            OPERATION_557,
+            OPERATION_562,
             (scope,),
             body=body,
             media_type=media_type,
@@ -175,7 +175,7 @@ class WikiResource:
         Call GET /api/v1/wiki/page/versions.
         """
         return self._core.execute(
-            OPERATION_558,
+            OPERATION_563,
             (path, cursor, limit, scope),
             options=options,
             response_media_type=response_media_type,
@@ -197,7 +197,7 @@ class WikiResource:
         Call GET /api/v1/wiki/search.
         """
         return self._core.execute(
-            OPERATION_559,
+            OPERATION_564,
             (query, directory, cursor, limit, mode, scope),
             options=options,
             response_media_type=response_media_type,
@@ -216,7 +216,7 @@ class WikiResource:
         Call GET /api/v1/wiki/trash.
         """
         return self._core.execute(
-            OPERATION_560,
+            OPERATION_565,
             (cursor, limit, scope),
             options=options,
             response_media_type=response_media_type,
@@ -236,7 +236,7 @@ class WikiResource:
         Call GET /api/v1/wiki/tree.
         """
         return self._core.execute(
-            OPERATION_561,
+            OPERATION_566,
             (directory, cursor, limit, scope),
             options=options,
             response_media_type=response_media_type,
@@ -254,7 +254,7 @@ class WikiResource:
         Call GET /api/v1/wiki/versions/{version_id}.
         """
         return self._core.execute(
-            OPERATION_562,
+            OPERATION_567,
             (version_id, scope),
             options=options,
             response_media_type=response_media_type,
@@ -276,7 +276,7 @@ class WikiResource:
         Call POST /api/v1/wiki/versions/{version_id}/restore.
         """
         return self._core.execute(
-            OPERATION_563,
+            OPERATION_568,
             (version_id, scope),
             body=body,
             media_type=media_type,
@@ -304,7 +304,7 @@ class WikiWithResponse:
         Call GET /api/v1/wiki/citation.
         """
         return self._core.execute(
-            OPERATION_553,
+            OPERATION_558,
             (source,),
             options=options,
             response_media_type=response_media_type,
@@ -322,7 +322,7 @@ class WikiWithResponse:
         Call DELETE /api/v1/wiki/page.
         """
         return self._core.execute(
-            OPERATION_554,
+            OPERATION_559,
             (path, expected_updated_at, scope),
             options=options,
         )
@@ -339,7 +339,7 @@ class WikiWithResponse:
         Call GET /api/v1/wiki/page.
         """
         return self._core.execute(
-            OPERATION_555,
+            OPERATION_560,
             (path, scope),
             options=options,
             response_media_type=response_media_type,
@@ -358,7 +358,7 @@ class WikiWithResponse:
         Call PUT /api/v1/wiki/page.
         """
         return self._core.execute(
-            OPERATION_556,
+            OPERATION_561,
             (scope,),
             body=body,
             media_type=media_type,
@@ -379,7 +379,7 @@ class WikiWithResponse:
         Call POST /api/v1/wiki/page/move.
         """
         return self._core.execute(
-            OPERATION_557,
+            OPERATION_562,
             (scope,),
             body=body,
             media_type=media_type,
@@ -401,7 +401,7 @@ class WikiWithResponse:
         Call GET /api/v1/wiki/page/versions.
         """
         return self._core.execute(
-            OPERATION_558,
+            OPERATION_563,
             (path, cursor, limit, scope),
             options=options,
             response_media_type=response_media_type,
@@ -423,7 +423,7 @@ class WikiWithResponse:
         Call GET /api/v1/wiki/search.
         """
         return self._core.execute(
-            OPERATION_559,
+            OPERATION_564,
             (query, directory, cursor, limit, mode, scope),
             options=options,
             response_media_type=response_media_type,
@@ -442,7 +442,7 @@ class WikiWithResponse:
         Call GET /api/v1/wiki/trash.
         """
         return self._core.execute(
-            OPERATION_560,
+            OPERATION_565,
             (cursor, limit, scope),
             options=options,
             response_media_type=response_media_type,
@@ -462,7 +462,7 @@ class WikiWithResponse:
         Call GET /api/v1/wiki/tree.
         """
         return self._core.execute(
-            OPERATION_561,
+            OPERATION_566,
             (directory, cursor, limit, scope),
             options=options,
             response_media_type=response_media_type,
@@ -480,7 +480,7 @@ class WikiWithResponse:
         Call GET /api/v1/wiki/versions/{version_id}.
         """
         return self._core.execute(
-            OPERATION_562,
+            OPERATION_567,
             (version_id, scope),
             options=options,
             response_media_type=response_media_type,
@@ -504,7 +504,7 @@ class WikiWithResponse:
         Call POST /api/v1/wiki/versions/{version_id}/restore.
         """
         return self._core.execute(
-            OPERATION_563,
+            OPERATION_568,
             (version_id, scope),
             body=body,
             media_type=media_type,
@@ -532,7 +532,7 @@ class WikiWithRawResponse:
         Call GET /api/v1/wiki/citation.
         """
         return self._core.execute_raw(
-            OPERATION_553,
+            OPERATION_558,
             (source,),
             options=options,
             response_media_type=response_media_type,
@@ -550,7 +550,7 @@ class WikiWithRawResponse:
         Call DELETE /api/v1/wiki/page.
         """
         return self._core.execute_raw(
-            OPERATION_554,
+            OPERATION_559,
             (path, expected_updated_at, scope),
             options=options,
         )
@@ -567,7 +567,7 @@ class WikiWithRawResponse:
         Call GET /api/v1/wiki/page.
         """
         return self._core.execute_raw(
-            OPERATION_555,
+            OPERATION_560,
             (path, scope),
             options=options,
             response_media_type=response_media_type,
@@ -586,7 +586,7 @@ class WikiWithRawResponse:
         Call PUT /api/v1/wiki/page.
         """
         return self._core.execute_raw(
-            OPERATION_556,
+            OPERATION_561,
             (scope,),
             body=body,
             media_type=media_type,
@@ -607,7 +607,7 @@ class WikiWithRawResponse:
         Call POST /api/v1/wiki/page/move.
         """
         return self._core.execute_raw(
-            OPERATION_557,
+            OPERATION_562,
             (scope,),
             body=body,
             media_type=media_type,
@@ -629,7 +629,7 @@ class WikiWithRawResponse:
         Call GET /api/v1/wiki/page/versions.
         """
         return self._core.execute_raw(
-            OPERATION_558,
+            OPERATION_563,
             (path, cursor, limit, scope),
             options=options,
             response_media_type=response_media_type,
@@ -651,7 +651,7 @@ class WikiWithRawResponse:
         Call GET /api/v1/wiki/search.
         """
         return self._core.execute_raw(
-            OPERATION_559,
+            OPERATION_564,
             (query, directory, cursor, limit, mode, scope),
             options=options,
             response_media_type=response_media_type,
@@ -670,7 +670,7 @@ class WikiWithRawResponse:
         Call GET /api/v1/wiki/trash.
         """
         return self._core.execute_raw(
-            OPERATION_560,
+            OPERATION_565,
             (cursor, limit, scope),
             options=options,
             response_media_type=response_media_type,
@@ -690,7 +690,7 @@ class WikiWithRawResponse:
         Call GET /api/v1/wiki/tree.
         """
         return self._core.execute_raw(
-            OPERATION_561,
+            OPERATION_566,
             (directory, cursor, limit, scope),
             options=options,
             response_media_type=response_media_type,
@@ -708,7 +708,7 @@ class WikiWithRawResponse:
         Call GET /api/v1/wiki/versions/{version_id}.
         """
         return self._core.execute_raw(
-            OPERATION_562,
+            OPERATION_567,
             (version_id, scope),
             options=options,
             response_media_type=response_media_type,
@@ -730,7 +730,7 @@ class WikiWithRawResponse:
         Call POST /api/v1/wiki/versions/{version_id}/restore.
         """
         return self._core.execute_raw(
-            OPERATION_563,
+            OPERATION_568,
             (version_id, scope),
             body=body,
             media_type=media_type,
@@ -758,7 +758,7 @@ class WikiWithStreamingResponse:
         Call GET /api/v1/wiki/citation.
         """
         return self._core.stream(
-            OPERATION_553,
+            OPERATION_558,
             (source,),
             options=options,
             response_media_type=response_media_type,
@@ -776,7 +776,7 @@ class WikiWithStreamingResponse:
         Call DELETE /api/v1/wiki/page.
         """
         return self._core.stream(
-            OPERATION_554,
+            OPERATION_559,
             (path, expected_updated_at, scope),
             options=options,
         )
@@ -793,7 +793,7 @@ class WikiWithStreamingResponse:
         Call GET /api/v1/wiki/page.
         """
         return self._core.stream(
-            OPERATION_555,
+            OPERATION_560,
             (path, scope),
             options=options,
             response_media_type=response_media_type,
@@ -812,7 +812,7 @@ class WikiWithStreamingResponse:
         Call PUT /api/v1/wiki/page.
         """
         return self._core.stream(
-            OPERATION_556,
+            OPERATION_561,
             (scope,),
             body=body,
             media_type=media_type,
@@ -833,7 +833,7 @@ class WikiWithStreamingResponse:
         Call POST /api/v1/wiki/page/move.
         """
         return self._core.stream(
-            OPERATION_557,
+            OPERATION_562,
             (scope,),
             body=body,
             media_type=media_type,
@@ -855,7 +855,7 @@ class WikiWithStreamingResponse:
         Call GET /api/v1/wiki/page/versions.
         """
         return self._core.stream(
-            OPERATION_558,
+            OPERATION_563,
             (path, cursor, limit, scope),
             options=options,
             response_media_type=response_media_type,
@@ -877,7 +877,7 @@ class WikiWithStreamingResponse:
         Call GET /api/v1/wiki/search.
         """
         return self._core.stream(
-            OPERATION_559,
+            OPERATION_564,
             (query, directory, cursor, limit, mode, scope),
             options=options,
             response_media_type=response_media_type,
@@ -896,7 +896,7 @@ class WikiWithStreamingResponse:
         Call GET /api/v1/wiki/trash.
         """
         return self._core.stream(
-            OPERATION_560,
+            OPERATION_565,
             (cursor, limit, scope),
             options=options,
             response_media_type=response_media_type,
@@ -916,7 +916,7 @@ class WikiWithStreamingResponse:
         Call GET /api/v1/wiki/tree.
         """
         return self._core.stream(
-            OPERATION_561,
+            OPERATION_566,
             (directory, cursor, limit, scope),
             options=options,
             response_media_type=response_media_type,
@@ -934,7 +934,7 @@ class WikiWithStreamingResponse:
         Call GET /api/v1/wiki/versions/{version_id}.
         """
         return self._core.stream(
-            OPERATION_562,
+            OPERATION_567,
             (version_id, scope),
             options=options,
             response_media_type=response_media_type,
@@ -956,7 +956,7 @@ class WikiWithStreamingResponse:
         Call POST /api/v1/wiki/versions/{version_id}/restore.
         """
         return self._core.stream(
-            OPERATION_563,
+            OPERATION_568,
             (version_id, scope),
             body=body,
             media_type=media_type,
