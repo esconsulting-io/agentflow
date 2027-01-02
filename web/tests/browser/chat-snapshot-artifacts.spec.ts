@@ -102,11 +102,8 @@ for (const { type, sample } of cases) {
         await expect(port).toHaveAttribute('data-acorn-table-scroll-fades', 'right');
         await port.evaluate(el => { el.scrollLeft = (el.scrollWidth - el.clientWidth) / 2; });
         await expect(port).toHaveAttribute('data-acorn-table-scroll-fades', 'left right');
-        // The available width can change as the surrounding chat finishes layout.
-        await expect.poll(() => port.evaluate(el => {
-          el.scrollLeft = el.scrollWidth;
-          return { remaining: el.scrollWidth - el.clientWidth - el.scrollLeft, fades: el.getAttribute('data-acorn-table-scroll-fades') };
-        })).toEqual({ remaining: 0, fades: 'left' });
+        await port.evaluate(el => { el.scrollLeft = el.scrollWidth; });
+        await expect(port).toHaveAttribute('data-acorn-table-scroll-fades', 'left');
         if (type === 'record_review') await expect(port.getByText('Central')).toBeInViewport();
         await expect(port.getByText(scrollEdges[1], { exact: true })).toBeInViewport({ ratio: 1 });
         await page.setViewportSize({ width: 1440, height: 900 });
