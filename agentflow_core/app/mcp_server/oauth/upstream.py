@@ -20,7 +20,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-import re
 from typing import Final
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
@@ -60,7 +59,19 @@ _AUTH0_SIGN_IN_AGAIN_ERRORS: Final = frozenset({"invalid_grant", "unauthorized_c
 # The longest name a principal may have (``BudgetSubject.display_name``).
 _MAX_NAME_LENGTH: Final = 255
 
-_OAUTH_ERROR_CODE: Final = re.compile(r"[a-z_]{1,64}")
+# A provider may echo even an opaque credential in `error`. Only log recognized protocol errors.
+_TOKEN_ERRORS: Final = (
+    _SIGN_IN_AGAIN_ERRORS
+    | _AUTH0_SIGN_IN_AGAIN_ERRORS
+    | {
+        "invalid_request",
+        "invalid_client",
+        "unsupported_grant_type",
+        "invalid_scope",
+        "server_error",
+        "temporarily_unavailable",
+    }
+)
 
 _SIGN_IN_UNAVAILABLE: Final = "Sign-in is temporarily unavailable. Please try again."
 
@@ -227,7 +238,7 @@ def _oauth_error_code(response: httpx.Response) -> str:
     except ValueError:
         return ""
     error = body.get("error") if isinstance(body, dict) else None
-    return error if isinstance(error, str) and _OAUTH_ERROR_CODE.fullmatch(error) else ""
+    return error if isinstance(error, str) and error in _TOKEN_ERRORS else ""
 
 
 async def refresh_upstream_tokens(config: OAuthServerConfig, refresh_token: str) -> UpstreamTokens:
