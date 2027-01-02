@@ -373,9 +373,14 @@ EOF
       AGENT_MCP_OIDC_CLIENT_SECRET=stack-fake-login
       AGENT_MCP_TOKEN_SECRET="$(openssl rand -hex 32)"
       AGENT_MCP_ALLOWED_REDIRECT_URIS=https://www.cursor.com/agents/mcp/oauth/callback
-      AGENT_MCP_ACCESS_TOKEN_TTL_SECONDS=15
       DECISION_INBOX_ENABLED=true
     )
+    if [[ "${E2E_INBOX_FULL_TTL:-}" == true ]]; then
+      echo "E2E_INBOX_EXPECTED_TTL=900" >>"$STATE_DIR/env"
+    else
+      inbox_env+=(AGENT_MCP_ACCESS_TOKEN_TTL_SECONDS=15)
+      echo "E2E_INBOX_EXPECTED_TTL=15" >>"$STATE_DIR/env"
+    fi
   fi
   start worker E2E_WORKER env "${core_env[@]}" "${inbox_env[@]}" WORKER_MODE=worker "${APP_CMD[@]}"
   if [[ -n "${E2E_NORTHWIND_API_FD:-}" ]]; then

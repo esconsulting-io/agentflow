@@ -241,6 +241,7 @@ def test_card_and_rest_share_the_inbox_after_access_token_expiry(worker_url: str
         assert f'resource_metadata="{worker_url}{metadata}"' in challenge.headers["WWW-Authenticate"]
         assert browser.get(metadata).json()["resource"] == resource
         tokens, exchange = _connect(browser, subject, resource)
+        assert tokens["expires_in"] == int(os.environ["E2E_INBOX_EXPECTED_TTL"])
         expires_by = time.monotonic() + tokens["expires_in"]
         token = tokens["access_token"]
         initialized = _result(
@@ -308,7 +309,7 @@ def test_card_and_rest_share_the_inbox_after_access_token_expiry(worker_url: str
         refreshed = call("refresh_card", {}, key=refreshed["_meta"]["inbox"]["refresh"])
         assert refreshed["structuredContent"]["decisions"] == []
 
-        # Shortened on this stack. Observe a real expiry at the HTTP boundary before using the refresh grant.
+        # Observe a real expiry at the HTTP boundary before using the refresh grant.
         time.sleep(max(0, expires_by - time.monotonic()))
         assert _rpc(browser, token, RESOURCE).status_code == 401
         renewed = browser.post(

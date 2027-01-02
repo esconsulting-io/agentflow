@@ -26,6 +26,8 @@ The regular API keeps the default flags. Both use the same tenant, so a schedule
 can be answered on the other. The fake internet hosts the upstream login and rotates its refresh tokens.
 The MCP access token lasts 15 seconds here so the test can observe expiry. Run
 `scripts/stack_e2e.sh test tests/stack_e2e/test_decision_inbox.py` for this part of `stack-control`.
+To exercise the production default, allow 15 minutes and run
+`E2E_INBOX_FULL_TTL=true scripts/stack_e2e.sh test tests/stack_e2e/test_decision_inbox.py -k access_token_expiry --timeout=1100`.
 
 ## The lanes and what each one proves
 

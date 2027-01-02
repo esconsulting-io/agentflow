@@ -53,8 +53,10 @@ decision has already closed. Read the outcome before taking further action.
 
 ## Diagnose “0 tools”
 
-- Check the URL and sign-in first. A request without a bearer token to `/mcp/inbox` should return 401 with
-  a `WWW-Authenticate` challenge. Check that the proxy forwards the authorization header and the challenge.
+- Check the URL and sign-in first. A POST to `/mcp/inbox` without a bearer token or an `Origin` header should
+  return 401 with a `WWW-Authenticate` challenge. A browser origin outside `AGENT_MCP_ALLOWED_ORIGINS`
+  receives 403 before authentication. The list defaults to empty. Allow only trusted browser origins.
+  Check that the proxy forwards the authorization header and the challenge.
   Check that `/.well-known/oauth-protected-resource/mcp/inbox` names the exact public resource and
   `/.well-known/oauth-authorization-server` reports the expected issuer. A 404 suggests a missing route,
   wrong deployment or disabled flag.
