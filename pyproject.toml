@@ -246,6 +246,7 @@ include = [
 "share/agentflow/web/patches" = ["web/patches/@openpresentation__opf-pptx@0.40.0.patch"]
 
 [tool.setuptools.package-data]
+"agentflow_core.app.mcp_server.inbox" = ["card.html"]
 "agentflow_core.extensions.scaffold" = ["templates/*.j2"]
 config = ["uvicorn_logging.json"]
 "agentflow_core.config" = ["*.json", "*.yaml"]
