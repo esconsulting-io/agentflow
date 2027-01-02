@@ -73,7 +73,8 @@ def _answer(user_text: str, *, structured: bool) -> str:
 def _log(api: str, model: str, user_text: str, answer: str, **extra: Any) -> None:
     entry = {"api": api, "model": model, "text": user_text[-200:], "answer": answer, **extra}
     seen.append(entry)
-    print(json.dumps(entry), flush=True)
+    # Keep assertions available through requests_seen without writing question or answer text to CI logs.
+    print(json.dumps({"api": api, "model": model}), flush=True)
 
 
 # --------------------------------------------------------------------------- OpenAI Responses
