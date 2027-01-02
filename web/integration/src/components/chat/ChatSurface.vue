@@ -67,7 +67,9 @@ function mountLive(
   state: ChatWorkspaceState, request: (intent: ChatWorkspaceRequest) => void,
   options: { artifactSplit?: SplitLayoutElement; presentation?: 'workspace' | 'inbox'; select?: (state: ChatWorkspaceState) => ChatWorkspaceConversation },
 ) {
-  const view = mountChatScreen(root.value!, state, request, options);
+  const view = mountChatScreen(root.value!, state, request, {
+    artifactSplit: options.artifactSplit, select: options.select, inbox: options.presentation === 'inbox',
+  });
   panel.value = view.panel;
   const syncSlots = () => {
     actions.value = view.slots?.actions;
