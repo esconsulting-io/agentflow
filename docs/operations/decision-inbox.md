@@ -6,7 +6,9 @@ The [user guide](../concepts/decision-inbox.mdx) covers answering and asking.
 ## Before enabling
 
 1. Apply tenant migrations through `0522_decision_requests` or later. Confirm all web and worker replicas run a
-   release with inbox support. Leave `DECISION_INBOX_ENABLED=false` during a rolling upgrade.
+   release with inbox support. Leave `DECISION_INBOX_ENABLED=false` during a rolling upgrade. Upgrade clients
+   that strictly validate the connected apps list, including the Python SDK. An inbox entry has
+   `resource_kind="inbox"` and a null `agent_id`. Existing agent entries keep their original shape.
 2. Check the effective environment, including overrides. Use an unpartitioned installation with default runtime
    auth, scope resolver and scope directory providers. Keep the scope guard in place. Use an authenticated
    HTTPS origin with development sign-in bypass disabled. Never publish the local test stack.
