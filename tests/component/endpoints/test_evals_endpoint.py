@@ -541,7 +541,6 @@ def test_eval_question_set_list_paginates_shared_defaults_before_private_sets(mo
                     turns=[QuestionTurn(question=f"Question {index}", expected_answer=f"Answer {index}")]
                 ),
             ),
-            excluded_scenario_count=0,
         )
         for index in range(1, 3)
     ]

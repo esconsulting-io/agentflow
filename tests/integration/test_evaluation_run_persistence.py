@@ -3672,7 +3672,12 @@ async def test_evaluations_are_shared_by_every_user_of_the_tenant(
                     json={
                         "name": f"Sharing {uuid4().hex}",
                         "eval_environment": eval_environment,
-                        "questions": [{"turns": [{"question": question, "expected_answer": expected}]}],
+                        "questions": [
+                            {
+                                "tool_effects_mode": "live",
+                                "turns": [{"question": question, "expected_answer": expected}],
+                            }
+                        ],
                     },
                 )
                 assert response.status_code == 201, response.text
@@ -4480,7 +4485,9 @@ async def test_run_detail_reports_each_attempts_own_cost_time_tokens_and_tool_ca
             "/api/v1/evals/question-sets",
             json={
                 "name": f"Attempt metrics {uuid4().hex}",
-                "questions": [{"turns": [{"question": _SEARCH_QUESTION, "expected_answer": "ready"}]}],
+                "questions": [
+                    {"tool_effects_mode": "live", "turns": [{"question": _SEARCH_QUESTION, "expected_answer": "ready"}]}
+                ],
             },
         )
         assert question_set.status_code == 201, question_set.text

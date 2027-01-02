@@ -93,12 +93,13 @@ function integer(value: unknown) {
 function unique(ids: string[]) { if (new Set(ids).size !== ids.length) invalid(); }
 function status(value: unknown) { if (!runStatuses.some(status => status === value)) invalid(); }
 
-function verifyCase(value: unknown) {
+function verifyCase(value: unknown, incomplete = false) {
   const item = record(value), turns = list(item.turns);
   if (item.tool_effects_mode != null && item.tool_effects_mode !== "isolated" && item.tool_effects_mode !== "live") invalid();
   if (!turns.length) invalid();
   for (const turn of turns.map(record)) {
-    text(turn.question); text(turn.expected_answer);
+    text(turn.question);
+    if (!incomplete || turn.expected_answer !== "") text(turn.expected_answer);
     for (const key of ["required_tool_calls", "forbidden_tool_calls"]) if (turn[key] !== undefined) list(turn[key]).map(text);
   }
   if (item.tool_mocks !== undefined) list(item.tool_mocks).map(record).forEach(mock => {
@@ -119,7 +120,13 @@ function parseSet(value: unknown, id?: string) {
   if (set.source === "user") text(set.owner_user_id);
   else if (set.source !== "packaged" || set.owner_user_id !== null) invalid();
   const questions = list(set.questions).map(record);
-  questions.forEach(verifyCase);
+  questions.forEach(item => verifyCase(item));
+  if (set.incomplete_questions !== undefined) {
+    for (const item of list(set.incomplete_questions)) {
+      if (set.source !== "packaged") invalid();
+      verifyCase(item, true);
+    }
+  }
   const parsed = value as QuestionSet;
   if (set.question_item_ids == null) return parsed;
   const ids = list(set.question_item_ids).map(text);

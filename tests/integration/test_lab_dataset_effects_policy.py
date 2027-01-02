@@ -40,7 +40,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 @pytest.mark.parametrize(
     ("recorded_mode", "mocked"),
     [("isolated", False), ("isolated", True), ("live", False), (None, False)],
-    ids=["isolated", "isolated-fixture", "explicit-live", "historical-live"],
+    ids=["isolated", "isolated-fixture", "explicit-live", "unspecified-defaults-to-isolated"],
 )
 async def test_lab_source_policy_survives_legacy_edit_frozen_run_and_candidate_retry(
     bootstrapped_tenant, monkeypatch, isolate_tool_registry, recorded_mode, mocked
@@ -102,7 +102,7 @@ async def test_lab_source_policy_survives_legacy_edit_frozen_run_and_candidate_r
             if any(message.get("role") == "tool" for message in messages):
                 return "Probe finished.", None
             available = {entry["function"]["name"] for entry in tools}
-            if recorded_mode == "isolated" and not mocked:
+            if recorded_mode != "live" and not mocked:
                 assert tool.name not in available
                 return "Probe finished.", None
             assert tool.name in available
@@ -260,10 +260,8 @@ async def test_lab_source_policy_survives_legacy_edit_frozen_run_and_candidate_r
         )
         assert edited.status_code == 200, edited.text
         result = await finish(client, run_id)
-        assert len(effects) == (0 if recorded_mode == "isolated" else 1), (
-            "Product replay changed the source effects policy"
-        )
-        assert result["questions"][0].get("tool_effects_mode") == recorded_mode
+        assert len(effects) == (0 if recorded_mode != "live" else 1), "Product replay changed the source effects policy"
+        assert result["questions"][0].get("tool_effects_mode") == (recorded_mode or "isolated")
         attempt = result["questions"][0]["candidate_attempts"][0]
         retried = await client.post(
             f"/api/v1/evals/runs/{run_id}/candidate-attempts/{attempt['id']}/rerun",
@@ -271,7 +269,7 @@ async def test_lab_source_policy_survives_legacy_edit_frozen_run_and_candidate_r
         )
         assert retried.status_code == 202, retried.text
         await finish(client, run_id)
-        assert len(effects) == (0 if recorded_mode == "isolated" else 2)
+        assert len(effects) == (0 if recorded_mode != "live" else 2)
 
 
 async def test_populated_effects_upgrade_keeps_unknown_history_and_refuses_policy_loss(processing_tenant):

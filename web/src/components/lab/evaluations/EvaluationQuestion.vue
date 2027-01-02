@@ -9,7 +9,7 @@ import { AcornText } from "../../AcornTypography";
 
 const props = defineProps<{
   response?: { run: Run; repository: EvaluationsRepository; attempt: Attempt };
-  question: Pick<CaseInput, "turns" | "eval_environment" | "tool_mocks">;
+  question: Pick<CaseInput, "turns" | "tool_mocks">;
 }>();
 const emit = defineEmits<{ complete: [ready: boolean] }>();
 const replies = ref<string[]>([]);
@@ -71,7 +71,6 @@ watch(() => props.response?.attempt.id, async (_, _old, cleanup) => {
           <AcornText v-if="turn.required_tool_calls?.length" size="sm" tone="secondary"><p>Required tools {{ turn.required_tool_calls.join(', ') }}</p></AcornText>
           <AcornText v-if="turn.forbidden_tool_calls?.length" size="sm" tone="secondary"><p>Forbidden tools {{ turn.forbidden_tool_calls.join(', ') }}</p></AcornText>
           <template v-if="!index">
-            <AcornText v-if="question.eval_environment" size="sm" tone="secondary"><p>Recorded environment {{ question.eval_environment }}</p></AcornText>
             <AcornText v-if="question.tool_mocks?.length" size="sm" tone="secondary"><p>Recorded mocked tools {{ question.tool_mocks.map(mock => mock.tool_name).join(', ') }}</p></AcornText>
           </template>
         </AcornStack>

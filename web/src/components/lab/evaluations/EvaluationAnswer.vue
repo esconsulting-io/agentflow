@@ -9,10 +9,11 @@ import type { MenuSelectDetail } from "@es-agentflow/acorn-ui-vue";
 import AppIcon from "../../AppIcon.vue";
 import { AcornText } from "../../AcornTypography";
 import type { Attempt, EvaluationTranscript, EvaluationsRepository, RetryKind, Run, RunQuestion } from "../../../lib/evaluations/contracts";
+import { latestAttempts } from "../../../lib/evaluations/analysis";
 import { runAttemptOutcome, attemptReason, canRetry } from "../../../lib/evaluations/state";
 import { answerStoreKey, type AnswerEntry } from "../../../lib/evaluations/answer-store";
 import { metricLabel, readable, unrecordedAnswerLabel } from "./evaluation-format";
-import { evaluationWorkspaceCompanionKey, type AnswerLayout, type EvaluationAnswerHeaderTargets, type EvaluationWorkspaceConversation } from "../../../lib/evaluations/workspace-companion";
+import { evaluationWorkspaceCompanionKey, type AnswerLayout, type EvaluationWorkspaceConversation } from "../../../lib/evaluations/workspace-companion";
 import type { RecordedChatConversation } from "../../../lib/live-chat-workspace-view";
 import EvaluationHumanReview from "./EvaluationHumanReview.vue";
 import EvaluationResponse from "./EvaluationResponse.vue";
@@ -22,12 +23,12 @@ import EvaluationQuestion from "./EvaluationQuestion.vue";
 
 const props = defineProps<{ link: (path: string) => string; run: Run; question: RunQuestion; attempt: Attempt; repository: EvaluationsRepository; label: string;
   admin: boolean; busy: boolean; outsideFilters: boolean;
-  layout?: AnswerLayout; headerTargets?: EvaluationAnswerHeaderTargets }>();
+  layout?: AnswerLayout }>();
 const emit = defineEmits<{ retry: [kind: RetryKind, id: string] }>();
 const workspace = inject(evaluationWorkspaceCompanionKey);
 if (!workspace) throw new Error("An evaluation answer requires an evaluation workspace layout.");
 const { conversation, conversationTarget, conversationActions, answerHeader } = workspace;
-const header = computed(() => props.headerTargets ?? answerHeader.value);
+
 type RerunAction = { value: string; label: string; kind: RetryKind; id: string };
 const reviewingConversations = computed(() => props.layout === "review-conversations");
 const transcript = ref<EvaluationTranscript | null>(null);
@@ -145,9 +146,10 @@ function retryAction(kind: RetryKind, id: string, label: string): RerunAction[] 
   return [{ value: `retry-${kind}-${id}`, label, kind, id }];
 }
 const rerunActions = computed(() => [
-  ...retryAction("candidate-attempts", props.attempt.id, "Rerun candidate"),
-  ...retryAction("questions", props.question.id, "Rerun candidates for this question"),
-  ...judges.value.flatMap(judge => retryAction("judge-attempts", judge.id, "Rerun judge")),
+  ...retryAction("candidate-attempts", props.attempt.id, "This answer"),
+  ...(latestAttempts(props.question.candidate_attempts).length > 1
+    ? retryAction("questions", props.question.id, "All configurations") : []),
+  ...judges.value.flatMap(judge => retryAction("judge-attempts", judge.id, "Judge only")),
 ]);
 function rerun(event: CustomEvent<MenuSelectDetail>) {
   const action = rerunActions.value.find(item => item.value === event.detail.value);
@@ -155,7 +157,7 @@ function rerun(event: CustomEvent<MenuSelectDetail>) {
 }
 </script>
 <template>
-    <Teleport v-if="header?.actions && rerunActions.length" :to="header.actions">
+    <Teleport v-if="answerHeader?.actions && rerunActions.length" :to="answerHeader.actions">
       <AcornMenu label="Rerun" placement="bottom-end" @menu-select="rerun">
         <AcornButton variant="secondary" size="sm">
           <button type="button" data-acorn-menu-trigger>
@@ -164,14 +166,13 @@ function rerun(event: CustomEvent<MenuSelectDetail>) {
         </AcornButton>
         <div data-acorn-menu-content hidden>
           <AcornMenuItem v-for="action in rerunActions" :key="action.value" :value="action.value" :disabled="busy">
-            <AppIcon name="action.rerun" /><span>{{ action.label }}</span>
+            <span>{{ action.label }}</span>
           </AcornMenuItem>
         </div>
       </AcornMenu>
     </Teleport>
     <AcornBox ref="evidence" v-drawer-scroll-fade class="answer-evidence" :data-question-layout="layout" inset="md">
       <AcornStack>
-        <slot name="context" />
         <AcornText v-if="outsideFilters" size="sm" role="status"><p>This answer is outside the current filters.</p></AcornText>
         <AcornInformationList layout="stacked" separators="none" value-width="full">
           <dl aria-label="Answer review">

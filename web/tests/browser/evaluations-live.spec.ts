@@ -10,7 +10,7 @@ import { grantScope, grantAccessToken } from "./auth0-fixture";
 import { connect } from "./sdk-workspace-fixture";
 import { productId } from "../fixtures/sdk-agents-api";
 import { modelInfo } from "../fixtures/sdk/create";
-import type { Attempt, CandidateReport, CaseInput, Environment, Measures, Metric, QuestionSet, Run, RunInput } from "../../src/lib/evaluations/contracts";
+import type { Attempt, CandidateReport, CaseInput, Measures, Metric, QuestionSet, Run, RunInput } from "../../src/lib/evaluations/contracts";
 import { clickSettledClose } from './drawer-actions';
 
 const path = "/lab/evals", endpoint = "/api/v1/evals";
@@ -49,7 +49,6 @@ function fixture() {
   return {
     unavailable: false, failNextRunRead: false, holdRun: null as Promise<void> | null, runReads: 0, runId: summary.id, holdoutIds: [] as string[], settingsTenant: "sdk-tenant",
     sets: new Map([creator, other, builtin].map(set => [set.id, structuredClone(set)])),
-    environments: [] as Environment[],
     agentConfiguration: null as Run["agent_configuration"],
     runStatus: "completed" as Run["status"],
     runAttempts: [] as Attempt[],
@@ -94,11 +93,11 @@ async function open(context: BrowserContext, page: Page, options: { admin?: bool
           agent_configuration: wire.agentConfiguration,
           questions: [{ ...wire.runQuestion, id: "question-one", position: 0, candidate_attempts: wire.runAttempts }] });
       }
+      if (route === endpoint + "/runs/" + wire.runId + "/judge-reviews") return Response.json({ labels: [] });
       if (route === endpoint + "/runs/" + wire.runId + "/report") {
         if (wire.reportUnavailable) return Response.json({ detail: "Report unavailable" }, { status: 503 });
         return Response.json({ run_id: wire.runId, status: "completed", questions: [{ question_id: "question-one" }], candidates: wire.reportCandidates, total_cost: wire.runCost, total_execution_time: metric });
       }
-      if (route === endpoint + "/environments") return Response.json({ environments: wire.environments });
       if (route === endpoint + "/question-sets") {
         url.searchParams.set("limit", String(wire.setPageSize));
         const { json, status } = evaluationPage(url, "question_sets", [...wire.sets.values()]);
@@ -512,8 +511,7 @@ test("candidate details retain the selection and the matrix shows the recovered 
   await expect(page.getByRole("button", { name: /Candidate 1, question 1: not judged .*attempt 2/i })).toHaveCount(1);
   await leaderboard.getByRole("button", { name: "Candidate 1", exact: true }).click();
   const firstPanel = page.locator('acorn-panel[label="Candidate 1"]');
-  const overview = firstPanel.getByRole("tabpanel", { name: "Overview" });
-  const information = overview.locator('acorn-information-list[layout="stacked"] > dl[aria-label="Candidate overview"]');
+  const information = firstPanel.locator('acorn-information-list[layout="stacked"] > dl[aria-label="Candidate overview"]');
   await expect(information.locator("div").filter({ hasText: "Tokens per attempt" }).locator("dd")).toHaveText("150");
   await expect(information.getByText(/Cached 80/)).toBeVisible();
   const agent = information.locator("div").filter({ hasText: "Agent" });
@@ -535,44 +533,41 @@ test("candidate details retain the selection and the matrix shows the recovered 
   await expect(leaderboard.getByRole("row", { selected: true })).toContainText("Candidate 2");
 });
 
-test("question set detail anchors source exclusions and the current environment's tool settings", async ({ page, context }, info) => {
+test("editing incomplete packaged questions preserves their hidden environment", async ({ page, context }, info) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const wire = fixture();
   const question = "Read the wiki page projects/launch.md and briefly summarize the launch checklist.";
   const answer = "The launch checklist is to finalize release notes, run an accessibility smoke test, and publish the customer announcement.";
   Object.assign(wire.sets.get(builtin.id)!, {
+    incomplete_questions: [{ scenario_id: "greeting", eval_environment: null, turns: [{ question: "Say hello", expected_answer: "" }] }],
     excluded_scenario_count: 1, eval_environment: "Support wiki", mocked_tools: ["load_wiki"], live_tools: null,
     questions: [{ scenario_id: null, eval_environment: null, turns: [{ question, expected_answer: answer }] }],
   });
   Object.assign(wire.sets.get(creator.id)!, {
     eval_environment: "Support wiki", mocked_tools: ["load_wiki"], live_tools: ["search_tickets"],
   });
-  wire.environments.push(
-    { name: "Support wiki", mocked_tools: ["load_wiki"], live_tools: null },
-    { name: "Offline review", mocked_tools: [], live_tools: [] },
-  );
   await open(context, page, { wire });
   await page.getByRole("tab", { name: "Question sets", exact: true }).click();
   await page.getByRole("link", { name: builtin.name, exact: true }).click();
   const questions = page.getByRole("region", { name: "Questions", exact: true });
-  const environment = questions.getByRole("group", { name: "Evaluation environment settings" });
   const coverage = questions.locator('acorn-inline-alert[tone="warning"]');
-  await expect(coverage).toHaveText("1 source scenario was excluded because an expected answer was missing.");
-  await expect(environment.getByRole("term")).toHaveText(["Question set environment", "Mocked tools", "Live tools"]);
-  await expect(environment.getByRole("definition")).toHaveText(["Support wiki", "load_wiki", "All unmocked tools"]);
-  await expect(environment.getByRole("combobox")).toHaveCount(0);
+  await expect(questions.getByRole("row").filter({ hasText: "Say hello" })).toContainText("—");
   const heading = setPage(page, builtin.name).getByRole("heading", { name: builtin.name, level: 1 });
   const table = questions.getByRole("table", { name: "Question turns" });
   const rowQuestion = table.getByRole("button", { name: question, exact: true });
   const drawer = page.getByRole("dialog", { name: "Question 1", exact: true });
-  for (const width of [1440, 390]) {
+  for (const width of [1440, 390, 360]) {
     await page.setViewportSize({ width, height: 900 });
     await expect(heading).toBeInViewport({ ratio: 1 });
-    await table.getByRole("columnheader", { name: "Expected answer" }).scrollIntoViewIfNeeded();
-    await expect(table.getByRole("columnheader", { name: "Expected answer" })).toBeInViewport({ ratio: 0.99 });
-    await expect(table.getByRole("cell", { name: answer, exact: true })).toBeInViewport({ ratio: 0.99 });
-    if (width === 390) await expect(table.getByRole("columnheader", { name: "Forbidden tools", exact: true })).toBeHidden();
-    else await expect(table.getByRole("columnheader", { name: "Forbidden tools", exact: true })).toBeInViewport({ ratio: 1 });
+    if (width <= 390) {
+      await expect(table.getByRole("columnheader", { name: "Question and expected answer" })).toBeVisible();
+      await expect(table.getByRole("columnheader", { name: "Forbidden tools", exact: true })).toBeHidden();
+    } else {
+      await expect(table.getByRole("columnheader", { name: "Expected answer" })).toBeInViewport({ ratio: 0.99 });
+      await expect(table.getByRole("columnheader", { name: "Forbidden tools", exact: true })).toBeInViewport({ ratio: 1 });
+    }
+    await expect(rowQuestion).toBeInViewport({ ratio: 0.99 });
+    await expect(table.getByText(answer, { exact: true })).toBeInViewport({ ratio: 0.99 });
     await page.screenshot({ path: info.outputPath(`question-set-${width}.png`), animations: "disabled" });
     await rowQuestion.click();
     await expect(drawer.getByRole("definition").filter({ hasText: answer })).toBeVisible();
@@ -586,56 +581,49 @@ test("question set detail anchors source exclusions and the current environment'
   }
   await page.setViewportSize({ width: 1440, height: 900 });
 
+  const capture = createUiReviewCapture(page, path, "Built-in question editing");
+  const probes = createUiReviewProbes(capture, 250);
+  await probes.run("dismiss-returns-focus", { launcher: page.getByRole("button", { name: question, exact: true, includeHidden: true }), dialog: drawer, dismiss: "Escape" });
+  await questions.getByRole("searchbox").focus();
+  await probes.run("keyboard-opens-record", { keyboardTarget: rowQuestion, destination: drawer });
+  await drawer.getByRole("button", { name: "Edit question" }).click();
+  await drawer.getByRole("textbox", { name: "Expected answer" }).fill("Discard this");
+  await probes.run("no-horizontal-overflow", { workspace: drawer, width: 390 });
+  const { observations } = await capture.evidence();
+  expect(observations).toMatchObject([
+    { probe: { id: "dismiss-returns-focus" }, before: false, after: true },
+    { probe: { id: "keyboard-opens-record" }, before: false, after: true },
+    { probe: { id: "no-horizontal-overflow" }, before: false, after: false },
+  ]);
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.screenshot({ path: info.outputPath("question-edit-390.png"), animations: "disabled" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await drawer.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.getByRole("button", { name: "Discard changes", exact: true }).click();
+  await expect(drawer.getByRole("definition").filter({ hasText: answer })).toBeVisible();
+  await drawer.getByRole("button", { name: "Edit question" }).click();
+  await drawer.getByRole("textbox", { name: "Expected answer" }).fill("Updated checklist");
+  await drawer.getByRole("button", { name: "Save as copy" }).click();
+  const greeting = page.getByRole("dialog", { name: "Question 2" });
+  await expect(greeting.getByRole("textbox", { name: "Expected answer" })).toHaveValue("");
+  await greeting.getByRole("textbox", { name: "Expected answer" }).fill("Hello!");
+  const saveCopy = greeting.getByRole("button", { name: "Save as copy" });
+  await expect(saveCopy).toBeEnabled();
+  await page.route("**/evals/question-sets", async route => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const saved = { ...creator, ...route.request().postDataJSON(), id: "edited-copy" };
+    wire.sets.set(saved.id, saved);
+    await route.fulfill({ status: 201, json: saved });
+  });
+  await saveCopy.click();
+  await expect(page.getByRole("heading", { name: builtin.name + " (copy)", exact: true })).toBeVisible();
+  await expect(page.getByRole("row").filter({ hasText: question })).toContainText("Updated checklist");
+  await expect(page.getByRole("row").filter({ hasText: "Say hello" })).toContainText("Hello!");
+  expect(wire.sets.get("edited-copy")?.eval_environment).toBe("Support wiki");
+  await expect(coverage).toHaveCount(0);
   await backToSets(page).click();
   await page.getByRole("link", { name: creator.name, exact: true }).click();
   await expect(coverage).toHaveCount(0);
-  const select = environment.getByRole("combobox", { name: "Question set environment", exact: true });
-  await expect(environment.getByRole("definition")).toHaveText(["load_wiki", "All unmocked tools"]);
-  await select.click();
-  await page.getByRole("option", { name: "Offline review", exact: true }).click();
-  await expect(environment.getByRole("definition")).toHaveText(["None", "None"]);
-  await select.click();
-  await page.getByRole("option", { name: "Support wiki", exact: true }).click();
-  await expect(environment.getByRole("definition")).toHaveText(["load_wiki", "All unmocked tools"]);
-});
-
-test("the question set environment shows loading and retries a failed read in place", async ({ page, context }, info) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  const wire = fixture();
-  wire.environments.push({ name: "Support wiki", mocked_tools: ["load_wiki"], live_tools: null });
-  const received = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  let fails = true;
-  await page.route("**/api/v1/evals/environments", async route => {
-    if (!fails) return route.fallback();
-    received.resolve();
-    await release.promise;
-    await route.fulfill({ status: 503, json: { detail: "Service unavailable" } });
-  });
-  await open(context, page, { wire });
-  await page.getByRole("tab", { name: "Question sets", exact: true }).click();
-  await page.getByRole("link", { name: creator.name, exact: true }).click();
-  await received.promise;
-  const detail = setPage(page, creator.name);
-  const picker = detail.getByRole("combobox", { name: "Question set environment", exact: true });
-  try {
-    await expect(detail.getByRole("status").filter({ hasText: "Loading evaluation environments…" })).toBeVisible();
-    await expect(picker).toHaveCount(0);
-    await expect(detail.getByRole("table", { name: "Question turns" })).toBeVisible();
-  } finally { release.resolve(); }
-
-  const retry = detail.getByRole("button", { name: "Retry environments", exact: true });
-  await expect(retry).toBeVisible();
-  await page.screenshot({ path: info.outputPath("question-environment-error.png"), animations: "disabled" });
-  const search = detail.getByRole("searchbox", { name: "Search questions", exact: true });
-  await search.fill("handbook");
-  fails = false;
-  await retry.press("Enter");
-  await expect(retry).toHaveCount(0);
-  await expect(search).toHaveValue("handbook");
-  await expect(picker).toBeVisible();
-  await picker.click();
-  await expect(page.getByRole("option", { name: "Support wiki", exact: true })).toBeVisible();
 });
 
 function individualQuestionFixture() {
@@ -1085,6 +1073,9 @@ test("local/lab.evals.question-sets.manage a narrow direct detail page handles a
   const headerTitle = setActionsHost(page).getByRole("navigation", { name: "Breadcrumb" }).getByText(name, { exact: true });
   await expect(headerTitle).toHaveCSS("text-overflow", "ellipsis");
   await expect.poll(() => headerTitle.evaluate(element => element.scrollWidth > element.clientWidth)).toBe(true);
+  await expect(detail.getByRole("heading", { name, exact: true, level: 1 })).toBeVisible();
+  await expect(backToSets(page)).toBeInViewport({ ratio: 0.99 });
+  await expect(setActionsHost(page).getByRole("button", { name: "Run evaluation" })).toBeInViewport({ ratio: 0.99 });
   await backToSets(page).click();
   await expect(detail).toBeHidden();
   await expect(page.getByRole("link", { name, exact: true })).toBeVisible();
@@ -1188,7 +1179,7 @@ test("the chart trophy clears nearby candidates and identifies a winner among ov
   await expect(ring).toBeFocused();
 });
 
-test("a completed passing evaluation shows metrics and truncates the answer header on a phone", async ({ page, context }, info) => {
+test("a completed passing evaluation shows metrics and keeps the numbered header and full question readable on a phone", async ({ page, context }, info) => {
   const wire = fixture();
   const question = "Read the wiki page projects/launch.md and briefly summarize the launch checklist.";
   const checklist = "Finalize the release notes, run an accessibility smoke test, and publish the customer announcement.";
@@ -1213,8 +1204,8 @@ test("a completed passing evaluation shows metrics and truncates the answer head
 
   await summary.getByRole("button", { name: "Passed attempts, 1" }).click();
   await page.getByRole("table", { name: "Question results" }).getByRole("button", { name: question }).press("Enter");
-  const panel = page.locator("acorn-panel").filter({ has: page.getByRole("heading", { name: question, exact: true }) });
-  await expect(panel.getByRole("group", { name: question, exact: true })).toBeFocused();
+  const panel = page.locator("acorn-panel").filter({ has: page.getByRole("heading", { name: "Question 1", exact: true }) });
+  await expect(panel.getByRole("heading", { name: "Question 1", exact: true })).toBeFocused();
   await expect(page.getByRole("tooltip").filter({ hasText: question })).toHaveCount(0);
   await expect(panel.getByRole("button", { name: "Draft email", exact: true })).toBeVisible();
   await expect(panel).not.toContainText("<artifact-marker");
@@ -1225,13 +1216,11 @@ test("a completed passing evaluation shows metrics and truncates the answer head
   await expect(panel.getByText("$0.009", { exact: true })).toBeVisible();
 
   await page.setViewportSize({ width: 390, height: 844 });
-  const heading = panel.getByRole("heading", { name: question, exact: true });
-  await expect(heading).toHaveCSS("text-overflow", "ellipsis");
+  const heading = panel.getByRole("heading", { name: "Question 1", exact: true });
   await expect.poll(() => heading.evaluate(element => ({
     clipped: element.scrollWidth > element.clientWidth,
     lines: element.clientHeight / parseFloat(getComputedStyle(element).lineHeight),
-  }))).toEqual({ clipped: true, lines: 1 });
-  expect((await heading.boundingBox())?.width).toBeGreaterThan(120);
+  }))).toEqual({ clipped: false, lines: 1 });
   await expect(panel.getByRole("button", { name: "Rerun", exact: true })).toBeInViewport();
   await expect(panel.getByRole("button", { name: "Back to results", exact: true })).toBeInViewport();
   await expect(panel.getByRole("definition").filter({ hasText: question })).toBeVisible();
@@ -1310,6 +1299,25 @@ test("partial cost shows how many attempts settled instead of reporting final sp
   await expect(page.getByText("$0.26 (34 of 36 settled)", { exact: true })).toBeVisible();
 });
 
+test("review answers hides the judge and returns to filtered questions", async ({ page, context }) => {
+  const wire = fixture();
+  wire.runAttempts = [{
+    id: "answer-one", question_id: "question-one", agent_id: "support-agent", model_id: "fixture-model",
+    reasoning: { mode: "default" }, candidate_position: 0, attempt_number: 1, conversation_id: null,
+    candidate_answer: "Check the help center.", status: "completed",
+    judge_attempts: [{ ...judge, id: "judge-one", attempt_number: 1, conversation_id: null, status: "completed",
+      human_review_available: true, verdict: { verdict: "pass", reason: "Identifies the correct location." } }],
+  }];
+  await open(context, page, { wire, query: "provider=standalone&scopeType=tenant&run=run-one&runTab=questions&q=handbook" });
+  await page.getByRole("button", { name: "Review answers", exact: true }).click();
+  await expect(page.getByText("Check the help center.", { exact: true })).toBeVisible();
+  await expect(page.getByText("Identifies the correct location.")).toBeHidden();
+  await page.getByRole("button", { name: "Back to questions" }).click();
+  await expect(page.getByRole("searchbox", { name: "Search questions and answers" })).toHaveValue("handbook");
+  await page.getByRole("tab", { name: "Run details" }).click();
+  await expect(page.getByRole("button", { name: "Review answers", exact: true })).toBeHidden();
+});
+
 test("an uncertain judge charge leaves the saved answer available for judge-only recovery", async ({ page, context }) => {
   const wire = fixture();
   wire.runAttempts = [{
@@ -1324,7 +1332,8 @@ test("an uncertain judge charge leaves the saved answer available for judge-only
   await expect(panel.getByText(/provider may have charged for judging/)).toBeVisible();
   await expect(panel).not.toContainText("ProviderAcceptedStreamError");
   await page.getByRole("button", { name: "Rerun", exact: true }).click();
-  await expect(page.getByRole("menuitem", { name: "Rerun judge" })).toBeEnabled();
+  await expect(page.getByRole("menuitem")).toHaveText(["This answer", "Judge only"]);
+  await expect(page.getByRole("menuitem", { name: "Judge only" })).toBeEnabled();
 });
 
 test("completed runs with no scores warn only after attempts settle", async ({ page, context }) => {

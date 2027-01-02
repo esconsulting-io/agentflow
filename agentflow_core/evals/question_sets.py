@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from agentflow_core.content_sources.registry import extension_registry
-from agentflow_core.evals.datasets import EvaluationQuestionInput, load_answered_questions
+from agentflow_core.evals.datasets import EvalDataset, EvaluationQuestionInput, split_question_scenarios
 from agentflow_core.evals.environment_registry import eval_environment_registry
 
 
@@ -16,7 +16,11 @@ class PackagedEvaluationQuestionSet:
     name: str
     eval_environment: str | None
     questions: tuple[EvaluationQuestionInput, ...]
-    excluded_scenario_count: int
+    excluded_scenarios: tuple[EvalDataset, ...] = ()
+
+    @property
+    def excluded_scenario_count(self) -> int:
+        return len(self.excluded_scenarios)
 
 
 @dataclass(frozen=True)
@@ -61,7 +65,7 @@ def load_packaged_question_set(
 
     if source.eval_environment is not None:
         eval_environment_registry.require(source.eval_environment)
-    questions, excluded_scenario_count = load_answered_questions(source.scenario_file)
+    questions, excluded = split_question_scenarios(source.scenario_file)
     for question in questions:
         if question.eval_environment is not None:
             eval_environment_registry.require(question.eval_environment)
@@ -72,7 +76,7 @@ def load_packaged_question_set(
         name=source.name,
         eval_environment=source.eval_environment,
         questions=tuple(questions),
-        excluded_scenario_count=excluded_scenario_count,
+        excluded_scenarios=tuple(excluded),
     )
 
 

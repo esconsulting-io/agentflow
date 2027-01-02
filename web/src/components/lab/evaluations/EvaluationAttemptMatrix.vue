@@ -11,10 +11,10 @@ import { candidateIdentity, formatRatio, outcomeLabels, outcomeOrder } from "./e
 import "./evaluation-visuals.css";
 
 const props = defineProps<{
-  run: Run; stats: readonly CandidateStats[]; difficulty: readonly QuestionDifficulty[]; selectedAttemptId?: string;
+  run: Run; stats: readonly CandidateStats[]; difficulty: readonly QuestionDifficulty[];
   label: (position: number) => string; reasoning: (position: number) => string | undefined;
 }>();
-const emit = defineEmits<{ "open-attempt": [attemptId: string, opener: HTMLElement] }>();
+const emit = defineEmits<{ "open-attempt": [attemptId: string] }>();
 const identities = computed(() => new Map(props.stats.map(item => [item.id,
   candidateIdentity(props.label(item.position), item.modelId ? props.reasoning(item.position) : undefined),
 ])));
@@ -81,13 +81,10 @@ function keydown(event: KeyboardEvent, row: number, column: number) {
   event.preventDefault();
   move(...target);
 }
-function open(row: number, column: number, opener: HTMLElement) {
+function open(row: number, column: number) {
   focus.value = { row, column };
   const cell = cellFor(row, column);
-  if (cell) emit("open-attempt", cell.latest.id, opener);
-}
-function isSelected(row: number, column: number) {
-  return props.selectedAttemptId !== undefined && cellFor(row, column)?.latest.id === props.selectedAttemptId;
+  if (cell) emit("open-attempt", cell.latest.id);
 }
 </script>
 <template>
@@ -111,14 +108,13 @@ function isSelected(row: number, column: number) {
                 :label="identities.get(candidate.id)?.modelLabel" :reasoning-effort="identities.get(candidate.id)?.effort" presentation="inline" />
               <AcornText v-else size="sm"><span>{{ label(candidate.position) }}</span></AcornText>
             </div>
-            <div v-for="(column, columnIndex) in columns" :key="column.questionId" role="gridcell" class="evaluation-matrix-attempt" :aria-colindex="columnIndex + 2"
-              :aria-selected="isSelected(row, columnIndex)">
+            <div v-for="(column, columnIndex) in columns" :key="column.questionId" role="gridcell" class="evaluation-matrix-attempt" :aria-colindex="columnIndex + 2">
               <!-- eslint-disable-next-line acorn/no-raw-controls -- Acorn gap: AcornChart's heatmap cannot activate one cell, and AcornButton cannot be a 14px swatch; the cell is a named native button in a roving-tabindex grid (evaluation-visuals.css). -->
               <button type="button" class="evaluation-matrix-cell" :data-cell="`${row}:${columnIndex}`"
                 :aria-disabled="!cellFor(row, columnIndex) || undefined"
                 :tabindex="focus.row === row && focus.column === columnIndex ? 0 : -1" :aria-label="cellLabel(row, columnIndex)"
                 @keydown="keydown($event, row, columnIndex)" @focus="focus = { row, column: columnIndex }"
-                @click="open(row, columnIndex, $event.currentTarget as HTMLElement)">
+                @click="open(row, columnIndex)">
                 <span class="evaluation-matrix-mark evaluation-outcome-mark" :data-outcome="cellFor(row, columnIndex)?.outcome ?? 'none'"
                   :data-multiple="(cellFor(row, columnIndex)?.latest.attempt_number ?? 0) > 1 ? '' : undefined" aria-hidden="true"></span>
               </button>

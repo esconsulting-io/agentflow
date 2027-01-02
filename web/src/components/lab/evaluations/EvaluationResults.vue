@@ -2,29 +2,29 @@
 import { vDrawerScrollFade } from "../../../composables/drawer-scroll-fade";
 import { formatModelName, withModelLabels, type ModelChoice } from "../../../lib/model-display";
 import LoadingStatus from "../../LoadingStatus.vue";
-import { computed, inject, nextTick, onBeforeUnmount, provide, ref, shallowRef, useId, watch } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, provide, ref, shallowRef, watch } from "vue";
 import { AcornModelChip, AcornBadge, AcornBox, AcornButton, AcornContentSection, AcornDisclosure, AcornInformationList,
   AcornPageContent, AcornStack,
-  AcornTabs, AcornViewResult } from "@es-agentflow/acorn-ui-vue";
+  AcornViewResult } from "@es-agentflow/acorn-ui-vue";
 import type { PageContentValue, SplitLayoutElement, ViewResultValue } from "@es-agentflow/acorn-ui-vue";
 import { AcornText } from "../../AcornTypography";
 import EvaluationBlindReview from "./EvaluationBlindReview.vue";
 import EvaluationCalibration from "./EvaluationCalibration.vue";
 import EvaluationAnswer from "./EvaluationAnswer.vue";
 import EvaluationWorkspaceCompanion from "./EvaluationWorkspaceCompanion.vue";
-import { answerLayouts, evaluationWorkspaceCompanionKey, type EvaluationCompanionOptions } from "../../../lib/evaluations/workspace-companion";
+import { answerLayouts, evaluationWorkspaceCompanionKey } from "../../../lib/evaluations/workspace-companion";
 import EvaluationQuestionResults from "./EvaluationQuestionResults.vue";
 import EvaluationComparison from "./EvaluationComparison.vue";
 import EvaluationCandidateMetrics from "./EvaluationCandidateMetrics.vue";
 import EvaluationRunProgress from "./EvaluationRunProgress.vue";
 import { canReviewAnswers, candidateStats, questionDifficulty, runProgress } from "../../../lib/evaluations/analysis";
 import EvaluationRunActions from "./EvaluationRunActions.vue";
-import { attempts, canRetry, evaluationCandidateLabel, evaluationHref, evaluationRunTab, latestJudge, reasoningChoice, reasoningDisplay, runActive, runAttemptOutcome } from "../../../lib/evaluations/state";
+import { attempts, canRetry, evaluationCandidateLabel, evaluationHref, evaluationRunTab, reasoningChoice, reasoningDisplay, runActive } from "../../../lib/evaluations/state";
 import type { RunAttemptOutcome, EvaluationParamChanges } from "../../../lib/evaluations/state";
 import type { EvaluationsRepository, Report, RetryKind, Run, Viewer } from "../../../lib/evaluations/contracts";
 import { answerStoreKey, createAnswerStore, inlineAnswers } from "../../../lib/evaluations/answer-store";
 import { choiceFilter } from "../../../lib/collection-filters";
-import { candidateIdentity, displayLabel, questionLabel, partialCost, formatBudgetUsd, formatDuration, formatUsd, readable } from "./evaluation-format";
+import { questionTitle, candidateIdentity, displayLabel, partialCost, formatBudgetUsd, formatDuration, formatUsd, readable } from "./evaluation-format";
 import { routedViews } from "../../../lib/routed-views";
 
 const props = defineProps<{ repository: EvaluationsRepository; run: Run; report: Report | null; reportError: string;
@@ -43,28 +43,11 @@ function finishBlind(setId?: string) {
   else emit("changed", { ...props.run, is_holdout: true });
 }
 const actionsTarget = ref<HTMLElement | null>(null);
-const matrixAttemptId = ref<string | null>(null);
 const questions = ref<InstanceType<typeof EvaluationQuestionResults> | null>(null);
 const answerLayout = computed(() => answerLayouts.find(layout => layout === props.params.get("answerLayout")) ?? "question-browser");
 const workspace = inject(evaluationWorkspaceCompanionKey);
 const candidatePosition = ref<number>();
 const companionOpener = shallowRef<HTMLElement | null>(null);
-const candidateTab = ref<"overview" | "questions">("overview");
-const candidatePanelsId = useId();
-const candidateQuestions = ref<InstanceType<typeof EvaluationQuestionResults> | null>(null);
-const reviewAnswerTarget = ref<HTMLElement | null>(null);
-const candidateAnswer = computed(() => candidateTab.value === "questions" ? candidateQuestions.value?.review : null);
-const candidateConversation = computed(() => Boolean(workspace?.conversation.value && candidateAnswer.value));
-const candidateAnswerTitle = computed(() => questionLabel(candidateAnswer.value?.question.turns[0]));
-const candidateAnswerDetail = computed<EvaluationCompanionOptions | undefined>(() => candidateAnswer.value && !props.covered ? {
-  title: candidateAnswerTitle.value,
-  focusKey: String(candidateQuestions.value?.answerSelection ?? 0),
-  closeLabel: "Close answer",
-  returnLabel: "Back to question results",
-  companionScroll: "content",
-  returnFocus: () => candidateQuestions.value?.returnToCollection() ?? null,
-} : undefined);
-const reviewAnswerTitle = computed(() => candidateConversation.value ? candidateAnswerTitle.value : undefined);
 const detailsCandidate = computed(() => stats.value.find(item => item.position === candidatePosition.value));
 const candidateTitle = computed(() => detailsCandidate.value ? label(detailsCandidate.value.position) : undefined);
 const candidateAttempt = computed(() => candidatePosition.value === undefined ? undefined : configurationsByPosition.value.get(candidatePosition.value));
@@ -92,10 +75,7 @@ async function openCandidate(position: number, opener: HTMLElement) {
   const row = split?.view === "primary" ? opener.closest("tr") : null;
   const results = row?.closest<HTMLElement>(".evaluation-results-page");
   const top = row?.getBoundingClientRect().top;
-  matrixAttemptId.value = null;
   companionOpener.value = opener;
-  candidateTab.value = "overview";
-  candidateQuestions.value?.closeAnswer();
   candidatePosition.value = position;
 
   if (!row || !results || top === undefined) return;
@@ -111,22 +91,15 @@ function closeCandidate() {
   anchorSpace.value = 0;
   candidatePosition.value = undefined;
 }
-function changeCandidateTab(tab: string | null) {
-  if (tab !== "overview" && tab !== "questions") return;
-  if (tab === "overview") candidateQuestions.value?.closeAnswer();
-  candidateTab.value = tab;
-}
 function returnToRun() {
   if (activeTab.value === "questions") return questions.value?.returnToCollection() ?? null;
   return companionOpener.value?.isConnected ? companionOpener.value : null;
 }
 function closeRunCompanion() {
-  if (candidateConversation.value) candidateQuestions.value?.closeAnswer();
-  else if (detailsCandidate.value) closeCandidate();
-  else if (matrixAttempt.value) matrixAttemptId.value = null;
+  if (detailsCandidate.value) closeCandidate();
   else questions.value?.closeAnswer();
 }
-async function openFilteredQuestions(verdict: string | readonly string[], candidate?: number, answer?: string) {
+async function openFilteredQuestions(verdict: string | readonly string[] | null, candidate?: number, answer?: string) {
   updateQuestions({
     questionView: null, questionOutcome: null, candidate: candidate === undefined ? null : String(candidate),
     status: null, q: null, answer: answer ?? null, verdict,
@@ -139,10 +112,7 @@ async function openFilteredQuestions(verdict: string | readonly string[], candid
 function openMetric(outcome: RunAttemptOutcome) {
   void openFilteredQuestions(outcome === "unjudged" ? "unscored" : outcome);
 }
-watch(activeTab, () => {
-  matrixAttemptId.value = null;
-  closeCandidate();
-});
+watch(activeTab, closeCandidate);
 const position = ref<number | null>(null);
 const selectedConfig = computed(() => props.report?.candidates.find(item => item.candidate_position === position.value));
 const configurationReady = computed(() => Boolean(selectedConfig.value?.planned_attempts &&
@@ -183,15 +153,12 @@ watch([original, () => props.run.source_evaluation?.attempt_id], ([run, attemptI
   }).catch(() => undefined);
 });
 
-const rows = computed(() => props.run.questions.flatMap(question => question.candidate_attempts.map(attempt => ({
-  question, attempt, judge: latestJudge(attempt),
-}))));
 const createdAtFormatter = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 function formatCreatedAt(value: string) {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? "Invalid Date" : createdAtFormatter.format(date);
 }
-const configurationsByPosition = computed(() => new Map(rows.value.map(row => [row.attempt.candidate_position, row.attempt])));
+const configurationsByPosition = computed(() => new Map(attempts(props.run).map(item => [item.candidate_position, item])));
 const configurations = computed(() => [...configurationsByPosition.value.values()].sort((a, b) => a.candidate_position - b.candidate_position));
 const candidateChoices = computed<ModelChoice[]>(() => configurations.value.map(item => {
   const value = String(item.candidate_position);
@@ -263,64 +230,12 @@ function candidateReasoning(position: number) {
   return attempt ? reasoningDisplay(reasoningChoice(attempt.reasoning)) || undefined : undefined;
 }
 function nameForSet(id: string) { return props.setNames.get(id) ?? id; }
-const rowsByAttemptId = computed(() => new Map(rows.value.map(row => [row.attempt.id, row])));
-const matrixAttempt = computed(() => activeTab.value === "overview" && matrixAttemptId.value
-  ? rowsByAttemptId.value.get(matrixAttemptId.value) : undefined);
-const answerReview = computed(() => {
-  if (activeTab.value === "questions") return questions.value?.review;
-  const row = matrixAttempt.value;
-  if (!row) return;
-  return {
-    repository: props.repository, run: props.run, attempt: row.attempt, question: row.question,
-    label: label(row.attempt.candidate_position), admin: !!props.viewer?.admin, busy: busy.value, outsideFilters: false,
-  };
-});
-const answerTitle = computed(() => answerReview.value ? questionLabel(answerReview.value.question.turns[0]) : undefined);
-const matrixFailure = computed(() => {
-  const row = matrixAttempt.value;
-  if (!row) return;
-  const outcome = runAttemptOutcome(row.attempt, row.judge);
-  if (outcome === "fail" || outcome === "error") return outcome;
-});
-function openMatrixAttempt(attemptId: string, opener: HTMLElement) {
-  closeCandidate();
-  companionOpener.value = opener;
-  matrixAttemptId.value = attemptId;
-}
-watch([() => matrixAttempt.value?.attempt.id, companionOpener], ([attemptId, opener], _, cleanup) => {
-  if (!attemptId || !opener) return;
-  const opening = new AbortController();
-  cleanup(() => opening.abort());
-  void nextTick(() => {
-    if (opening.signal.aborted || !opener.isConnected) return;
-    const split = opener.closest("acorn-split-layout");
-    const resultsPane = opener.closest(".evaluation-results-page");
-    if (split?.getAttribute("view") !== "split" || !resultsPane) return;
-
-    let frame = 0;
-    const observer = new ResizeObserver(() => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        if (opener.isConnected && split.getAttribute("view") === "split") {
-          opener.scrollIntoView({ block: "nearest", inline: "nearest" });
-        }
-      });
-    });
-    opening.signal.addEventListener("abort", () => {
-      observer.disconnect();
-      cancelAnimationFrame(frame);
-    }, { once: true });
-    const stopFollowingLayout = () => opening.abort();
-    for (const event of ["keydown", "pointerdown", "wheel", "touchstart"]) {
-      window.addEventListener(event, stopFollowingLayout, { capture: true, passive: true, signal: opening.signal });
-    }
-    observer.observe(resultsPane);
-  });
-}, { flush: "post" });
+const answerReview = computed(() => activeTab.value === "questions" ? questions.value?.review : undefined);
+const answerTitle = computed(() => answerReview.value ? questionTitle(answerReview.value.question) : undefined);
 const quickMenuTarget = ref<HTMLElement | null>(null);
 const configurationMenuTarget = computed(() => {
   if (!detailsCandidate.value) return quickMenuTarget.value;
-  if (matchesReviews.value || candidateTab.value !== "overview" || props.covered) return null;
+  if (matchesReviews.value || props.covered) return null;
   return workspace?.answerHeader.value?.actions ?? null;
 });
 function updateQuestions(changes: EvaluationParamChanges, replace = false) {
@@ -344,11 +259,6 @@ function showChanges(change: string, position: number) {
 }
 function openFailures(position: number) {
   void openFilteredQuestions(["fail", "error"], position);
-}
-function openMatrixFailure() {
-  if (matrixAttempt.value && matrixFailure.value) {
-    void openFilteredQuestions(matrixFailure.value, undefined, matrixAttempt.value.attempt.id);
-  }
 }
 const experimentPath = computed(() => props.run.source_evaluation
   ? `/lab/experiments/${encodeURIComponent(props.run.source_evaluation.session_id)}` : null);
@@ -388,7 +298,7 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
 <template>
   <EvaluationBlindReview v-if="params.get('review') === 'blind' && repository.reviews"
     :can-prepare="canPrepare" @improve="finishBlind" @reserved="finishBlind()"
-    :run="run" :api="repository.reviews" :repository="repository" @close="emit('params', { review: null, runTab: 'settings', answer: null }, true)" />
+    :run="run" :api="repository.reviews" :repository="repository" @close="emit('params', { review: null, runTab: $event, answer: null }, true)" />
   <template v-else>
   <AcornPageContent v-show="!covered" :value="pageContent" :tabs="runTabs" :active-tab="activeTab" tabs-label="Evaluation run sections"
     activation-mode="manual" class="evaluation-results-page" :data-composition-type="routedViews.evaluationRun.type"
@@ -396,7 +306,7 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
     <template #title-actions><div ref="actionsTarget" class="run-title-actions"></div></template>
     <template #controls>
       <AcornViewResult v-if="resultFeedback.state !== 'ready'" :value="resultFeedback" @view-result-action-request="$emit('reload')" />
-      <EvaluationRunActions ref="runActions" :link="link" @blind="reviewBlind" :repository="repository" :run="run" :admin="!!viewer?.admin" :position="position"
+      <EvaluationRunActions ref="runActions" :link="link" :repository="repository" :run="run" :admin="!!viewer?.admin" :position="position"
         :configuration-label="position === null ? '' : configurationLabel(position)" :busy="busy" :configuration-ready="configurationReady" :actions-target="actionsTarget"
         :configuration-menu-target="configurationMenuTarget"
         @changed="$emit('changed', $event)" @repeat="(position, launcher, holdout) => $emit('repeat', position, launcher, holdout)" @working="busy = $event"
@@ -411,9 +321,9 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
               :activity="run.activity ? `${readable(run.activity.kind)} (${run.activity.done} of ${run.activity.enqueued})` : undefined" @outcome="openMetric" />
           </AcornContentSection>
 
-          <EvaluationComparison v-if="report" :run="run" :report="report" :stats="stats" :difficulty="difficulty" :selected-attempt-id="matrixAttempt?.attempt.id" :label="label"
+          <EvaluationComparison v-if="report" :run="run" :report="report" :stats="stats" :difficulty="difficulty" :label="label"
             :reasoning="candidateReasoning" :details-position="candidatePosition" @candidate="openCandidate" @configuration="position = $event"
-            @changes="showChanges" @failures="openFailures" @open-attempt="openMatrixAttempt">
+            @changes="showChanges" @failures="openFailures" @open-attempt="openFilteredQuestions(null, undefined, $event)">
             <template #configuration-menu><div ref="quickMenuTarget"></div></template>
           </EvaluationComparison>
           <LoadingStatus v-else-if="!reportError" message="Loading comparison report…" />
@@ -428,7 +338,13 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
         <EvaluationQuestionResults v-if="activeTab === 'questions'" ref="questions" :repository="repository" :run="run" :params="params"
           :attempt-filters="runAttemptFilters" :question-group-filters="questionGroupFilters"
           :label="label" :admin="!!viewer?.admin" :busy="busy" :error="error"
-          @params="updateQuestions" />
+          @params="updateQuestions">
+          <template #actions>
+            <AcornButton v-if="repository.reviews && canReviewAnswers(run)" slot="actions" variant="secondary" size="sm">
+              <button type="button" :disabled="busy" @click="reviewBlind">Review answers</button>
+            </AcornButton>
+          </template>
+        </EvaluationQuestionResults>
       </section>
       <section v-else-if="tab === 'settings'" data-composition-type="other">
         <AcornContentSection>
@@ -454,7 +370,7 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
                   </span></dd>
                 </div>
                 <EvaluationCalibration :can-prepare="canPrepare" @improve="runActions?.chooseReview($event)" :link="link" v-if="activeTab === 'settings' && !matchesReviews && repository.reviews && canReviewAnswers(run)"
-                  :key="run.updated_at" :busy="busy" @blind="reviewBlind" @reserved="emit('changed', { ...run, is_holdout: true })"
+                  :key="run.updated_at" :busy="busy" @reserved="emit('changed', { ...run, is_holdout: true })"
                   :api="repository.reviews" :run="run" :owner="viewer?.userId === run.owner_user_id" />
                 <div v-if="!matchesReviews && report?.scoring_judges?.some(j => j.model_id !== run.judge.model_id || reasoningChoice(j.reasoning) !== reasoningChoice(run.judge.reasoning))">
                   <dt>Also scored by</dt>
@@ -490,84 +406,49 @@ const reviewSources = computed(() => [...new Set(props.run.questions.map(q => {
       </section>
     </template>
   </AcornPageContent>
-  <EvaluationWorkspaceCompanion :title="covered ? undefined : (reviewAnswerTitle ?? candidateTitle ?? answerTitle)"
-    :focus-key="reviewAnswerTitle ? undefined : detailsCandidate ? `candidate-${candidatePosition}` : (matrixAttempt?.attempt.id ?? String(questions?.answerSelection ?? 0))"
-    :close-label="detailsCandidate && !reviewAnswerTitle ? 'Close candidate details' : 'Close answer'"
-    :return-label="detailsCandidate && !reviewAnswerTitle ? 'Back to run' : matrixAttempt ? 'Back to attempts' : 'Back to results'"
-    :companion-label="detailsCandidate && !reviewAnswerTitle ? 'Candidate details' : 'Answer review'"
+  <EvaluationWorkspaceCompanion :title="covered ? undefined : (candidateTitle ?? answerTitle)"
+    :focus-key="detailsCandidate ? `candidate-${candidatePosition}` : String(questions?.answerSelection ?? 0)"
+    :close-label="detailsCandidate ? 'Close candidate details' : 'Close answer'"
+    :return-label="detailsCandidate ? 'Back to run' : 'Back to results'"
+    :companion-label="detailsCandidate ? 'Candidate details' : 'Answer review'"
     :companion-min="detailsCandidate ? candidatePaneMin : undefined"
     :companion-scroll="detailsCandidate || answerReview ? 'content' : 'panel'"
     :primary-fraction="answerReview && answerLayout === 'question-browser' ? 0.6 : answerReview && answerLayout === 'compare-answers' ? 0.5 : undefined"
     :expanded="Boolean(answerReview) && answerLayout === 'review-conversations'"
-    :header-content="Boolean(detailsCandidate) && !reviewAnswerTitle && !covered"
-    :return-focus="returnToRun" :detail="candidateAnswerDetail" @close="closeRunCompanion" @close-detail="candidateQuestions?.closeAnswer()">
-    <template #header>
-      <AcornTabs :value="candidateTab" :panels-id="candidatePanelsId" controlled label="Candidate sections"
-        @tabs-change-request="changeCandidateTab($event.detail.value)">
-        <div data-acorn-tabs-list="underline">
-          <button type="button" data-acorn-tabs-tab="overview">Overview</button>
-          <button type="button" data-acorn-tabs-tab="questions">Questions</button>
-        </div>
-      </AcornTabs>
-    </template>
-      <div v-if="reviewAnswerTitle" ref="reviewAnswerTarget" class="answer-review-body"></div>
-      <AcornBox v-if="detailsCandidate" v-show="!reviewAnswerTitle" :key="detailsCandidate.position" v-drawer-scroll-fade inset="md" class="candidate-details-body">
-        <div :id="candidatePanelsId" data-acorn-tabs-panels>
-          <section data-acorn-tabs-panel="overview">
-            <EvaluationCandidateMetrics :stats="detailsCandidate">
-              <template v-if="candidateAttempt" #configuration>
-                <div v-if="!matchesReviews">
-                  <dt>Agent</dt>
-                  <dd :aria-busy="candidateAgentName === undefined">
-                    <LoadingStatus v-if="candidateAgentName === undefined" message="Loading agent name…" />
-                    <AcornBadge v-else-if="candidateAgentName === null" size="sm" tone="neutral">Name unavailable</AcornBadge>
-                    <template v-else>{{ candidateAgentName }}</template>
-                  </dd>
-                </div>
-                <div v-if="candidateAttempt.model_id"><dt>Model</dt><dd><AcornModelChip :model="candidateAttempt.model_id" presentation="inline" /></dd></div>
-                <div v-if="candidateReasoning(detailsCandidate.position)"><dt>Reasoning</dt><dd>{{ candidateReasoning(detailsCandidate.position) }}</dd></div>
-                <div v-if="detailsCandidate.changes">
-                  <dt>Compared with {{ label(detailsCandidate.changes.baseline) }}</dt>
-                  <dd class="result-line">
-                    <AcornButton v-if="detailsCandidate.changes.regressed" variant="link" size="sm">
-                      <button type="button" @click="showChanges('Regressed', detailsCandidate.position)">{{ detailsCandidate.changes.regressed }} regressed</button>
-                    </AcornButton>
-                    <AcornButton v-if="detailsCandidate.changes.improved" variant="link" size="sm">
-                      <button type="button" @click="showChanges('Improved', detailsCandidate.position)">{{ detailsCandidate.changes.improved }} improved</button>
-                    </AcornButton>
-                    <template v-if="!detailsCandidate.changes.regressed && !detailsCandidate.changes.improved">No changes</template>
-                  </dd>
-                </div>
-              </template>
-            </EvaluationCandidateMetrics>
-          </section>
-          <section data-acorn-tabs-panel="questions">
-            <EvaluationQuestionResults ref="candidateQuestions" :repository="repository" :run="run" :position="detailsCandidate.position"
-              :attempt-filters="candidateAttemptFilters"
-              :label="label" :admin="!!viewer?.admin" :busy="busy" :error="error" />
-          </section>
-        </div>
+    :return-focus="returnToRun" @close="closeRunCompanion">
+      <AcornBox v-if="detailsCandidate" :key="detailsCandidate.position" v-drawer-scroll-fade inset="md" class="candidate-details-body">
+        <EvaluationCandidateMetrics :stats="detailsCandidate">
+          <template v-if="candidateAttempt" #configuration>
+            <div v-if="!matchesReviews">
+              <dt>Agent</dt>
+              <dd :aria-busy="candidateAgentName === undefined">
+                <LoadingStatus v-if="candidateAgentName === undefined" message="Loading agent name…" />
+                <AcornBadge v-else-if="candidateAgentName === null" size="sm" tone="neutral">Name unavailable</AcornBadge>
+                <template v-else>{{ candidateAgentName }}</template>
+              </dd>
+            </div>
+            <div v-if="candidateAttempt.model_id"><dt>Model</dt><dd><AcornModelChip :model="candidateAttempt.model_id" presentation="inline" /></dd></div>
+            <div v-if="candidateReasoning(detailsCandidate.position)"><dt>Reasoning</dt><dd>{{ candidateReasoning(detailsCandidate.position) }}</dd></div>
+            <div v-if="detailsCandidate.changes">
+              <dt>Compared with {{ label(detailsCandidate.changes.baseline) }}</dt>
+              <dd class="result-line">
+                <AcornButton v-if="detailsCandidate.changes.regressed" variant="link" size="sm">
+                  <button type="button" @click="showChanges('Regressed', detailsCandidate.position)">{{ detailsCandidate.changes.regressed }} regressed</button>
+                </AcornButton>
+                <AcornButton v-if="detailsCandidate.changes.improved" variant="link" size="sm">
+                  <button type="button" @click="showChanges('Improved', detailsCandidate.position)">{{ detailsCandidate.changes.improved }} improved</button>
+                </AcornButton>
+                <template v-if="!detailsCandidate.changes.regressed && !detailsCandidate.changes.improved">No changes</template>
+              </dd>
+            </div>
+          </template>
+        </EvaluationCandidateMetrics>
       </AcornBox>
       <div v-else-if="answerReview" class="answer-review-body">
         <AcornBox v-if="error" inset="md"><AcornText size="sm" role="alert"><p>{{ error }}</p></AcornText></AcornBox>
         <EvaluationAnswer :link="link" v-bind="answerReview" :layout="answerLayout"
-          @retry="retry">
-          <template v-if="matrixFailure" #context>
-            <AcornButton variant="secondary" size="sm">
-              <button type="button" @click="openMatrixFailure">Open attempt in Questions</button>
-            </AcornButton>
-          </template>
-        </EvaluationAnswer>
+          @retry="retry" />
       </div>
-      <template #detail="{ headerTargets }">
-        <Teleport :to="reviewAnswerTarget ?? 'body'" :disabled="!candidateConversation || !reviewAnswerTarget">
-          <div v-if="candidateAnswer" class="answer-review-body">
-            <AcornBox v-if="error" inset="md"><AcornText size="sm" role="alert"><p>{{ error }}</p></AcornText></AcornBox>
-            <EvaluationAnswer :link="link" v-bind="candidateAnswer" :header-targets="candidateConversation ? undefined : headerTargets"
-              @retry="retry" />
-          </div>
-        </Teleport>
-      </template>
   </EvaluationWorkspaceCompanion>
   </template>
 </template>

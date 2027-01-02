@@ -1,4 +1,4 @@
-/* stylelint-disable property-disallowed-list, declaration-property-value-allowed-list, acorn/spacing-named-scale, selector-disallowed-list, selector-pseudo-class-disallowed-list, acorn/app-css-layout-only, acorn/no-app-interaction-states, acorn/no-component-internal-selectors -- Acorn gap waiver: proportion bar, activatable heatmap cell, segmented control, slider, chart plot height, and compact metric tiles (adrs/load-evaluation-answers-per-question.md). Published tokens only; the matrix cell is a native button, so it draws its own focus and selected ring. */
+/* stylelint-disable property-disallowed-list, declaration-property-value-allowed-list, acorn/spacing-named-scale, selector-disallowed-list, selector-pseudo-class-disallowed-list, acorn/app-css-layout-only, acorn/no-app-interaction-states, acorn/no-component-internal-selectors -- Acorn gap waiver: proportion bar, activatable heatmap cell, segmented control, slider, chart plot height, and compact metric tiles (adrs/load-evaluation-answers-per-question.md). Published tokens only; the matrix cell is a native button, so it draws its own focus ring. */
 .evaluation-outcome-mark[data-outcome="pass"] { --evaluation-outcome: var(--acorn-chart-category-sky); }
 .evaluation-outcome-mark[data-outcome="fail"] { --evaluation-outcome: var(--acorn-chart-category-orange); }
 .evaluation-outcome-mark[data-outcome="error"] { --evaluation-outcome: var(--acorn-chart-category-berry); }
@@ -15,8 +15,6 @@
 .evaluation-matrix-mark[data-outcome="none"] { background: transparent; outline: 1px dashed var(--acorn-border); outline-offset: -1px; }
 .evaluation-matrix-mark[data-multiple] { box-shadow: inset 0 0 0 2px var(--acorn-fg); }
 .evaluation-matrix-cell:focus-visible { outline: 2px solid var(--acorn-focus-ring); outline-offset: 1px; }
-/* stylelint-disable-next-line acorn/no-selection-restyling -- The matrix uses native grid cells with a roving focus button. AcornChart has no selectable cells. */
-[aria-selected="true"] > .evaluation-matrix-cell { outline: 2px solid var(--acorn-fg); outline-offset: 1px; }
 
 .evaluation-strip { gap: 2px; }
 .evaluation-strip > .evaluation-outcome-mark { border-radius: 1px; }

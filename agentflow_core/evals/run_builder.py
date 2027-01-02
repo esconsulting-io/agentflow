@@ -225,7 +225,7 @@ def build_question_rows(
                     scenario_id=item.scenario_id,
                     eval_environment=environment,
                     tool_mocks=[mock.model_dump(mode="json") for mock in item.tool_mocks],
-                    tool_effects_mode=item.tool_effects_mode,
+                    tool_effects_mode="isolated" if item.tool_effects_mode is None else item.tool_effects_mode,
                 )
             )
     if not question_rows:

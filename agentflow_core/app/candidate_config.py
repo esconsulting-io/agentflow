@@ -478,7 +478,7 @@ async def _validate_question_tools(
 
     def check(mode, environment, required, mocked):
         nonlocal live
-        live |= mode != "isolated"
+        live |= mode == "live"
         if not required:
             return
         names = set(required)
@@ -491,7 +491,7 @@ async def _validate_question_tools(
                     f"Required tools unavailable in {environment}: {sorted(names - permitted)}",
                 )
             names.difference_update(eval_environment_mocked_tools(environment))
-        if mode == "isolated":
+        if mode != "live":
             isolated.update(names.difference(mocked))
 
     def inspect_question(question: EvaluationQuestionInput, default_environment: str | None) -> None:

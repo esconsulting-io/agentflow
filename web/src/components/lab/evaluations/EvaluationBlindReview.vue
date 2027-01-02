@@ -12,7 +12,7 @@ import EvaluationQuestion from "./EvaluationQuestion.vue";
 import EvaluationHumanReview from "./EvaluationHumanReview.vue";
 
 const props = defineProps<{ canPrepare: boolean; run: Run; repository: EvaluationsRepository; api: ReviewApi }>();
-const emit = defineEmits<{ close: []; improve: [id: string]; reserved: [] }>();
+const emit = defineEmits<{ close: [tab: "questions" | "settings"]; improve: [id: string]; reserved: [] }>();
 const source = ref<"human" | "ai">("human");
 const labels: AiLabels = {};
 const saving = ref(false);
@@ -55,6 +55,7 @@ const pending = computed(() => props.run.questions.flatMap(question =>
     return judge?.human_review_available && !reviewed.value?.has(judge.id) ? [{ question, attempt, judge }] : [];
   })));
 const current = computed(() => reviewed.value && pending.value[0]);
+const showAgreement = computed(() => source.value === "human" && reviewed.value && !current.value && !props.run.is_holdout);
 const entry = computed(() => current.value && props.run.answers_omitted ? store.get(current.value.question.id) : null);
 const answer = computed(() => {
   const row = current.value;
@@ -65,8 +66,8 @@ watchEffect(() => { if (current.value) complete.value = false; }, { flush: "sync
 <template>
   <AcornMainContent width="constrained">
     <AcornStack>
-      <AcornHeading size="xl"><h1 ref="heading" tabindex="-1">Blind review</h1></AcornHeading>
-      <AcornButton variant="secondary" size="sm"><button type="button" @click="$emit('close')">{{ source === "human" && reviewed && !current && !run.is_holdout ? 'View judge agreement' : 'Back to run details' }}</button></AcornButton>
+      <AcornHeading size="xl"><h1 ref="heading" tabindex="-1">Review answers</h1></AcornHeading>
+      <AcornButton variant="secondary" size="sm"><button type="button" @click="emit('close', showAgreement ? 'settings' : 'questions')">{{ showAgreement ? 'View judge agreement' : 'Back to questions' }}</button></AcornButton>
       <AcornRadioGroup v-if="canPrepare && api.prepare && current && !reviewed?.size" orientation="horizontal">
         <fieldset data-acorn-fieldset>
           <legend>Reviewer</legend>
@@ -87,7 +88,7 @@ watchEffect(() => { if (current.value) complete.value = false; }, { flush: "sync
       </template>
       <AcornText v-else-if="!current" role="status"><p>No answers left to review.</p></AcornText>
       <AcornInformationList v-else :key="current.judge.id" layout="stacked" separators="none" value-width="full">
-        <dl aria-label="Blind review">
+        <dl aria-label="Review answers">
           <EvaluationQuestion :question="current.question" :response="{ run, repository, attempt: current.attempt }" @complete="complete = $event" />
           <div v-if="current.question.turns.length === 1">
             <dt>Answer</dt>

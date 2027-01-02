@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import DrawerRegion from "../../DrawerRegion.vue";
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, toRaw, useId, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, toRaw, useId } from "vue";
 import { AcornBox, AcornButton, AcornCheckbox, AcornContentSection, AcornDisclosure, AcornFileUpload, AcornForm, AcornFormField, AcornInformationList, AcornInlineAlert, AcornInput, AcornMenu, AcornMenuItem, AcornRadio, AcornRadioGroup, AcornStack, AcornTextArea } from "@es-agentflow/acorn-ui-vue";
 import type { FileUploadItem, MenuSelectDetail } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
@@ -11,9 +11,6 @@ import CreateDialog from "../../CreateDialog.vue";
 import DiscardChangesDialog from "../../DiscardChangesDialog.vue";
 import CreateDrawer from "../../CreateDrawer.vue";
 import CreateFormSections from "../../CreateFormSections.vue";
-import ItemDetailInformation from "../../item-detail/ItemDetailInformation.vue";
-import type { ItemDetailRow } from "../../item-detail/item-detail";
-import EvaluationEnvironmentPicker from "./EvaluationEnvironmentPicker.vue";
 import EvaluationQuestionCollection from "./EvaluationQuestionCollection.vue";
 import EvaluationQuestionDrawer from "./EvaluationQuestionDrawer.vue";
 import EvaluationToolBehavior from "./EvaluationToolBehavior.vue";
@@ -21,9 +18,8 @@ import { canExportCsv, exportQuestions, importQuestions } from "../../../lib/eva
 import EvaluationConfirmation from "./EvaluationConfirmation.vue";
 import UnsavedChangesFooter from "../../settings/UnsavedChangesFooter.vue";
 import { EvaluationQuestionSetError } from "../../../lib/evaluations/contracts";
-import type { CaseInput, Environment, QuestionSetRepository, QuestionSet, SetInput, Turn } from "../../../lib/evaluations/contracts";
+import type { CaseInput, QuestionSetRepository, QuestionSet, SetInput, Turn } from "../../../lib/evaluations/contracts";
 import { deepEqual } from "../../../lib/agents/draft";
-import { retryRead } from "../../../lib/read-recovery";
 import { confirmsQuestionSave, emptyCase, evaluationTurnTextLimit, exceedsEvaluationTurnTextLimit, newQuestionId, questionInput, questionSetInput, sameQuestionContent, sameQuestionSetContent, sameQuestionSetRevision, supportsQuestionSave } from "../../../lib/evaluations/state";
 
 import questionTemplateUrl from "./question-set-template.csv?url";
@@ -33,7 +29,7 @@ const creationSources = [
   { id: "manual", label: "Add manually", icon: "action.edit" },
 ] as const;
 
-const props = defineProps<{ repository: QuestionSetRepository; set: QuestionSet | null; initialDraft?: SetInput; editable: boolean; agentId?: string; creator?: string;
+const props = defineProps<{ repository: QuestionSetRepository; set: QuestionSet | null; initialDraft?: SetInput; canCopy?: boolean; editable: boolean; agentId?: string; creator?: string;
   createDraft?: (input: SetInput, signal: AbortSignal) => Promise<QuestionSet>;
   panelTargets?: { name: HTMLElement; actions: HTMLElement };
   createActionsTarget?: HTMLElement | null;
@@ -45,11 +41,25 @@ const creationSource = ref<(typeof creationSources)[number]["id"]>("manual");
 const uploadedFile = shallowRef<FileUploadItem | null>(null);
 const uploading = computed(() => uploadedFile.value?.status === "uploading");
 const initial = computed(() => JSON.stringify(confirmed.value
-  ? { name: confirmed.value.name, eval_environment: confirmed.value.eval_environment, questions: confirmed.value.questions }
+  ? { name: confirmed.value.name, eval_environment: confirmed.value.eval_environment, questions: [...confirmed.value.questions, ...(confirmed.value.incomplete_questions ?? [])] }
   : props.initialDraft ?? { name: "", eval_environment: null, questions: [] }));
 const value = ref<SetInput>(JSON.parse(initial.value));
 const draftName = computed(() => value.value.name.trim());
 const createActions = computed(() => props.panelTargets?.actions ?? props.createActionsTarget);
+const canEditCopy = computed(() => props.canCopy && props.set?.source === "packaged");
+const editingCopy = ref(false);
+const editingQuestions = computed(() => props.editable || editingCopy.value);
+function toggleCopy(close = false) {
+  if (!editingCopy.value) {
+    editingCopy.value = true;
+    return;
+  }
+  requestLeave(() => {
+    clear();
+    editingCopy.value = false;
+    if (close) closeQuestion();
+  });
+}
 const canSaveIndividually = computed(() => supportsQuestionSave(confirmed.value));
 const turnOrigins = new Map<string, (number | null)[]>();
 const draftQuestions = new WeakSet<CaseInput>();
@@ -71,7 +81,10 @@ const mutationReasonId = useId();
 const reserveForTesting = ref(false);
 const holdoutCount = computed(() => Math.max(1, Math.round(value.value.questions.length / 5)));
 const draft = computed(() => {
-  const input = questionSetInput(value.value);
+  const suffix = " (copy)";
+  const input = questionSetInput(editingCopy.value
+    ? { ...value.value, name: value.value.name.slice(0, 255 - suffix.length) + suffix }
+    : value.value);
   if (input && reserveForTesting.value && !props.set && input.questions.length > 1 &&
       !input.questions.some(item => item.turns[0]?.review_split)) {
     const pool = [...input.questions];
@@ -223,13 +236,9 @@ function removeQuestion() {
 }
 function changeSelectedTurn(field: "question" | "expected_answer", text: string) {
   const turn = selected.value && selectedQuestion.value?.turns[selected.value.turnIndex];
-  if (!turn || !props.editable || fieldsLocked.value) return;
+  if (!turn || !editingQuestions.value || fieldsLocked.value) return;
   turn[field] = text;
-  questionNotice.value = "";
-}
-function changeQuestionEnvironment(environment: string | null) {
-  if (!selectedQuestion.value) return;
-  selectedQuestion.value.eval_environment = environment;
+  if (editingCopy.value) error.value = "";
   questionNotice.value = "";
 }
 function changeQuestionTools(question: CaseInput) {
@@ -334,40 +343,14 @@ const initialSnapshot = computed(() => JSON.parse(initial.value) as SetInput);
 const dirty = computed(() => !sameJsonValue(value.value, initialSnapshot.value));
 const pendingImport = computed(() => Boolean(pasted.value.trim()));
 const hasEdits = computed(() => dirty.value || mockEdits.value.size > 0 || pendingImport.value);
-const environment = computed({ get: () => value.value.eval_environment ?? "", set: name => { value.value.eval_environment = name || null; } });
-const environments = ref<Environment[]>([]);
-const environmentRows = computed<ItemDetailRow[]>(() => {
-  const saved = confirmed.value;
-  const current = value.value.eval_environment;
-  const configuration = environments.value.find(item => item.name === current)
-    ?? (saved && saved.eval_environment === current ? saved : null);
-  const rows: ItemDetailRow[] = [];
-  if (!props.editable && saved) {
-    rows.push({ key: "environment", label: "Question set environment", value: current ?? "No environment" });
-  }
-  const mockedTools = configuration?.mocked_tools;
-  if (mockedTools) {
-    rows.push({ key: "mocked-tools", label: "Mocked tools", value: mockedTools.join(", ") || "None" });
-  }
-  if (configuration?.live_tools !== undefined) {
-    const tools = configuration.live_tools;
-    rows.push({ key: "live-tools", label: "Live tools", value: tools === null ? "All unmocked tools" : tools.join(", ") || "None" });
-  }
-  return rows;
-});
 const exclusionNotice = computed(() => {
   const count = props.set?.excluded_scenario_count;
   if (!count) return "";
-  return count === 1
-    ? "1 source scenario was excluded because an expected answer was missing."
-    : `${count} source scenarios were excluded because expected answers were missing.`;
+  return props.set?.incomplete_questions?.length
+    ? "Questions missing an expected answer are skipped in runs."
+    : "Some questions were excluded from this set.";
 });
-const environmentChoices = (current: string | null, fallback = "No environment (use agent tools)") => [
-  { value: "", label: fallback },
-  ...environments.value.map(item => ({ value: item.name, label: item.name })),
-  ...(current && !environments.value.some(item => item.name === current) ? [{ value: current, label: `${current} (saved)` }] : []),
-];
-const busy = ref(false), error = ref(""), environmentError = ref(false), environmentLoading = ref(false);
+const busy = ref(false), error = ref("");
 type SetRecovery =
   | { phase: "check" | "conflict"; submitted: SetInput; id?: string }
   | { phase: "delete"; id: string };
@@ -536,7 +519,7 @@ async function readQuestionSave(plan: QuestionSave, reload = false) {
   } finally { busy.value = false; }
 }
 const confirmation = ref<"delete" | "leave" | null>(null), source = ref<HTMLElement | null>(null);
-const requiresLeaveGuard = computed(() => draftEdit.value !== null || (props.editable && (hasEdits.value || fieldsLocked.value)));
+const requiresLeaveGuard = computed(() => draftEdit.value !== null || (editingQuestions.value && (hasEdits.value || fieldsLocked.value)));
 let leave: (() => void) | undefined;
 function requestLeave(proceed: () => void) {
   if (busy.value || confirmation.value || draftEdit.value) return;
@@ -577,20 +560,9 @@ function applyName() {
 defineExpose({ draftName, dirty, requiresLeaveGuard, requestLeave });
 const lifetime = new AbortController();
 onBeforeUnmount(() => lifetime.abort());
-async function loadEnvironments() {
-  if (!props.editable || environmentLoading.value || lifetime.signal.aborted) return;
-  environmentLoading.value = true;
-  try {
-    environments.value = await retryRead(signal => props.repository.environments(signal), lifetime.signal);
-    environmentError.value = false;
-  }
-  catch { if (!lifetime.signal.aborted) environmentError.value = true; }
-  finally { environmentLoading.value = false; }
-}
-watch(() => props.editable, editable => { if (editable && !props.initialDraft) void loadEnvironments(); }, { immediate: true });
 
 function clear() {
-  if (!props.editable || fieldsLocked.value) return;
+  if (!editingQuestions.value || fieldsLocked.value) return;
   value.value = JSON.parse(initial.value);
   turnOrigins.clear();
   mockEdits.value.clear();
@@ -602,22 +574,29 @@ const conflictMessage = props.initialDraft
   ? "This draft already has a saved question set. Reloading it replaces your edits."
   : "The saved question set changed. Reloading the saved version replaces your draft.";
 async function save() {
-  if (!props.editable || fieldsLocked.value || mockEdits.value.size || pendingImport.value || uploading.value || (props.set && !dirty.value)) return;
+  if (!editingQuestions.value || fieldsLocked.value || mockEdits.value.size || pendingImport.value || uploading.value || (props.set && !dirty.value)) return;
   const submitted = draft.value;
   if (!submitted) {
     error.value = "Complete every question and resolve conflicting tool expectations.";
     if (props.set) {
       const index = value.value.questions.findIndex(question => question.turns.some(turn => !turn.question.trim() || !turn.expected_answer.trim()));
       const turn = value.value.questions[index]?.turns.findIndex(item => !item.question.trim() || !item.expected_answer.trim());
-      if (turn !== undefined && turn >= 0) openQuestion(index, turn, document.activeElement as HTMLElement | null);
+      if (turn !== undefined && turn >= 0) {
+        if (editingCopy.value) error.value = "Complete this question and its expected answer to save the copy.";
+        openQuestion(index, turn, editingCopy.value ? questionOpener.value : document.activeElement as HTMLElement | null);
+      }
     }
     return;
   }
+  const baseline = editingCopy.value ? null : confirmed.value;
   busy.value = true; error.value = ""; saveNotice.value = "";
   try {
     const result = !props.set && props.createDraft ? await props.createDraft(submitted, lifetime.signal)
-      : await props.repository.saveSet(props.set?.id ?? null, submitted, lifetime.signal, { baseline: confirmed.value ?? undefined });
-    if (!lifetime.signal.aborted) emit("saved", result);
+      : await props.repository.saveSet(baseline?.id ?? null, submitted, lifetime.signal, { baseline: baseline ?? undefined });
+    if (!lifetime.signal.aborted) {
+      editingCopy.value = false;
+      emit("saved", result);
+    }
   } catch (cause) {
     if (lifetime.signal.aborted) return;
     if (cause instanceof EvaluationQuestionSetError && (cause.reason === "unconfirmed" || cause.reason === "conflict")) {
@@ -640,6 +619,7 @@ async function save() {
     }
   } finally {
     busy.value = false;
+    if (recovery.value && editingCopy.value) closeQuestion();
     if (recovery.value) void nextTick(() => recoveryAction.value?.focus());
   }
 }
@@ -724,24 +704,12 @@ async function accept() {
   <AcornContentSection v-if="saveNotice" body-surface="plain">
     <AcornText size="sm" role="status"><p>{{ saveNotice }}</p></AcornText>
   </AcornContentSection>
-  <AcornInlineAlert v-if="set && error" tone="danger" announcement="polite">
+  <AcornInlineAlert v-if="set && error && !editingCopy" tone="danger" announcement="polite">
     <div data-acorn-inline-alert-message><p>{{ error }}</p></div>
   </AcornInlineAlert>
   <EvaluationQuestionCollection v-if="set" ref="questionCollection" :questions="value.questions"
-    :environment="value.eval_environment" :editable="editable && !set.questions[0]?.turns[0]?.reviewed_turn_count" :disabled="fieldsLocked"
+    :editable="editable && !set.questions[0]?.turns[0]?.reviewed_turn_count" :disabled="fieldsLocked"
     @open="openQuestion" @add="addQuestion" @add-follow-up="addFollowUp" @import="openImport">
-    <template v-if="!set.questions[0]?.turns[0]?.reviewed_turn_count" #settings>
-      <AcornStack gap="sm" role="group" aria-label="Evaluation environment settings">
-        <AcornForm v-if="editable" layout="vertical" control-size="md">
-          <form :id="formId" @submit.prevent="save">
-            <EvaluationEnvironmentPicker v-model="environment" label="Question set environment"
-              :choices="environmentChoices(value.eval_environment)" :disabled="fieldsLocked"
-              :loading="environmentLoading" :failed="environmentError" :retry="loadEnvironments" />
-          </form>
-        </AcornForm>
-        <ItemDetailInformation v-if="environmentRows.length" :rows="environmentRows" flush />
-      </AcornStack>
-    </template>
     <template v-if="exclusionNotice" #coverage>
       <AcornInlineAlert tone="warning" announcement="polite">
         <div data-acorn-inline-alert-message><p>{{ exclusionNotice }}</p></div>
@@ -772,15 +740,9 @@ async function accept() {
                 :readonly="!editable || !!recovery" :disabled="busy">
             </AcornFormField></AcornInput>
           </Teleport>
-          <AcornStack v-if="editable && catalogCreation" gap="sm" role="group" aria-label="Evaluation environment settings">
-            <AcornCheckbox v-if="value.questions.length > 1 && !value.questions.some(item => item.turns[0]?.review_split)">
-              <label><input v-model="reserveForTesting" type="checkbox" :disabled="fieldsLocked">Set aside {{ holdoutCount }} random {{ holdoutCount === 1 ? 'question' : 'questions' }} for independent testing</label>
-            </AcornCheckbox>
-            <EvaluationEnvironmentPicker v-model="environment" label="Question set environment"
-              :choices="environmentChoices(value.eval_environment)" :disabled="fieldsLocked"
-              :loading="environmentLoading" :failed="environmentError" :retry="loadEnvironments" />
-            <ItemDetailInformation v-if="environmentRows.length" :rows="environmentRows" flush />
-          </AcornStack>
+          <AcornCheckbox v-if="editable && catalogCreation && value.questions.length > 1 && !value.questions.some(item => item.turns[0]?.review_split)">
+            <label><input v-model="reserveForTesting" type="checkbox" :disabled="fieldsLocked">Set aside {{ holdoutCount }} random {{ holdoutCount === 1 ? 'question' : 'questions' }} for independent testing</label>
+          </AcornCheckbox>
         </AcornStack>
         <AcornContentSection v-if="catalogCreation && creationSource === 'upload'" layout="stacked" body-surface="plain">
           <AcornHeading slot="heading" size="md"><h2>Question file</h2></AcornHeading>
@@ -796,7 +758,7 @@ async function accept() {
           </AcornFileUpload>
         </AcornContentSection>
         <EvaluationQuestionCollection v-if="initialDraft || creationSource === 'manual' || value.questions.length"
-          ref="questionCollection" :questions="value.questions" :environment="value.eval_environment"
+          ref="questionCollection" :questions="value.questions"
           :editable="editable" :disabled="fieldsLocked || uploading" :first-question-action="catalogCreation" :heading-size="catalogCreation ? 'md' : undefined"
           draft @open="(index, _, opener) => openDraftQuestion(index, opener)" @add="openDraftQuestion(null, $event)" />
         <AcornInlineAlert v-if="initialDraft && (error || generatedDraftError)" tone="danger">
@@ -837,10 +799,6 @@ async function accept() {
               </AcornButton>
             </AcornStack>
             <AcornDisclosure v-if="catalogCreation" label="Question settings" content-gap="--acorn-space-4">
-              <EvaluationEnvironmentPicker :model-value="draftEdit.question.eval_environment ?? ''" label="Question environment"
-                :choices="environmentChoices(draftEdit.question.eval_environment, value.eval_environment ? 'Use question set environment' : 'No environment')"
-                :disabled="fieldsLocked" :loading="environmentLoading" :failed="environmentError" :retry="loadEnvironments"
-                @update:model-value="draftEdit.question.eval_environment = $event || null" />
               <EvaluationToolBehavior :repository="repository" :question="draftEdit.question" :number="(draftEdit.index ?? value.questions.length) + 1"
                 :editable="editable" :busy="fieldsLocked" :agent-id="agentId" @update="draftEdit.question = $event"
                 @invalid="draftMockPending = $event" />
@@ -947,7 +905,7 @@ async function accept() {
     </CreateDrawer>
   </Teleport>
   <Teleport v-if="editable && set && saveBarTarget" :to="saveBarTarget">
-    <UnsavedChangesFooter placement="page" :visible="showFooter" :form="formId" :busy="busy"
+    <UnsavedChangesFooter placement="page" :visible="showFooter" @save="save" :busy="busy"
       :disabled="fieldsLocked || !dirty || !!mockEdits.size || pendingImport" :clear-disabled="fieldsLocked"
       :clear-reason="recovery ? 'Resolve the saved state before clearing changes.' : undefined"
       :return-focus="detailHeading ?? null" save-label="Save question set"
@@ -955,15 +913,15 @@ async function accept() {
       @clear="clear" />
   </Teleport>
   <EvaluationQuestionDrawer v-if="set" :question="selectedQuestion" :question-index="selected?.questionIndex ?? 0"
-    :turn-index="selected?.turnIndex ?? 0" :saved="selectedQuestionSaved" :editable="editable && !selectedQuestion?.turns[0]?.reviewed_turn_count" :locked="fieldsLocked" :removable="canRemoveSelected"
-    :repository="repository" :agent-id="agentId" :shared-environment="value.eval_environment"
-    :environments="environmentChoices(selectedQuestion?.eval_environment ?? null, value.eval_environment ? `Use question set environment (${value.eval_environment})` : 'No environment')"
-    :environment-loading="environmentLoading" :environment-failed="environmentError" :retry-environments="loadEnvironments"
-    :return-focus="questionOpener" :individual-save="canSaveIndividually" :dirty="questionDirty" :save-enabled="questionSaveEnabled" :tools-pending="mockEdits.has(selected?.questionIndex ?? -1)" :busy="busy"
-    :save-error="!questionRecovery || activeQuestionRecovery ? questionError : ''" :save-notice="questionNotice"
-    :save-recovery="activeQuestionRecovery?.phase" @save="saveQuestion" @clear="clearQuestion" @recover="recoverQuestion"
-    @close="closeQuestion" @turn="changeSelectedTurn" @remove="removeQuestion"
-    @environment="changeQuestionEnvironment" @tools="changeQuestionTools"
+    :turn-index="selected?.turnIndex ?? 0" :saved="selectedQuestionSaved" :can-copy="canEditCopy" @edit="toggleCopy()"
+    :editable="editingQuestions && !selectedQuestion?.turns[0]?.reviewed_turn_count" :locked="fieldsLocked" :removable="editable && canRemoveSelected"
+    :repository="repository" :agent-id="agentId"
+    :return-focus="questionOpener" :individual-save="canSaveIndividually || editingCopy"
+    :dirty="editingCopy ? hasEdits : questionDirty" :save-enabled="editingCopy ? !fieldsLocked && !mockEdits.size : questionSaveEnabled" :tools-pending="mockEdits.has(selected?.questionIndex ?? -1)" :busy="busy"
+    :save-error="editingCopy ? error : !questionRecovery || activeQuestionRecovery ? questionError : ''" :save-notice="questionNotice"
+    :save-recovery="activeQuestionRecovery?.phase" @save="editingCopy ? save() : saveQuestion()" @clear="editingCopy ? clear() : clearQuestion()" @recover="recoverQuestion"
+    @close="editingCopy ? toggleCopy(true) : closeQuestion()" @turn="changeSelectedTurn" @remove="removeQuestion"
+    @tools="changeQuestionTools"
     @invalid="selected && onMockEdit(selected.questionIndex, $event)" />
   <EvaluationConfirmation :open="confirmation !== null" :source="source"
     :title="confirmation === 'delete' ? 'Delete this question set?' : 'Discard the changes?'"

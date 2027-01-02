@@ -151,7 +151,7 @@ class EvaluationQuestionInput(BaseModel):
     tool_effects_mode: Literal["live", "isolated"] | None = Field(
         default=None,
         exclude_if=lambda value: value is None,
-        description="Accepted effects policy. Null preserves historical live behavior, or the saved policy on edits.",
+        description="Omit to preserve a saved policy on edits. New runs default to isolated tools.",
     )
     scenario_id: StrictStr | None = None
     eval_environment: StrictStr | None = None
@@ -172,8 +172,6 @@ class EvaluationQuestionInput(BaseModel):
                 or t.forbidden_tool_calls
             ):
                 raise ValueError("A reviewed example requires one verdict reference and no tool requirements")
-        if self.tool_effects_mode == "isolated" and self.scenario_id is None:
-            raise ValueError("Isolated questions require a stable scenario_id")
         if len({mock.tool_id for mock in self.tool_mocks}) != len(self.tool_mocks) or len(
             {mock.tool_name for mock in self.tool_mocks}
         ) != len(self.tool_mocks):
@@ -185,7 +183,12 @@ class EvaluationQuestionInput(BaseModel):
 
 
 def load_answered_questions(path: Path) -> tuple[list[EvaluationQuestionInput], int]:
-    """Load every scenario whose turns all have a reference answer, and count the scenarios left out."""
+    questions, excluded = split_question_scenarios(path)
+    return questions, len(excluded)
+
+
+def split_question_scenarios(path: Path) -> tuple[list[EvaluationQuestionInput], list[EvalDataset]]:
+    """Keep incomplete conversations separate from executable questions."""
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
@@ -196,7 +199,7 @@ def load_answered_questions(path: Path) -> tuple[list[EvaluationQuestionInput], 
         raise ValueError(f"Dataset file must contain a JSON array: {path}")
 
     questions: list[EvaluationQuestionInput] = []
-    excluded_scenarios = 0
+    excluded_scenarios: list[EvalDataset] = []
     for item in raw:
         scenario = EvalDataset.model_validate(item)
         if any(turn.required_tool_arguments for turn in scenario.turns):
@@ -210,7 +213,7 @@ def load_answered_questions(path: Path) -> tuple[list[EvaluationQuestionInput], 
                 "carry; author a product-native question set instead of dropping those controls"
             )
         if not scenario.turns or any(not turn.reference_response for turn in scenario.turns):
-            excluded_scenarios += 1
+            excluded_scenarios.append(scenario)
             continue
         for turn in scenario.turns:
             if not turn.user_message or turn.user_message != turn.user_message.strip():

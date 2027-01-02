@@ -8,25 +8,18 @@ import type { EvaluationCompanion, EvaluationWorkspaceConversation } from "../..
 
 const companion = shallowRef<EvaluationCompanion | null>(null);
 const runAnswer = shallowRef<HTMLElement | null>(null);
-const runAnswerHeader = shallowRef<HTMLElement | null>(null);
-const detailTarget = shallowRef<HTMLElement | null>(null);
 const reviewAnswer = shallowRef<HTMLElement | null>(null);
-const reviewAnswerHeader = shallowRef<HTMLElement | null>(null);
 const conversation = shallowRef<EvaluationWorkspaceConversation | null>(null);
 const conversationTarget = shallowRef<HTMLElement | null>(null);
 const runPane = ref<InstanceType<typeof EvaluationAnswerWorkspace> | null>(null);
-const detailPane = ref<InstanceType<typeof EvaluationAnswerWorkspace> | null>(null);
 const review = ref<InstanceType<typeof EvaluationAnswerWorkspace> | null>(null);
 const reviewAnswerPane = ref<InstanceType<typeof DrawerCompanionPanel> | null>(null);
 const answerPanelId = useId();
 const emptyCompanion = { closeLabel: "Close answer", returnFocus: () => null };
-const detail = computed(() => companion.value?.detail);
 const target = computed(() => (conversation.value && reviewAnswer.value) || runAnswer.value);
-const headerTarget = computed(() => (conversation.value && reviewAnswerHeader.value) || runAnswerHeader.value);
 const answerHeader = computed(() => conversation.value ? reviewAnswerPane.value?.headerTargets : runPane.value?.headerTargets);
-const detailHeader = computed(() => detailPane.value?.headerTargets);
 const conversationActions = computed(() => review.value?.headerTargets?.actions);
-provide(evaluationWorkspaceCompanionKey, { companion, target, headerTarget, detailTarget, detailHeader, conversation, conversationTarget, conversationActions, answerHeader });
+provide(evaluationWorkspaceCompanionKey, { companion, target, conversation, conversationTarget, conversationActions, answerHeader });
 
 watch([() => conversation.value?.focusKey, () => conversation.value?.close], ([key], _, cleanup) => {
   if (key === undefined) return;
@@ -43,22 +36,13 @@ function closeConversation() {
   <AcornSplitLayout class="evaluation-work-area" :view="conversation ? 'companion' : 'primary'" :resizable="false"
     primary-label="Evaluations" companion-label="Conversation review workspace" @split-dismiss-request.stop="closeConversation">
     <template #primary>
-      <EvaluationAnswerWorkspace ref="detailPane" v-bind="detail ?? emptyCompanion" :primary-label="detail ? 'Candidate details' : 'Evaluation workspace'" header-controls
-        :suppress-open-focus="Boolean(conversation)" @close="companion?.closeDetail()">
-        <EvaluationAnswerWorkspace ref="runPane" class="evaluation-run-workspace" :class="{ 'is-promoted': detail }"
-          v-bind="companion?.options ?? emptyCompanion" primary-label="Evaluation run" header-controls
-          :expanded="Boolean(detail || companion?.options.expanded)" :suppress-open-focus="Boolean(conversation || detail)"
-          @close="companion?.close()">
-          <slot />
-          <template v-if="companion?.options.headerContent" #header>
-            <div ref="runAnswerHeader"></div>
-          </template>
-          <template #answer>
-            <div ref="runAnswer" :class="{ 'evaluation-companion-content': companion?.options.companionScroll === 'content' }"></div>
-          </template>
-        </EvaluationAnswerWorkspace>
+      <EvaluationAnswerWorkspace ref="runPane" class="evaluation-run-workspace"
+        v-bind="companion?.options ?? emptyCompanion" primary-label="Evaluation run" header-controls
+        :expanded="Boolean(companion?.options.expanded)" :suppress-open-focus="Boolean(conversation)"
+        @close="companion?.close()">
+        <slot />
         <template #answer>
-          <div ref="detailTarget" class="evaluation-companion-content"></div>
+          <div ref="runAnswer" :class="{ 'evaluation-companion-content': companion?.options.companionScroll === 'content' }"></div>
         </template>
       </EvaluationAnswerWorkspace>
     </template>
@@ -73,9 +57,6 @@ function closeConversation() {
           :title="companion.options.title" :close-label="companion.options.closeLabel"
           :body-scroll="companion.options.companionScroll" :return-focus="companion.options.returnFocus"
           suppress-open-focus @close="companion.close()">
-          <template v-if="companion.options.headerContent" #header>
-            <div ref="reviewAnswerHeader"></div>
-          </template>
           <div ref="reviewAnswer" class="evaluation-companion-content"></div>
         </DrawerCompanionPanel>
         <template #answer>
@@ -90,8 +71,7 @@ function closeConversation() {
 .evaluation-work-area {
   --acorn-split-layout-expanded-inset: var(--acorn-space-2);
 }
-.evaluation-conversation-workspace[view="companion"],
-.evaluation-run-workspace.is-promoted {
+.evaluation-conversation-workspace[view="companion"] {
   --acorn-split-layout-expanded-inset: 0;
 }
 .evaluation-companion-content {

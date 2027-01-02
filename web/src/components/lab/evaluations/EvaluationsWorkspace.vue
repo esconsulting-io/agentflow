@@ -490,6 +490,7 @@ function closeSetup() {
 function repeatRun(position: number | undefined, launcher: HTMLElement | null, holdout?: boolean) {
   if (result.value) beginSetup(launcher, result.value, position, holdout);
 }
+const runTones = { completed: "success", failed: "danger", running: "info", queued: "neutral", cancelled: "neutral" } as const;
 function createSet() {
   creatingSet.value = true;
   void nextTick(focusHeading);
@@ -538,8 +539,8 @@ function savedSet(set: QuestionSet) {
     reloadSavedSet(set);
   } else {
     updateSet(set);
-    closeSet();
-    change({ tab: "sets", set: set.id });
+    if (creatingSet.value) closeSet();
+    change({ tab: "sets", set: set.id }, Boolean(route.value.set));
   }
   void loadSets();
 }
@@ -593,7 +594,7 @@ holdStartupWhile(() => runsLoading.value || setsLoading.value
                           data-acorn-table-row-highlight :href="link(href(openingRun(row.id)))" @activate="followRun($event, row.id)">
                           <template v-if="narrow" #label><AcornText><span class="record-name">{{ value }}</span></AcornText></template>
                         </TableRecordIdentity>
-                        <AcornBadge v-else-if="columnId === 'status'" size="sm" data-table-badge-typography="intrinsic" tone="neutral">{{ value }}</AcornBadge>
+                        <AcornBadge v-else-if="columnId === 'status'" size="sm" data-table-badge-typography="intrinsic" :tone="runTones[row.status]">{{ value }}</AcornBadge>
                         <AcornText v-else><span :data-acorn-table-numeric="column.alignment === 'end' ? '' : undefined">{{ value }}</span></AcornText>
                       </template>
                       <template #state="{ kind, message }"><CollectionLoadingState v-if="kind === 'loading'" :message="message" /></template>
@@ -656,7 +657,7 @@ holdStartupWhile(() => runsLoading.value || setsLoading.value
             </AcornButton>
             <AcornText v-if="detailNotice" size="sm" role="status"><p>{{ detailNotice }}</p></AcornText>
           </AcornContentSection>
-          <EvaluationSetEditor v-if="detail" ref="setEditor" :key="`${detail.id}:${editorRevision}`" :repository="repository" :set="detail"
+          <EvaluationSetEditor v-if="detail" ref="setEditor" :can-copy="!!viewer" @check-catalog="checkQuestionSetList" :key="`${detail.id}:${editorRevision}`" :repository="repository" :set="detail"
             @run="beginSetup($event)" :creator="creatorName(detail)" :save-bar-target="setSaveBar" :detail-heading="setHeading" :actions-target="setActionsTarget"
             :editable="canEditQuestionSet(detail, viewer)" @saved="savedSet" @question-saved="questionSaved" @deleted="deletedSet" @reloaded="reloadSavedSet" />
           <AcornInlineAlert v-else-if="detailError" tone="danger" announcement="polite">

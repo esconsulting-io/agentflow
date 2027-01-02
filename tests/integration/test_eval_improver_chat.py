@@ -265,7 +265,9 @@ async def question_set(principal: AuthenticatedPrincipal, count: int = 2) -> str
             name=f"Improver {uuid4().hex}",
             questions=[
                 EvaluationQuestionInput(
-                    scenario_id=f"sum-{n}", turns=[QuestionTurn(question=f"{n} + {4 - n}?", expected_answer="4")]
+                    tool_effects_mode="live",
+                    scenario_id=f"sum-{n}",
+                    turns=[QuestionTurn(question=f"{n} + {4 - n}?", expected_answer="4")],
                 )
                 for n in range(count)
             ],

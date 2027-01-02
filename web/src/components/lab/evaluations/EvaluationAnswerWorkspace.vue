@@ -77,8 +77,8 @@ defineExpose({
       <DrawerCompanionPanel ref="panel" :id="panelId" :open="Boolean(title)" :compact="compact"
         :title="title ?? 'Answer review'" :focus-key="focusKey" :close-label="closeLabel" :body-scroll="bodyScroll"
         :suppress-open-focus="suppressOpenFocus" :header-controls="headerControls"
+        :fallback-focus="split?.element?.querySelector<HTMLElement>('[role=tab][aria-selected=true]')"
         :return-label="returnLabel ?? 'Back to results'" :return-focus="returnFocus" @close="emit('close')">
-        <template v-if="$slots.header" #header><slot name="header" /></template>
         <slot v-if="companionScroll === 'content'" name="answer" />
         <AcornBox v-else inset="md"><slot name="answer" /></AcornBox>
       </DrawerCompanionPanel>

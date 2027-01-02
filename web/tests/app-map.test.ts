@@ -37,7 +37,7 @@ test('the Question editor drawer distinguishes individual saves, set drafts and 
   assert.equal(editor?.kind, 'drawer');
   assert.equal(editor?.view, '/lab/evals?tab=sets&set=:setId');
   assert.deepEqual(editor?.modes?.map(mode => [mode.id, mode.facts.saves]), [
-    ['existing-question', 'itself'], ['set-draft', 'parent-draft'], ['read-only', 'none'],
+    ['existing-question', 'itself'], ['set-draft', 'parent-draft'], ['packaged', 'new-question-set'], ['read-only', 'none'],
   ]);
 });
 

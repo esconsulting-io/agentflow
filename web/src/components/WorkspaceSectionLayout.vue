@@ -33,7 +33,9 @@ const layout = ref<AcornMainWorkAreaRef | null>(null);
 const heading = ref<HTMLElement | null>(null);
 const sectionWidth = inject(sectionWidthKey, null);
 const measuredWidth = ref(Infinity);
-const compactNavigation = computed(() => props.compact ?? ((sectionWidth?.value ?? measuredWidth.value) < 960));
+const width = computed(() => sectionWidth?.value ?? measuredWidth.value);
+const compactNavigation = computed(() => props.compact ?? width.value < 960);
+const backOnly = computed(() => props.breadcrumb?.titleInPage && width.value < 480);
 
 watch([() => layout.value?.element, () => props.compact], ([element, compact], _, onCleanup) => {
   if (!element || compact !== undefined) return;
@@ -67,7 +69,7 @@ defineExpose({ headingElement: () => heading.value });
       </slot>
     </template>
     <template #surface-header>
-      <AcornSurfaceHeader class="agents-page-header" :breadcrumbs="Boolean(breadcrumb)">
+      <AcornSurfaceHeader class="agents-page-header" :breadcrumbs="Boolean(breadcrumb)" :action-layout="breadcrumb?.titleInPage ? 'responsive' : 'inline'">
         <div :slot="breadcrumb ? 'breadcrumbs' : 'heading'" class="agents-header-identity">
           <AcornButton v-if="compactNavigation" variant="ghost" size="sm">
             <button type="button" aria-label="Open navigation" :aria-expanded="menuOpen" aria-controls="agents-mobile-navigation"
@@ -75,10 +77,17 @@ defineExpose({ headingElement: () => heading.value });
               <AppIcon name="navigation.menu" data-acorn-button-icon="start" />
             </button>
           </AcornButton>
-          <AcornBreadcrumb v-if="breadcrumb" variant="path">
+          <AcornBreadcrumb v-if="breadcrumb" :variant="backOnly ? 'back' : 'path'">
             <nav aria-label="Breadcrumb">
               <ol role="list">
-                <li><a :href="breadcrumb.href" @click="$emit('navigate-parent', $event)"><AcornText size="md"><span>{{ breadcrumb.label }}</span></AcornText></a></li>
+                <li v-if="backOnly">
+                  <AcornButton variant="ghost" size="icon-sm">
+                    <a :href="breadcrumb.href" :aria-label="breadcrumb.label" @click="$emit('navigate-parent', $event)">
+                      <AppIcon name="action.back" data-acorn-button-icon="start" />
+                    </a>
+                  </AcornButton>
+                </li>
+                <li v-else><a :href="breadcrumb.href" @click="$emit('navigate-parent', $event)"><AcornText size="md"><span>{{ breadcrumb.label }}</span></AcornText></a></li>
                 <li aria-current="page">
                   <AcornHeading size="sm">
                     <component :is="headingId ? 'h1' : 'h2'" :id="headingId" ref="heading"

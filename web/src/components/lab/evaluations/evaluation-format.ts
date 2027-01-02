@@ -1,4 +1,4 @@
-import type { Attempt, Metric, QuestionSet, Turn } from "../../../lib/evaluations/contracts";
+import type { Attempt, Metric, QuestionSet, Run, Turn } from "../../../lib/evaluations/contracts";
 
 import { projectSavedConversationTimeline } from "../../../lib/sdk-chat-repository.ts";
 
@@ -123,6 +123,10 @@ export function reviewedTurns(turn: Turn): ReviewedTurn[] {
     return Array.isArray(turns) && turns.length === turn.reviewed_turn_count &&
       turns.every(t => typeof t?.question === "string" && typeof t.candidate_answer === "string" && typeof t.expected_answer === "string") ? turns : [];
   } catch { return []; }
+}
+
+export function questionTitle(question: Run["questions"][number]) {
+  return `Question ${(question.question_position ?? question.position) + 1}`;
 }
 
 export function questionLabel(turn?: Turn) {

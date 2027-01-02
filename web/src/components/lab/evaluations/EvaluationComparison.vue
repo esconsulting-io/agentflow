@@ -16,13 +16,13 @@ import EvaluationLeaderboard from "./EvaluationLeaderboard.vue";
 import EvaluationParetoChart from "./EvaluationParetoChart.vue";
 
 const props = defineProps<{
-  run: Run; report: Report; stats: readonly CandidateStats[]; difficulty: readonly QuestionDifficulty[]; selectedAttemptId?: string;
+  run: Run; report: Report; stats: readonly CandidateStats[]; difficulty: readonly QuestionDifficulty[];
   detailsPosition?: number;
   label: (position: number) => string; reasoning: (position: number) => string | undefined;
 }>();
 const emit = defineEmits<{
   candidate: [position: number, opener: HTMLElement]; configuration: [position: number | null];
-  changes: [change: string, position: number]; failures: [position: number]; "open-attempt": [attemptId: string, opener: HTMLElement];
+  changes: [change: string, position: number]; failures: [position: number]; "open-attempt": [attemptId: string];
 }>();
 const axis = ref<ParetoAxis>("cost"), log = ref(true), target = ref<number | null>(null);
 const showLabels = ref(false);
@@ -134,8 +134,8 @@ watch(configurationPosition, position => emit("configuration", position), { imme
       </template>
     </EvaluationLeaderboard>
     <EvaluationSettingsDrawer v-if="settingsOpen" :run="run" :baseline="baseline" :label="label" @close="settingsOpen = false" />
-    <EvaluationAttemptMatrix v-if="!agreement && stats.length > 1" :run="run" :stats="stats" :difficulty="difficulty" :selected-attempt-id="selectedAttemptId"
-      :label="label" :reasoning="reasoning" @open-attempt="(id, opener) => emit('open-attempt', id, opener)" />
+    <EvaluationAttemptMatrix v-if="!agreement && stats.length > 1" :run="run" :stats="stats" :difficulty="difficulty"
+      :label="label" :reasoning="reasoning" @open-attempt="emit('open-attempt', $event)" />
   </AcornStack>
 </template>
 <style scoped>

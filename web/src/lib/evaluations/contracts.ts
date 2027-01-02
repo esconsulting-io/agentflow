@@ -39,6 +39,7 @@ export interface QuestionSet extends SetInput {
   mocked_tools?: string[];
   live_tools?: string[] | null;
   excluded_scenario_count?: number;
+  incomplete_questions?: CaseInput[];
 }
 export { EvaluationQuestionSetError } from '../../../integration/dist/conversation.js';
 export interface Environment {
@@ -284,4 +285,4 @@ export interface EvaluationsRepository {
   validate(run: Run, position: number, input: { question_set_ids: string[]; max_cost_usd: string }, key: string, signal: AbortSignal): Promise<Run>;
   retire(): void;
 }
-export type QuestionSetRepository = Pick<EvaluationsRepository, "questionSet" | "environments" | "mockTools" | "mockTemplate" | "saveQuestion" | "saveSet" | "deleteSet">;
+export type QuestionSetRepository = Pick<EvaluationsRepository, "questionSet" | "mockTools" | "mockTemplate" | "saveQuestion" | "saveSet" | "deleteSet">;

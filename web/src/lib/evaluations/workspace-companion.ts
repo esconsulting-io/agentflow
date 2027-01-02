@@ -10,7 +10,6 @@ export interface EvaluationCompanionOptions {
   primaryFraction?: number;
   expanded?: boolean;
   companionScroll?: "panel" | "content";
-  headerContent?: boolean;
   returnFocus: () => HTMLElement | null;
 }
 
@@ -25,9 +24,7 @@ export type AnswerLayout = typeof answerLayouts[number];
 
 export interface EvaluationCompanion {
   options: EvaluationCompanionOptions;
-  detail?: EvaluationCompanionOptions;
   close: () => void;
-  closeDetail: () => void;
 }
 
 export interface EvaluationWorkspaceConversation {
@@ -44,9 +41,6 @@ export interface EvaluationAnswerHeaderTargets {
 export const evaluationWorkspaceCompanionKey: InjectionKey<{
   companion: ShallowRef<EvaluationCompanion | null>;
   target: Readonly<Ref<HTMLElement | null>>;
-  headerTarget: Readonly<Ref<HTMLElement | null>>;
-  detailTarget: ShallowRef<HTMLElement | null>;
-  detailHeader: Readonly<Ref<EvaluationAnswerHeaderTargets | undefined>>;
   conversation: ShallowRef<EvaluationWorkspaceConversation | null>;
   conversationTarget: ShallowRef<HTMLElement | null>;
   conversationActions: Readonly<Ref<HTMLElement | null | undefined>>;

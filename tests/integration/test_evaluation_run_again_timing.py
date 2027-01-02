@@ -80,7 +80,7 @@ async def test_run_again_preserves_frozen_inputs_and_reports_union_of_approval_w
             max_cost_usd="1.50",
         )
         _, _, frozen = await run_again_questions(request)
-        assert frozen == [question]
+        assert frozen == [question.model_copy(update={"tool_effects_mode": "isolated"})]
         configurations, judge_overrides, lineage, saved_configuration = await run_again_configurations(request)
         assert lineage is None
         assert saved_configuration is None

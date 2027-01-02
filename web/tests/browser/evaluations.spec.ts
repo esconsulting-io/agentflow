@@ -262,12 +262,10 @@ test.describe("question set creation", () => {
     await expect(creation.getByRole("region", { name: "Questions", exact: true })).toBeHidden();
     const options = creation.getByRole("group", { name: "Question entry method", exact: true }).locator("[data-acorn-radio-options]");
     const nameField = creation.locator("acorn-input").filter({ has: page.getByRole("textbox", { name: "Name", exact: true }) });
-    const environment = creation.getByRole("group", { name: "Evaluation environment settings", exact: true });
     const questionFile = creation.locator("acorn-content-section").filter({ has: page.getByRole("heading", { name: "Question file", exact: true }) });
     await expectVerticalGap(title, options, 16);
     await expectVerticalGap(options, nameField, 16);
-    await expectVerticalGap(nameField, environment, 16);
-    await expectVerticalGap(environment, questionFile, 32);
+    await expectVerticalGap(nameField, questionFile, 32);
     await creation.getByRole("textbox", { name: "Name", exact: true }).fill("Onboarding review");
     const downloaded = page.waitForEvent("download");
     await creation.getByRole("link", { name: "Download CSV template", exact: true }).click();
@@ -303,12 +301,9 @@ test.describe("question set creation", () => {
     const creation = page.getByRole("main", { name: "New question set", exact: true });
     await creation.getByRole("textbox", { name: "Name", exact: true }).fill("Support review");
     await expect(creation.getByRole("radio", { name: "Add manually", exact: true })).toBeChecked();
-    await expect(creation.getByRole("combobox", { name: "Question set environment", exact: true })).toBeVisible();
+    await expect(creation.getByRole("combobox", { name: "Question set environment", exact: true })).toHaveCount(0);
     await expect(creation.getByRole("link", { name: "Download CSV template", exact: true })).toBeHidden();
     await expect(creation.getByRole("heading", { name: "No questions yet", exact: true })).toBeVisible();
-    const environment = creation.getByRole("group", { name: "Evaluation environment settings", exact: true });
-    const questions = creation.getByRole("region", { name: "Questions", exact: true });
-    await expectVerticalGap(environment, questions, 32);
     await addFirstManualQuestion(page, "Who is on call for support?", "Check the support schedule.");
     await expect(creation.getByRole("button", { name: "Who is on call for support?", exact: true })).toBeVisible();
     await expect(creation.getByRole("heading", { name: "Questions", exact: true })).toBeFocused();
@@ -346,15 +341,12 @@ test("local/lab.evals.question-sets.manage", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Review readiness", level: 1 })).toBeVisible();
   await expect(page.getByRole("tablist", { name: "Evaluation sections" })).toBeHidden();
   const questions = main.getByRole("table", { name: "Question turns" });
-  const setEnvironment = main.getByRole("combobox", { name: "Question set environment", exact: true });
   const addQuestions = main.getByRole("button", { name: "Add questions", exact: true });
   const search = main.getByRole("searchbox", { name: "Search questions", exact: true });
   const section = main.getByRole("region", { name: "Questions", exact: true });
-  await expect(setEnvironment).toBeVisible();
   await expect(section.getByRole("heading", { name: "Questions", exact: true })).toBeVisible();
   await expect(section.getByRole("button", { name: "Add questions", exact: true })).toBeVisible();
-  expect((await addQuestions.boundingBox())!.y).toBeLessThan((await setEnvironment.boundingBox())!.y);
-  expect((await setEnvironment.boundingBox())!.y).toBeLessThan((await search.boundingBox())!.y);
+  expect((await addQuestions.boundingBox())!.y).toBeLessThan((await search.boundingBox())!.y);
   await expect(main.getByRole("textbox", { name: "Name", exact: true })).toHaveCount(0);
   await search.fill("billing");
   await expect(main.getByRole("heading", { name: "No matching questions", exact: true })).toBeVisible();
@@ -376,7 +368,7 @@ test("local/lab.evals.question-sets.manage", async ({ page }) => {
   await expect(setActionTrigger(setHeader(page))).toBeFocused();
   await expect(search).toHaveValue("checklist");
   await expect(questions.getByRole("columnheader")).toHaveText([
-    "Turn", "Question", "Expected answer", "Environment", "Required tools", "Forbidden tools",
+    "Turn", "Question", "Expected answer", "Required tools", "Forbidden tools",
   ]);
   const first = questions.getByRole("button", { name: "Where is the checklist?", exact: true });
   await expect(first).toBeVisible();
@@ -385,8 +377,6 @@ test("local/lab.evals.question-sets.manage", async ({ page }) => {
   const content = settings.getByRole("region", { name: "Question and answer" });
   await expect(content.getByRole("heading", { name: "Question and answer" })).toBeVisible();
   await expect(content.getByRole("textbox", { name: "Question", exact: true })).toHaveValue("Where is the checklist?");
-  const environment = settings.getByRole("region", { name: "Evaluation environment" });
-  await expect(environment.getByRole("combobox", { name: "Environment", exact: true })).toBeVisible();
   await expect(settings.getByRole("button", { name: /Add question|Add follow-up/ })).toHaveCount(0);
   await settings.getByRole("textbox", { name: "Expected answer", exact: true }).fill("In the support handbook.");
   await clickSettledClose(settings.getByRole("button", { name: "Close question settings" }));
@@ -401,14 +391,13 @@ test("local/lab.evals.question-sets.manage", async ({ page }) => {
   await expect(settings).toBeHidden();
   const firstRow = questions.getByRole("row").filter({ has: page.getByRole("button", { name: "Where is the checklist?", exact: true }) });
   await expect(firstRow.getByRole("cell")).toHaveText([
-    "1", "In the support handbook.", "—", "1", "2",
+    "1", "In the support handbook.", "1", "2",
   ]);
 
   await addQuestions.click();
   await page.getByRole("menuitem", { name: "Add follow-up", exact: true }).click();
   await page.getByRole("menuitem", { name: "Where is the checklist?", exact: true }).click();
   const followUp = page.getByRole("dialog", { name: "Follow-up 1 for question 1", exact: true });
-  await expect(followUp.getByText("Applies to every turn in this question.", { exact: true })).toBeVisible();
   await followUp.getByRole("textbox", { name: "Question", exact: true }).fill("Who keeps it up to date?");
   await followUp.getByRole("textbox", { name: "Expected answer", exact: true }).fill("The support lead.");
   await page.keyboard.press("Escape");
@@ -430,9 +419,6 @@ test("local/lab.evals.question-sets.manage", async ({ page }) => {
   await second.getByRole("textbox", { name: "Question", exact: true }).fill("When should I review it?");
   await second.getByRole("textbox", { name: "Expected answer", exact: true }).fill("Before taking the first support shift.");
   await page.keyboard.press("Escape");
-  await setEnvironment.click();
-  await page.getByRole("option", { name: "Support handbook", exact: true }).click();
-  await expect(firstRow.getByRole("cell", { name: "Support handbook", exact: true })).toBeVisible();
   await main.getByRole("button", { name: "Save question set", exact: true }).click();
   await expect(main.getByRole("status").filter({ hasText: "Question set saved." })).toBeVisible();
   await breadcrumb.getByRole("link", { name: "Question sets", exact: true }).click();
@@ -878,7 +864,7 @@ test("Model performance keeps the measures inline and opens chart settings on de
 test("local/lab.evals.results.compare", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(entry + "?run=demo-onboarding&answer=answer-2&questionView=checks&keep=yes");
-  const groupedAnswer = answerPanel(page, "What should I do on my first day?");
+  const groupedAnswer = answerPanel(page, "Question 1");
   await expect(groupedAnswer.getByText("Consult the onboarding guide.")).toBeVisible();
   await expect(page.getByRole("table", { name: "Question results" })).toBeVisible();
   await expect.poll(() => groupedAnswer.evaluate(panel => {
@@ -1020,7 +1006,8 @@ test("local/lab.evals.results.compare", async ({ page }) => {
   await page.getByRole("button", { name: /Claude Haiku 4\.5.*Attempt 1/ }).click();
   await expect(groupedAnswer.getByText("Consult the onboarding guide.")).toBeVisible();
   await expect(groupedAnswer.getByRole("button", { name: "Previous answer" })).toHaveCount(0);
-  await page.getByRole("table", { name: "Question results" }).getByRole("button", { name: /GPT-5\.4.*Attempt 1/ }).click();
+  await page.getByRole("button", { name: "What should I do on my first day?", exact: true }).click();
+  await page.getByRole("table", { name: "Attempts" }).getByRole("button", { name: /GPT-5\.4.*Attempt 1/ }).click();
   await expect(page).toHaveURL(/answer=answer-1/);
   await expect(page).toHaveURL(/keep=yes/);
   await page.goto(entry + "?run=demo-onboarding&answer=another-run");
@@ -1158,14 +1145,14 @@ test("the run page keeps its header and restores the filtered attempt table", as
   await expect(search).toHaveValue("does not identify the checklist");
   await expect(table.getByRole("row")).toHaveCount(2);
   const attempt = table.getByRole("button", { name: /Claude Haiku 4\.5.*attempt 1/i });
-  const answer = answerPanel(page, "What should I do on my first day?");
+  const answer = answerPanel(page, "Question 1");
   await table.getByRole("cell", { name: "Fail", exact: true }).click();
   await expect(answer).toBeVisible();
   await page.goBack();
   await expect(answer).toBeHidden();
   await attempt.press("Enter");
   await expect(answer.getByText("Consult the onboarding guide.", { exact: true })).toBeVisible();
-  await expect(answer.getByRole("heading", { name: "What should I do on my first day?", exact: true })).toBeFocused();
+  await expect(answer.getByRole("heading", { name: "Question 1", exact: true })).toBeFocused();
   await expect(table).toBeVisible();
   await expect(attempt).toHaveAttribute("aria-current", "true");
   await expectWorkspaceCompanion(answer);
@@ -1313,12 +1300,12 @@ test("an attempt selected during candidate entry keeps its answer open", async (
     (attempt as HTMLButtonElement).click();
     await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
   }, await failed.elementHandle());
-  const question = "What should I do on my first day?";
+  const question = "Question 1";
   await expect(answerPanel(page, question).getByRole("heading", { name: question, exact: true })).toBeFocused();
-  await expect(failed).toBeInViewport();
+  await expect(page.getByRole("tab", { name: "Questions", exact: true })).toHaveAttribute("aria-selected", "true");
 });
 
-test("the leaderboard opens candidate details and filtered questions with sibling answer evidence", async ({ page }) => {
+test("the leaderboard opens configuration and metrics without duplicating question navigation", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(entry + "?run=demo-onboarding");
   const leaderboard = page.getByRole("table", { name: "Candidate comparison" });
@@ -1336,89 +1323,19 @@ test("the leaderboard opens candidate details and filtered questions with siblin
   await expect(panel.getByRole("heading", { name: "GPT-5.4 · Low" })).toBeFocused();
   await expectWorkspaceCompanion(panel);
   await expect(leaderboard).toBeVisible();
-  await expect(panel.locator(':scope > [slot="header-content"]').getByRole("tablist", { name: "Candidate sections" })).toHaveAttribute("data-acorn-tabs-list", "underline");
-  await expect(panel.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
-  const overview = panel.getByRole("tabpanel", { name: "Overview" });
-  const information = overview.locator('acorn-information-list > dl[aria-label="Candidate overview"]');
-  await expect(information.getByText("Task success", { exact: true })).toBeVisible();
+  await expect(panel.getByRole("tablist")).toHaveCount(0);
+  const information = panel.locator('dl[aria-label="Candidate overview"]');
   await expect(information.getByText("Support agent", { exact: true })).toBeVisible();
-  await expect(information.locator("div").filter({ has: page.getByText("Scored", { exact: true }) }).getByRole("definition")).toHaveText("1 of 1");
-  await expect(information.locator("div").filter({ has: page.getByText("Tokens per attempt", { exact: true }) }).getByRole("definition")).toHaveText("189");
-  await expect(overview.getByRole("img", { name: /attempt outcomes/ })).toHaveCount(0);
-  await panel.getByRole("tab", { name: "Overview" }).press("ArrowRight");
-  const questionsTab = panel.getByRole("tab", { name: "Questions" });
-  await expect(questionsTab).toBeFocused();
-  await expect(questionsTab).toHaveAttribute("aria-selected", "true");
-  const questionsPanel = panel.getByRole("tabpanel", { name: "Questions" });
-  await expect(questionsPanel).toHaveAttribute("id", (await questionsTab.getAttribute("aria-controls"))!);
-  await expect(questionsPanel.getByRole("button", { name: /^Question(?::|$)/ })).toHaveCount(0);
-  const table = panel.getByRole("table", { name: "Question results" });
-  await expect(table.getByRole("row").filter({ hasText: "first day" })).toContainText("Pass");
-  await expect(table.getByRole("row")).toHaveCount(2);
-  const search = panel.getByRole("searchbox", { name: "Search questions and answers" });
-  await search.fill("missing question");
-  await expect(panel.getByRole("heading", { name: "No matching answers", exact: true })).toBeVisible();
-  await search.fill("first day");
-  await expect(table.getByRole("row")).toHaveCount(2);
-  await search.clear();
-  await panel.getByRole('button', { name: /^Show filters\b/ }).click();
-  await panel.getByRole("button", { name: "Attempt status", exact: true }).press("Enter");
-  await expect(panel.getByRole("option", { name: "Running", exact: true })).toBeVisible();
-  await panel.getByRole("option", { name: "Completed", exact: true }).click();
-  await expect(table.getByRole("row")).toHaveCount(2);
-  await panel.getByRole("button", { name: "Remove Attempt status filter", exact: true }).click();
-  await panel.getByRole("button", { name: "Verdict", exact: true }).click();
-  await panel.getByRole("option", { name: "Fail", exact: true }).click();
-  await expect(panel.getByRole("heading", { name: "No matching answers", exact: true })).toBeVisible();
-  await panel.getByRole("listbox").press("Escape");
-  await panel.getByRole("button", { name: "Remove Verdict filter", exact: true }).click();
-  const question = table.getByRole("button", { name: "What should I do on my first day?" });
-  await search.fill("first day");
-  await table.getByRole("cell", { name: "Pass", exact: true }).click();
-  const evidence = answerPanel(page, "What should I do on my first day?").filter({ has: page.getByRole("button", { name: "Close answer", exact: true }) }).last();
-  await expect(evidence.getByRole("heading", { name: "What should I do on my first day?", exact: true })).toBeFocused();
-  await expect(leaderboard).toBeHidden();
-  await expect(question).toBeInViewport({ ratio: 0.9 });
-  await expect.poll(async () => (await search.boundingBox())?.width ?? 0).toBeGreaterThan(200);
-  await expect(questionsTab).toHaveAttribute("aria-selected", "true");
-  await expect.poll(async () => {
-    const [left, right] = await Promise.all([panel.boundingBox(), evidence.boundingBox()]);
-    return Boolean(left && right && left.x < right.x && Math.abs(left.y - right.y) <= 1);
-  }).toBe(true);
-  await expect(evidence.getByText("Start with the onboarding checklist in the handbook.", { exact: true }).last()).toBeVisible();
-  const conversation = evidence.getByRole("button", { name: "View conversation", exact: true });
-  await conversation.press("Enter");
-  const expanded = page.locator('acorn-split-layout.evaluation-conversation-workspace');
-  await expect(expanded.getByRole("heading", { name: "Candidate conversation", exact: true })).toBeFocused();
-  await expect.poll(() => expanded.locator("..").evaluate(host => {
-    const pane = host.shadowRoot?.querySelector('[data-pane="companion"]');
-    return pane ? getComputedStyle(pane).animationName : undefined;
-  })).toBe("acorn-split-panel-expand");
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await expect(expanded.locator(':scope > [slot="primary"]').getByRole("button", { name: "Rerun", exact: true })).toBeVisible();
-  await expanded.getByRole("heading", { name: "Candidate conversation", exact: true }).press("Escape");
-  await expect(conversation).toBeFocused();
-  await evidence.getByRole("button", { name: "Close answer", exact: true }).click();
-  await expect(question).toBeFocused();
-  await expect(leaderboard).toBeVisible();
-  await expect(search).toHaveValue("first day");
-  await expect(questionsTab).toHaveAttribute("aria-selected", "true");
-
-  await page.setViewportSize({ width: 390, height: 844 });
-  await question.press("Enter");
-  const compactAnswer = answerPanel(page, "What should I do on my first day?");
-  await expect(compactAnswer.getByRole("heading", { name: "What should I do on my first day?", exact: true })).toBeFocused();
-  await expect(panel).toBeHidden();
-  await compactAnswer.getByRole("button", { name: "Back to question results", exact: true }).click();
-  await expect(question).toBeFocused();
-  await expect(search).toHaveValue("first day");
-  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(information.getByText("Task success", { exact: true })).toHaveCount(0);
+  await expect(information.getByText("Scored", { exact: true })).toHaveCount(0);
+  await expect(information).not.toContainText("p90");
+  await expect(information.locator("div").filter({ has: page.getByText("Tokens", { exact: true }) }).getByRole("definition")).toHaveText("189");
   await panel.getByRole("button", { name: "Close candidate details", exact: true }).click();
   await expect(panel).toBeHidden();
   await expect(candidateRow).toBeFocused();
   await candidate.press("Enter");
   await expect(panel.getByRole("heading", { name: "GPT-5.4 · Low", exact: true })).toBeFocused();
-  await panel.getByRole("tab", { name: "Overview", exact: true }).press("Escape");
+  await page.keyboard.press("Escape");
   await expect(candidate).toBeFocused();
 });
 
@@ -1458,7 +1375,7 @@ test("chart points open a quick view and full candidate details at desktop and p
   const details = quickView.getByRole("button", { name: "View full details" });
   await details.click();
   const panel = page.locator('acorn-panel[label^="Claude Haiku 4.5"]');
-  await expect(panel.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
+  await expect(panel.locator('dl[aria-label="Candidate overview"]')).toBeVisible();
   await expect(quickView).toBeHidden();
   await panel.getByRole("button", { name: "Close candidate details" }).click();
   await expect(details).toBeFocused();
@@ -1484,24 +1401,8 @@ test("chart points open a quick view and full candidate details at desktop and p
   await expect(quickMetrics.getByText("0% (1 of 1 scored)", { exact: true })).toBeVisible();
   await expect(quickView.getByRole("img", { name: /attempt outcomes/ })).toHaveCount(0);
   await details.click();
-  await expect(panel.locator(':scope > [slot="header-content"]').getByRole("tablist", { name: "Candidate sections" })).toHaveAttribute("data-acorn-tabs-list", "underline");
-  const overview = panel.getByRole("tabpanel", { name: "Overview" });
-  await expect(overview.getByText("Tokens per attempt", { exact: true })).toBeVisible();
-  await expect(overview.getByRole("img", { name: /attempt outcomes/ })).toHaveCount(0);
-  await panel.getByRole("tab", { name: "Questions" }).click();
-  const question = panel.getByRole("button", { name: "What should I do on my first day?", exact: true });
-  await question.click();
-  const evidence = page.locator('acorn-panel[label="What should I do on my first day?"]');
-  const title = evidence.getByRole("heading", { name: "What should I do on my first day?", exact: true });
-  await expect(title).toBeVisible();
-  if (await title.evaluate(element => element.scrollWidth > element.clientWidth)) {
-    await expect(evidence.getByRole("group", { name: "What should I do on my first day?", exact: true })).toBeFocused();
-    await page.keyboard.press("Tab");
-  }
-  await expect(title).toBeFocused();
-  await expect(question).toBeHidden();
-  await evidence.getByRole("button", { name: "Back to question results" }).click();
-  await expect(question).toBeFocused();
+  await expect(panel.getByRole("tablist")).toHaveCount(0);
+  await expect(panel.getByText("Tokens", { exact: true })).toBeVisible();
   await panel.getByRole("button", { name: "Back to run" }).click();
   await expect(details).toBeFocused();
   await configuration.click();
@@ -1596,7 +1497,7 @@ test("attempt counts open the matching filtered tab and focus its heading", asyn
 test("a retry replaces the counted failure while preserving the previous answer", async ({ page }) => {
   await page.goto(entry + "?run=demo-onboarding&answer=answer-2&questionView=checks");
   await page.getByRole("button", { name: "Rerun", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Rerun candidate", exact: true }).click();
+  await page.getByRole("menuitem", { name: "This answer", exact: true }).click();
   const tabs = page.getByRole("tablist", { name: "Evaluation run sections" });
   await tabs.getByRole("tab", { name: "Overview", exact: true }).click();
   await expect(page.getByRole("button", { name: "Pending, 1", exact: true })).toBeVisible();
@@ -1642,17 +1543,17 @@ test("Evaluation results clear search and filters independently", async ({ page 
   await expect(search).toBeEmpty();
   await expect(page.getByRole("button", { name: "Remove Question outcome filter", exact: true })).toBeVisible();
   await expect(clearFilters).toBeHidden();
-  const expand = question.getByRole("button", { name: "What should I do on my first day?", exact: true });
+  const opener = question.getByRole("button", { name: "What should I do on my first day?", exact: true });
   await question.getByRole("cell", { name: "2", exact: true }).click();
-  await expect(expand).toHaveAttribute("aria-expanded", "true");
-  const attempt = table.getByRole("button", { name: /GPT-5\.4.*Attempt 1/ });
-  await attempt.press("Enter");
-  await expect(answerPanel(page, "What should I do on my first day?")).toBeVisible();
+  const attempts = page.getByRole("table", { name: "Attempts" });
+  await attempts.getByRole("button", { name: /GPT-5\.4.*Attempt 1/ }).press("Enter");
+  await expect(answerPanel(page, "Question 1")).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(attempt).toBeFocused();
-  await expand.press("Space");
-  await expect(expand).toHaveAttribute("aria-expanded", "false");
-  await expect(attempt).toBeHidden();
+  await expect(opener).toBeFocused();
+  await opener.press("Space");
+  await expect(attempts).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(opener).toBeFocused();
 });
 
 test("leaderboard options choose, change, and clear the baseline for deltas", async ({ page }) => {
@@ -1767,7 +1668,7 @@ test("local/lab.evals.results.compare review filters, transcripts and keyboard a
   page.on("console", message => { if (message.type() === "warning" && /^acorn-/.test(message.text())) issues.push(message.text()); });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(entry + "?run=demo-onboarding&answer=answer-2&candidate=1&questionView=checks");
-  const answer = answerPanel(page, "What should I do on my first day?");
+  const answer = answerPanel(page, "Question 1");
   await expect(answer).toBeVisible();
   await expect(page.getByRole("table", { name: "Question results" })).toBeHidden();
   const judge = answer.getByRole("button", { name: "View judge conversation", exact: true });
@@ -1793,7 +1694,7 @@ test("local/lab.evals.results.compare review filters, transcripts and keyboard a
   await page.getByRole("button", { name: "Return to answer", exact: true }).click();
   await expect(candidate).toBeFocused();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await answer.getByRole("heading", { name: "What should I do on my first day?", exact: true }).scrollIntoViewIfNeeded();
+  await answer.getByRole("heading", { name: "Question 1", exact: true }).scrollIntoViewIfNeeded();
   await page.screenshot({ path: info.outputPath("evaluation-review-phone.png") });
   await answer.getByRole("button", { name: "Back to results", exact: true }).click();
   const title = page.getByRole("heading", { name: "Support onboarding", exact: true, level: 1 });
@@ -1802,27 +1703,32 @@ test("local/lab.evals.results.compare review filters, transcripts and keyboard a
   const question = table.getByRole("button", { name: "What should I do on my first day?", exact: true });
   expect((await question.boundingBox())?.height).toBeLessThan(100);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  const passed = table.getByRole("button", { name: /GPT-5\.4.*Attempt 1/ });
-  await expect(table.getByRole("button", { name: /Claude Haiku 4\.5.*Attempt 1/ })).toBeFocused();
-  await expect(passed).toBeHidden();
+  await expect(question).toBeFocused();
+  await question.click();
+  await expect(answer).toBeVisible();
+  await answer.getByRole("button", { name: "Back to results", exact: true }).click();
   await page.getByRole('button', { name: /^Show filters\b/ }).click();
   await page.getByRole("button", { name: "Remove Candidate filter", exact: true }).click();
-  await expect(passed).toBeVisible();
-  await table.getByRole("button", { name: /Claude Haiku 4\.5.*Attempt 1/ }).click();
+  await question.click();
+  const attempts = page.getByRole("table", { name: "Attempts" });
+  await expect(attempts.getByRole("button", { name: /GPT-5\.4.*Attempt 1/ })).toBeVisible();
+  await attempts.getByRole("button", { name: /Claude Haiku 4\.5.*Attempt 1/ }).click();
   await expect(page).toHaveURL(/answer=answer-2/);
   expect(issues).toEqual([]);
 });
 
 test("local/lab.evals.run.lifecycle re-queues a candidate while preserving its original answer", async ({ page }) => {
   await page.goto(entry + "?run=demo-onboarding&answer=answer-2&questionView=checks");
-  const answer = answerPanel(page, "What should I do on my first day?");
+  const answer = answerPanel(page, "Question 1");
   await answer.locator(':scope > [slot="actions"]').getByRole("button", { name: "Rerun", exact: true }).click();
   const menu = page.getByRole("menu", { name: "Rerun", exact: true });
-  await expect(menu.getByRole("menuitem")).toHaveText(["Rerun candidate", "Rerun candidates for this question", "Rerun judge"]);
-  await menu.getByRole("menuitem", { name: "Rerun candidate", exact: true }).click();
+  await expect(menu.getByRole("menuitem")).toHaveText(["This answer", "All configurations", "Judge only"]);
+  await menu.getByRole("menuitem", { name: "This answer", exact: true }).click();
   await expect(answer.getByText("Consult the onboarding guide.")).toBeVisible();
   await page.getByRole("button", { name: "Close answer", exact: true }).click();
-  await expect(page.getByRole("table", { name: "Question results" }).getByRole("button", { name: /Claude Haiku 4\.5.*Attempt 2/ })).toBeVisible();
+  await page.getByRole("button", { name: "What should I do on my first day?", exact: true }).click();
+  await expect(page.getByRole("table", { name: "Attempts" }).getByRole("button", { name: /Claude Haiku 4\.5.*Attempt 2/ })).toBeVisible();
+  await page.getByRole("button", { name: "Close question", exact: true }).click();
   await expect(page.getByRole("button", { name: "Cancel run", exact: true })).toBeEnabled();
 });
 
@@ -2053,7 +1959,7 @@ test("question settings keep mock edits in a responsive companion pane", async (
 test("saved failure links open the answer with editable Verdict selections", async ({ page }) => {
   await page.goto(entry + "?run=demo-onboarding&runTab=failures&answer=answer-1&failure=answer-2");
   const tabs = page.getByRole("tablist", { name: "Evaluation run sections" });
-  const detail = answerPanel(page, "What should I do on my first day?");
+  const detail = answerPanel(page, "Question 1");
   await expect(tabs.getByRole("tab", { name: "Questions", exact: true })).toHaveAttribute("aria-selected", "true");
   await expect(detail.getByText("The answer does not identify the checklist or where to find it.", { exact: true })).toBeVisible();
   await expect(detail.getByText("Consult the onboarding guide.", { exact: true })).toBeVisible();
@@ -2128,62 +2034,21 @@ test("the attempt matrix and question rows open the same answer review", async (
   await expect(failed).toBeFocused();
   await expect(failed).toHaveAttribute("tabindex", "0");
   await page.keyboard.press("Enter");
-  const split = page.locator("acorn-split-layout.evaluation-run-workspace");
-  const question = "What should I do on my first day?";
-  const review = answerPanel(page, question);
-  const heading = review.getByRole("heading", { name: question, exact: true });
-  const evidence = review.locator('dl[aria-label="Answer review"]');
-  await expect(split).toHaveAttribute("view", "split");
-  await expectWorkspaceCompanion(split.locator(':scope > acorn-panel[slot="companion"]'));
-  await expect.poll(() => split.evaluate(element => element.shadowRoot?.getAnimations().some(animation =>
-    animation instanceof CSSTransition && animation.transitionProperty === "grid-template-columns" && animation.playState === "running"))).toBe(false);
-  await expect(sectionNavigation).toBeHidden();
-  await expect(failed).toBeInViewport();
-  await expect(heading).toBeFocused();
-  await expect(grid.getByRole("gridcell", { selected: true }).getByRole("button")).toHaveAccessibleName(/^Claude Haiku 4\.5/);
-  await expect(evidence).toContainText("Consult the onboarding guide.");
-  await expect(evidence).toContainText("The answer does not identify the checklist or where to find it.");
-  await expect(review.getByRole("button", { name: "Rerun", exact: true })).toBeVisible();
-  await expect(review.getByRole("button", { name: "View judge conversation", exact: true })).toBeVisible();
-  const failedEvidence = await evidence.innerText();
-  const candidate = page.getByRole("table", { name: "Candidate comparison" })
-    .getByRole("button", { name: "GPT-5.4 · Low", exact: true });
-  await candidate.click();
-  const candidatePanel = page.locator('acorn-panel[label="GPT-5.4 · Low"]');
-  await expect(candidatePanel.getByRole("heading", { name: "GPT-5.4 · Low", exact: true })).toBeFocused();
-  await expect(review).toBeHidden();
-  await failed.click();
-  await expect(candidatePanel).toBeHidden();
-  await expect(heading).toBeFocused();
-  await passed.click();
-  await expect(heading).toBeFocused();
-  await expect(grid.getByRole("gridcell", { selected: true }).getByRole("button")).toHaveAccessibleName(/^GPT-5\.4/);
-  await expect.poll(outlineFitsAboveCell).toBe(true);
-  await expect(evidence).toContainText("Start with the onboarding checklist in the handbook.");
-  await expect(review.getByRole("button", { name: "Open attempt in Questions" })).toHaveCount(0);
-  await split.getByRole("button", { name: "Close answer", exact: true }).click();
-  await expect(split).toHaveAttribute("view", "primary");
-  await expect(passed).toBeFocused();
-  await passed.press("Enter");
-  await expect(heading).toBeFocused();
-  await page.keyboard.press("Escape");
-  await expect(passed).toBeFocused();
-  await failed.click();
-  await review.getByRole("button", { name: "Open attempt in Questions", exact: true }).click();
-  await expect(page).toHaveURL(/runTab=questions/);
+  const review = answerPanel(page, "Question 1");
+  await expect(page.getByRole("tab", { name: "Questions", exact: true })).toHaveAttribute("aria-selected", "true");
   await expect(page).toHaveURL(/answer=answer-2/);
-  await expect(page).toHaveURL(/verdict=fail/);
-  await expect(heading).toBeFocused();
+  await expect(review.getByRole("heading", { name: "Question 1" })).toBeFocused();
+  await expect(review).toContainText("Consult the onboarding guide.");
+  await expect(review).toContainText("The answer does not identify the checklist or where to find it.");
   await review.getByRole("button", { name: "Close answer", exact: true }).click();
-  await expect(review).toBeHidden();
-  const row = page.getByRole("table", { name: "Question results" }).getByRole("row").filter({ hasText: question });
-  await row.getByRole("cell", { name: "Fail", exact: true }).click();
-  await expect(heading).toBeFocused();
-  await expect(evidence).toHaveText(failedEvidence, { useInnerText: true });
-  await expect(review.getByRole("button", { name: "Open attempt in Questions" })).toHaveCount(0);
+  const table = page.getByRole("table", { name: "Question results" });
+  await expect(table.getByRole("button", { name: /Claude Haiku/ })).toBeFocused();
+  await table.getByRole("cell", { name: "Pass", exact: true }).click();
+  await expect(page).toHaveURL(/answer=answer-1/);
+  await expect(review.getByText("Consult the onboarding guide.")).toHaveCount(0);
 });
 
-test("answer review on a phone returns to the opening matrix cell", async ({ page }) => {
+test("matrix opens the graded answer on a phone and returns to Questions", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(entry + "?run=demo-onboarding");
   const grid = page.getByRole("grid", { name: "Every attempt", exact: true });
@@ -2200,17 +2065,10 @@ test("answer review on a phone returns to the opening matrix cell", async ({ pag
   await passed.click();
   await expect(split).toHaveAttribute("view", "companion");
   await expect(grid).toBeHidden();
-  const title = split.getByRole("heading", { name: "What should I do on my first day?", exact: true });
-  await expect(title).toBeVisible();
-  if (await title.evaluate(element => element.scrollWidth > element.clientWidth)) {
-    await expect(split.getByRole("group", { name: "What should I do on my first day?", exact: true })).toBeFocused();
-    await page.keyboard.press("Tab");
-  }
-  await expect(title).toBeFocused();
-  await split.getByRole("button", { name: "Back to attempts", exact: true }).click();
+  await expect(split.getByRole("heading", { name: "Question 1", exact: true })).toBeFocused();
+  await split.getByRole("button", { name: "Back to results", exact: true }).click();
   await expect(split).toHaveAttribute("view", "primary");
-  await expect(passed).toBeFocused();
-  await expect(passed).toBeInViewport();
+  await expect(page.getByRole("table", { name: "Question results" }).getByRole("button", { name: /GPT-5/ })).toBeFocused();
 });
 
 test("mobile attempts keep the candidate and verdict together and open the graded answer", async ({ page }) => {

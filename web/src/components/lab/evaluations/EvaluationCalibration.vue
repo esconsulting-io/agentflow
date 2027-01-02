@@ -7,7 +7,7 @@ import { formatModelName } from "../../../lib/model-display";
 import type { ReviewApi, Run } from "../../../lib/evaluations/contracts";
 import { formatRatio, setTitle } from "./evaluation-format";
 const props = defineProps<{ canPrepare: boolean; link: (path: string) => string; api: ReviewApi; run: Run; owner: boolean; busy: boolean }>();
-const emit = defineEmits<{ blind: []; reserved: []; improve: [id: string] }>();
+const emit = defineEmits<{ reserved: []; improve: [id: string] }>();
 const confirming = ref(false);
 const source = ref<HTMLElement | null>(null);
 function requestHoldout(event: MouseEvent) { source.value = event.currentTarget as HTMLElement; confirming.value = true; }
@@ -54,10 +54,6 @@ void load();
   <div v-if="failed">
     <dt>Judge agreement</dt>
     <dd><AcornButton variant="link" size="sm"><button type="button" @click="load">Retry loading agreement</button></AcornButton></dd>
-  </div>
-  <div v-if="result && !result.groups.length && !run.is_holdout">
-    <dt>Judge calibration</dt>
-    <dd><AcornButton variant="secondary" size="sm"><button type="button" :disabled="busy" @click="emit('blind')">Review answers blind</button></AcornButton></dd>
   </div>
   <div v-for="(group, index) in result?.groups" :key="index">
     <dt>Judge agreement<template v-if="result && (result.groups.length > 1 || group.method !== 'model' || group.model_id !== run.judge.model_id)"> ({{ group.method === 'model' ? formatModelName(group.model_id) : 'Tool requirements' }})</template><template v-if="result && result.groups.length > 1"> #{{ group.judge_contract_sha256.slice(0,8) }}</template></dt>

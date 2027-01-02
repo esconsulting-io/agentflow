@@ -10,14 +10,14 @@ import EvaluationConfirmation from "./EvaluationConfirmation.vue";
 import ModelReasoningPicker from "../../ModelReasoningPicker.vue";
 import CreateDialog from "../../CreateDialog.vue";
 import type { BulkInput, BulkKind, BulkPreflight, EvaluationsRepository, Run } from "../../../lib/evaluations/contracts";
-import { canReviewAnswers, latestAttempts } from "../../../lib/evaluations/analysis";
+import { latestAttempts } from "../../../lib/evaluations/analysis";
 import EvaluationQuestionSetPicker from "./EvaluationQuestionSetPicker.vue";
 import { formatUsd } from "./evaluation-format";
 import { latestJudge, makeReasoning, runActive, validCap } from "../../../lib/evaluations/state";
 
 const props = defineProps<{ link: (path: string) => string; repository: EvaluationsRepository; run: Run; admin: boolean; position: number | null; configurationLabel: string; busy: boolean; configurationReady: boolean;
   actionsTarget?: HTMLElement | null; configurationMenuTarget?: HTMLElement | null }>();
-const emit = defineEmits<{ blind: []; changed: [run: Run]; repeat: [position: number | undefined, launcher: HTMLElement | null, holdout?: boolean]; adopted: [agentId: string]; working: [value: boolean]; "open-source": [position: number] }>();
+const emit = defineEmits<{ changed: [run: Run]; repeat: [position: number | undefined, launcher: HTMLElement | null, holdout?: boolean]; adopted: [agentId: string]; working: [value: boolean]; "open-source": [position: number] }>();
 const confirmCancel = ref(false), cancelSource = ref<HTMLElement | null>(null);
 const bulk = ref<BulkKind | null>(null), failedOnly = ref(false), includeUnknown = ref(false);
 const preflight = ref<BulkPreflight | null>(null), error = ref(""), loading = ref(false), check = ref(0);
@@ -63,9 +63,6 @@ watch(() => props.run.id, id => {
   reviewChat.value = props.repository.reviewConversation?.(id) ?? "";
 }, { immediate: true });
 const menuItems = computed(() => [
-  ...(props.repository.reviews && canReviewAnswers(props.run) ? [
-    { value: "blind", label: "Review answers blind", icon: "page.evaluations", reason: busyReason.value },
-  ] as const : []),
   ...(props.admin && props.run.status === "completed" && !props.run.is_skill_preview ? [
     ...(props.repository.startImprovement && !props.run.is_holdout ? [
       { value: "start-improvement", label: reviewChat.value ? "Start another improvement review" : "Start improvement review", icon: "action.run", reason: busyReason.value },
@@ -182,8 +179,7 @@ function openBulk(kind: BulkKind) {
 function selectAction(event: CustomEvent<MenuSelectDetail>) {
   if (props.busy) return;
   const { value } = event.detail;
-  if (value === "blind") emit("blind");
-  else if (value === "start-improvement" && props.repository.startImprovement) {
+  if (value === "start-improvement" && props.repository.startImprovement) {
     chooseReview();
   }
   else if (value === "improve") window.location.assign(props.link(`/chat/conversations?layout=focused&${props.run.is_holdout ? "reviewRun" : "evalRun"}=${props.run.id}`));

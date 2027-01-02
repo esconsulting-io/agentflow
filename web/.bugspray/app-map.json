@@ -1651,6 +1651,7 @@
         "task": "browse",
         "rowActivation": "open-run",
         "rowFocus": "full-row-highlight",
+        "status": "semantic-badge",
         "progress": "completed-over-total-candidate-attempts",
         "runLabel": "saved-name-with-legacy-fallback"
       },
@@ -1885,8 +1886,9 @@
       ],
       "facts": {
         "opens": "drawer",
-        "narrowColumns": "question-and-expected-answer",
-        "questionPreview": "wrap"
+        "narrowColumns": "answer-below-question",
+        "questionPreview": "wrap",
+        "blankAnswer": "em-dash"
       },
       "modes": [
         {
@@ -1906,54 +1908,6 @@
           }
         }
       ],
-      "declaredIn": "src/lib/routed-views.ts"
-    },
-    {
-      "id": "question-set-environment",
-      "name": "Question set environment settings",
-      "kind": "section",
-      "view": "/lab/evals?tab=sets&set=:setId",
-      "parent": "questions-collection",
-      "files": [
-        "src/components/lab/evaluations/EvaluationSetEditor.vue",
-        "src/components/lab/evaluations/EvaluationEnvironmentPicker.vue",
-        "src/components/item-detail/ItemDetailInformation.vue"
-      ],
-      "facts": {
-        "information": "mocked-and-live-tools-for-current-environment"
-      },
-      "modes": [
-        {
-          "id": "editable",
-          "name": "Choose a shared environment",
-          "facts": {
-            "saves": "parent-draft"
-          }
-        },
-        {
-          "id": "read-only",
-          "name": "Inspect the saved environment",
-          "facts": {
-            "task": "inspect"
-          }
-        }
-      ],
-      "declaredIn": "src/lib/routed-views.ts"
-    },
-    {
-      "id": "question-set-environment-form",
-      "name": "Edit the shared evaluation environment",
-      "kind": "form",
-      "view": "/lab/evals?tab=sets&set=:setId",
-      "parent": "question-set-environment",
-      "files": [
-        "src/components/lab/evaluations/EvaluationSetEditor.vue",
-        "src/components/lab/evaluations/EvaluationEnvironmentPicker.vue"
-      ],
-      "facts": {
-        "saves": "parent-draft",
-        "readRecovery": "retry-environments"
-      },
       "declaredIn": "src/lib/routed-views.ts"
     },
     {
@@ -1982,6 +1936,14 @@
           }
         },
         {
+          "id": "packaged",
+          "name": "Edit a built-in question in the drawer",
+          "facts": {
+            "task": "inspect-then-edit",
+            "saves": "new-question-set"
+          }
+        },
+        {
           "id": "read-only",
           "name": "Inspect a saved question",
           "facts": {
@@ -2000,11 +1962,10 @@
       "parent": "question-editor",
       "files": [
         "src/components/lab/evaluations/EvaluationQuestionDrawer.vue",
-        "src/components/lab/evaluations/EvaluationEnvironmentPicker.vue",
         "src/components/lab/evaluations/EvaluationToolBehavior.vue"
       ],
       "facts": {
-        "fields": "question-answer-environment-tools"
+        "fields": "question-answer-tools"
       },
       "modes": [
         {
@@ -2012,6 +1973,14 @@
           "name": "Save an individual question",
           "facts": {
             "saves": "itself"
+          }
+        },
+        {
+          "id": "packaged",
+          "name": "Save the completed set as a copy",
+          "facts": {
+            "saves": "new-question-set",
+            "requires": "all-expected-answers"
           }
         },
         {
@@ -2619,70 +2588,9 @@
         },
         {
           "id": "answer-review",
-          "name": "Open the selected attempt in the shared answer review",
-          "facts": {
-            "opens": "split-companion"
-          }
-        }
-      ],
-      "declaredIn": "src/lib/routed-views.ts"
-    },
-    {
-      "id": "evaluation-matrix-answer-panel",
-      "name": "Answer review from Every attempt",
-      "kind": "panel",
-      "view": "/lab/evals?run=:runId&runTab=overview",
-      "parent": "evaluation-attempt-matrix",
-      "files": [
-        "src/components/lab/evaluations/EvaluationAnswer.vue",
-        "src/components/lab/evaluations/EvaluationWorkspaceLayout.vue",
-        "src/components/lab/evaluations/EvaluationWorkspaceCompanion.vue",
-        "src/components/lab/evaluations/EvaluationAnswerWorkspace.vue",
-        "src/components/lab/evaluations/EvaluationResults.vue"
-      ],
-      "facts": {
-        "layout": "responsive-split",
-        "placement": "root-workspace-companion",
-        "selection": "attempt-id",
-        "splitPurpose": "compare-while-browsing-matrix",
-        "actions": "surface-header-rerun-menu",
-        "dismissal": "returns-to-matrix-cell"
-      },
-      "modes": [
-        {
-          "id": "inspect",
-          "name": "Read the selected attempt while browsing the matrix",
-          "facts": {
-            "task": "inspect",
-            "opening": "keeps-selected-attempt-in-view"
-          }
-        },
-        {
-          "id": "failures",
-          "name": "Open the selected failed attempt in Questions",
+          "name": "Open the selected attempt in Questions",
           "facts": {
             "opens": "questions-tab"
-          }
-        },
-        {
-          "id": "compact",
-          "name": "Read the selected attempt and return to the matrix on narrow screens",
-          "facts": {
-            "layout": "companion-only"
-          }
-        },
-        {
-          "id": "transcript",
-          "name": "Review candidate or judge conversation alongside the selected attempt",
-          "facts": {
-            "layout": "full-work-area-siblings"
-          }
-        },
-        {
-          "id": "rerun",
-          "name": "Rerun the attempt",
-          "facts": {
-            "task": "retry"
           }
         }
       ],
@@ -2719,197 +2627,6 @@
           "name": "Review candidate details and return to the run comparison",
           "facts": {
             "layout": "companion-only"
-          }
-        },
-        {
-          "id": "answer",
-          "name": "Use candidate details as the main pane while reviewing an answer",
-          "facts": {
-            "layout": "full-work-area-siblings",
-            "keeps": "filtered-attempts"
-          }
-        }
-      ],
-      "declaredIn": "src/lib/routed-views.ts"
-    },
-    {
-      "id": "evaluation-candidate-detail-tabs",
-      "name": "Candidate sections",
-      "kind": "tabs",
-      "view": "/lab/evals?run=:runId&runTab=overview",
-      "parent": "evaluation-candidate-details",
-      "files": [
-        "src/components/lab/evaluations/EvaluationResults.vue",
-        "src/components/lab/evaluations/EvaluationCandidateMetrics.vue",
-        "src/components/lab/evaluations/EvaluationWorkspaceLayout.vue",
-        "src/components/lab/evaluations/EvaluationWorkspaceCompanion.vue",
-        "src/components/lab/evaluations/EvaluationAnswerWorkspace.vue",
-        "src/components/DrawerCompanionPanel.vue"
-      ],
-      "facts": {
-        "placement": "surface-header",
-        "variant": "underline"
-      },
-      "modes": [
-        {
-          "id": "overview",
-          "name": "Review candidate configuration, performance and token usage",
-          "facts": {
-            "task": "inspect",
-            "section": "performance-and-configuration",
-            "presentation": "stacked-information-list",
-            "agentIdentity": "catalog-display-name"
-          }
-        },
-        {
-          "id": "questions",
-          "name": "Browse question results scoped to the selected candidate",
-          "facts": {
-            "scope": "selected-candidate",
-            "opens": "companion-panel"
-          }
-        }
-      ],
-      "declaredIn": "src/lib/routed-views.ts"
-    },
-    {
-      "id": "evaluation-candidate-question-collection",
-      "name": "Candidate question results",
-      "kind": "collection",
-      "view": "/lab/evals?run=:runId&runTab=overview",
-      "parent": "evaluation-candidate-detail-tabs",
-      "files": [
-        "src/components/lab/evaluations/EvaluationQuestionResults.vue"
-      ],
-      "facts": {
-        "scope": "selected-candidate",
-        "detailLayout": "full-work-area-siblings",
-        "keeps": "filtered-attempts",
-        "menuFilter": "trailing-chevron"
-      },
-      "modes": [
-        {
-          "id": "browse",
-          "name": "Browse attempt rows",
-          "facts": {
-            "task": "inspect",
-            "opens": "companion-panel"
-          }
-        },
-        {
-          "id": "filter",
-          "name": "Filter a candidate’s question results",
-          "facts": {
-            "task": "filter",
-            "filters": "status-verdict",
-            "verdict": "multi-select",
-            "search": "text"
-          }
-        }
-      ],
-      "declaredIn": "src/lib/routed-views.ts"
-    },
-    {
-      "id": "evaluation-candidate-attempt-table",
-      "name": "Candidate attempts",
-      "kind": "table",
-      "view": "/lab/evals?run=:runId&runTab=overview",
-      "parent": "evaluation-candidate-question-collection",
-      "files": [
-        "src/components/lab/evaluations/EvaluationQuestionResults.vue"
-      ],
-      "facts": {
-        "selection": "url-answer",
-        "narrowColumns": "question-with-attempt-and-verdict",
-        "selectedRowStyle": "acorn-pressed-background"
-      },
-      "modes": [
-        {
-          "id": "full-columns",
-          "name": "Read the full set of columns",
-          "facts": {
-            "columns": "all",
-            "width": "table-container"
-          }
-        },
-        {
-          "id": "priority-columns",
-          "name": "Read the priority columns in a narrow table",
-          "facts": {
-            "columns": "priority",
-            "width": "table-container",
-            "remainingOverflow": "table-scroll"
-          }
-        },
-        {
-          "id": "browse",
-          "name": "Scan question, attempt, status and verdict",
-          "facts": {
-            "task": "inspect"
-          }
-        },
-        {
-          "id": "answer",
-          "name": "Open the selected attempt",
-          "facts": {
-            "task": "inspect",
-            "opens": "companion-panel",
-            "selectionPersists": "while-answer-panel-has-focus",
-            "clearsSelection": "close-answer",
-            "returnFocus": "question-button"
-          }
-        }
-      ],
-      "declaredIn": "src/lib/routed-views.ts"
-    },
-    {
-      "id": "evaluation-candidate-answer-panel",
-      "name": "Candidate answer review",
-      "kind": "panel",
-      "view": "/lab/evals?run=:runId&runTab=overview",
-      "parent": "evaluation-candidate-question-collection",
-      "files": [
-        "src/components/lab/evaluations/EvaluationResults.vue",
-        "src/components/lab/evaluations/EvaluationWorkspaceLayout.vue",
-        "src/components/lab/evaluations/EvaluationWorkspaceCompanion.vue",
-        "src/components/lab/evaluations/EvaluationAnswerWorkspace.vue",
-        "src/components/lab/evaluations/EvaluationAnswer.vue"
-      ],
-      "facts": {
-        "placement": "root-workspace-companion",
-        "scope": "selected-candidate",
-        "keeps": "filtered-attempts",
-        "grade": "candidate-badge",
-        "actions": "surface-header-rerun-menu"
-      },
-      "modes": [
-        {
-          "id": "split",
-          "name": "Review evidence beside the candidate’s questions in the main work area",
-          "facts": {
-            "layout": "full-work-area-siblings",
-            "primary": "candidate-details"
-          }
-        },
-        {
-          "id": "compact",
-          "name": "Review evidence and return to the selected question",
-          "facts": {
-            "layout": "companion-only"
-          }
-        },
-        {
-          "id": "transcript",
-          "name": "Read a conversation beside the candidate answer in the expanded workspace",
-          "facts": {
-            "layout": "full-work-area-siblings"
-          }
-        },
-        {
-          "id": "retry",
-          "name": "Retry the selected attempt",
-          "facts": {
-            "saves": "itself"
           }
         }
       ],
@@ -3512,7 +3229,9 @@
         "selection": "url",
         "keeps": "filtered-attempts",
         "grade": "candidate-badge",
-        "actions": "surface-header-rerun-menu"
+        "title": "question-number",
+        "actions": "surface-header-rerun-menu",
+        "bulkRerun": "multiple-configurations-only"
       },
       "modes": [
         {
@@ -14408,7 +14127,6 @@
         "new-question-set-turns-table",
         "question-turns-table",
         "evaluation-leaderboard-collection",
-        "evaluation-candidate-attempt-table",
         "evaluation-answer-table",
         "saved-tools-table",
         "saved-integrations-table",
@@ -14842,8 +14560,6 @@
         "model-provider-drawer",
         "model-provider-check",
         "knowledge-base-details-drawer",
-        "evaluation-matrix-answer-panel",
-        "evaluation-candidate-answer-panel",
         "evaluation-answer-panel",
         "explorer-conversation-review",
         "evaluation-transcript-panel",

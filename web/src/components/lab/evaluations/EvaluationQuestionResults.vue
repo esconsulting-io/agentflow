@@ -7,20 +7,20 @@ import { AcornBadge, AcornButton, AcornButtonGroup, AcornCollection, AcornConten
 import { useNarrowCollection } from "./useNarrowCollection";
 import type { CollectionRowActivateRequestDetail, CollectionValue, FilterField, FilterSetChangeDetail } from "@es-agentflow/acorn-ui-vue";
 import { AcornHeading, AcornText } from "../../AcornTypography";
-import AppIcon from "../../AppIcon.vue";
+import CollectionDetailDrawer from "../../CollectionDetailDrawer.vue";
 import TableRecordIdentity from "../../tables/TableRecordIdentity.vue";
 import { choicesValue, filterChoices } from "../../../lib/collection-filters";
 import type { EvaluationsRepository, Run } from "../../../lib/evaluations/contracts";
-import { attemptNeedsReview, runAttemptOutcome, attemptReason, latestJudge, updateEvaluationParams, reasoningChoice, reasoningDisplay } from "../../../lib/evaluations/state";
+import { attemptNeedsReview, runAttemptOutcome, attemptReason, latestJudge, reasoningChoice, reasoningDisplay } from "../../../lib/evaluations/state";
 import type { RunAttemptOutcome, EvaluationParamChanges } from "../../../lib/evaluations/state";
 import { latestAttempts } from "../../../lib/evaluations/analysis";
 import { answerStoreKey } from "../../../lib/evaluations/answer-store";
-import { answerContent, readable, questionLabel, answerLabel, reviewedTurns } from "./evaluation-format";
+import { answerContent, readable, questionLabel, questionTitle, answerLabel, reviewedTurns } from "./evaluation-format";
 
 const props = defineProps<{
-  repository: EvaluationsRepository; run: Run; position?: number;
-  params?: URLSearchParams; label: (position: number) => string;
-  attemptFilters: readonly FilterField[]; questionGroupFilters?: readonly FilterField[];
+  repository: EvaluationsRepository; run: Run;
+  params: URLSearchParams; label: (position: number) => string;
+  attemptFilters: readonly FilterField[]; questionGroupFilters: readonly FilterField[];
   admin: boolean; busy: boolean; error: string;
 }>();
 const emit = defineEmits<{
@@ -28,12 +28,10 @@ const emit = defineEmits<{
 }>();
 const headingId = useId();
 const answerStore = inject(answerStoreKey, null);
-const localParams = shallowRef(new URLSearchParams());
-const params = computed(() => props.params ?? localParams.value);
-const canGroup = computed(() => props.questionGroupFilters !== undefined);
+const params = computed(() => props.params);
 const repeated = computed(() => (props.run.trials_per_question ?? 1) > 1);
 const matchingVerdicts = computed(() => props.run.questions.every(q => q.turns[0]?.reviewed_turn_count));
-const grouped = computed(() => canGroup.value && (params.value.get("questionView") === "checks" ||
+const grouped = computed(() => (params.value.get("questionView") === "checks" ||
   ((repeated.value || matchingVerdicts.value) && !["questionView", "status", "verdict"].some(key => params.value.has(key)))));
 const comparison = computed(() => {
   if (!grouped.value) return;
@@ -70,9 +68,8 @@ const { collectionHost, narrow } = useNarrowCollection();
 const answerOpener = shallowRef<HTMLElement | null>(null);
 const answerSelection = ref(0);
 let lastAnswer: string | null = null;
-const expanded = ref(new Set<string>());
+const questionId = ref<string>();
 const rows = computed(() => props.run.questions.flatMap(question => question.candidate_attempts
-  .filter(attempt => props.position === undefined || attempt.candidate_position === props.position)
   .map(attempt => {
     const judge = latestJudge(attempt);
     const candidateLabel = props.label(attempt.candidate_position);
@@ -99,7 +96,7 @@ const matchingAttempts = computed(() => {
   return rows.value.filter(row => {
     const pair = comparison.value;
     const inScope = pair ? [pair.baseline, pair.candidate].includes(row.attempt.candidate_position) :
-      props.position !== undefined || matches("candidate", String(row.attempt.candidate_position), row.attempt.model_id ?? "");
+      matches("candidate", String(row.attempt.candidate_position), row.attempt.model_id ?? "");
     return inScope &&
       (grouped.value || (
         matches("status", row.attempt.status) &&
@@ -136,9 +133,9 @@ const questionGroups = computed(() => {
 });
 const matching = computed(() => grouped.value ? questionGroups.value.flatMap(group => group.attempts) : matchingAttempts.value);
 const selected = computed(() => rows.value.find(row => row.attempt.id === answer.value));
-watch(() => grouped.value && selected.value ? groupId(selected.value.question) : undefined, id => {
-  if (id) expanded.value.add(id);
-}, { immediate: true });
+const current = computed(() => grouped.value && questionId.value !== undefined
+  ? questionGroups.value.find(group => group.id === questionId.value) : undefined);
+const title = computed(() => current.value ? questionTitle(current.value.question) : "");
 watch(answer, id => { if (id) lastAnswer = id; }, { immediate: true });
 const index = computed(() => selected.value ? matching.value.indexOf(selected.value) : -1);
 const review = computed(() => selected.value ? {
@@ -147,6 +144,12 @@ const review = computed(() => selected.value ? {
   admin: props.admin, busy: props.busy, outsideFilters: index.value < 0,
 } : null);
 function returnToCollection() {
+  if (grouped.value && lastAnswer) {
+    const row = rows.value.find(row => row.attempt.id === lastAnswer);
+    if (row) return collectionHost.value?.element?.querySelector<HTMLElement>(
+      `[data-acorn-collection-row="${CSS.escape(groupId(row.question))}"] button[data-acorn-table-identity]`,
+    ) ?? heading.value;
+  }
   const selectedControl = lastAnswer && collectionHost.value?.element?.querySelector<HTMLElement>(
     `[data-evaluation-answer="${CSS.escape(lastAnswer)}"]`,
   );
@@ -155,7 +158,7 @@ function returnToCollection() {
 }
 const fields = computed(() => {
   if (!grouped.value) return props.attemptFilters;
-  const fields = props.questionGroupFilters ?? [];
+  const fields = props.questionGroupFilters;
   return comparison.value ? fields.filter(field => field.id !== "candidate") : fields;
 });
 const keys = computed(() => fields.value.map(field => field.id));
@@ -177,8 +180,7 @@ const collection = computed<CollectionValue>(() => ({
     : { state: "empty", heading: "No answers recorded" },
 }));
 function changeParams(changes: EvaluationParamChanges, replace = false) {
-  if (props.params) { emit("params", changes, replace); return; }
-  localParams.value = updateEvaluationParams(localParams.value, changes);
+  emit("params", changes, replace);
 }
 function updateFilters(event: CustomEvent<FilterSetChangeDetail>) {
   if (!event.detail.validation.valid) return;
@@ -215,30 +217,28 @@ function answerText(row: AnswerRow) {
   }
   return (entry?.state === "loading" ? "Loading…" : entry?.state === "error" ? "Couldn’t load answer" : "No answer");
 }
-function toggleQuestion(id: string) {
-  if (expanded.value.has(id)) expanded.value.delete(id);
-  else expanded.value.add(id);
+function openQuestion(id: string, opener?: HTMLElement) {
+  const group = questionGroups.value.find(item => item.id === id);
+  if (!group) return;
+  if (group.attempts.length === 1) return select(group.attempts[0]!.attempt.id, opener);
+  answerOpener.value = opener ?? null;
+  questionId.value = id;
 }
 function focusHeading() {
   heading.value?.focus();
 }
 defineExpose({ review, answerSelection, returnToCollection, closeAnswer, select, focusHeading });
 function select(id: string, opener?: HTMLElement) {
-  if (opener) {
-    answerOpener.value = opener;
-    if (props.position !== undefined) opener.focus({ preventScroll: true });
-  }
+  if (opener) answerOpener.value = opener;
+  questionId.value = undefined;
   answerSelection.value++;
   changeParams({ answer: id });
 }
 function activateRow(event: CustomEvent<CollectionRowActivateRequestDetail>) {
   const { id, row } = event.detail;
-  if (grouped.value) {
-    toggleQuestion(id);
-    return;
-  }
   const opener = row.querySelector<HTMLButtonElement>("button[data-acorn-table-identity]");
-  select(id, opener ?? undefined);
+  if (grouped.value) openQuestion(id, opener ?? undefined);
+  else select(id, opener ?? undefined);
 }
 function closeAnswer() {
   changeParams({ answer: null });
@@ -248,12 +248,13 @@ function closeAnswer() {
 <template>
   <AcornStack>
     <AcornContentSection class="attempt-collection" role="region" :aria-labelledby="headingId" body-surface="plain">
-      <AcornHeading slot="heading" :size="canGroup ? 'lg' : 'sm'"><h2 :id="headingId" ref="heading" tabindex="-1">Question results</h2></AcornHeading>
+      <slot name="actions" />
+      <AcornHeading slot="heading" size="lg"><h2 :id="headingId" ref="heading" tabindex="-1">Question results</h2></AcornHeading>
       <AcornStack>
         <AcornCollection ref="collectionHost" :value="collection" @collection-query-request="changeParams({ q: $event.detail.query || null }, true)"
           @collection-filter-change-request="updateFilters" @collection-clear-request="clearFilters"
           @collection-row-activate-request="activateRow">
-          <template v-if="canGroup" #quickFilters>
+          <template #quickFilters>
             <AcornButtonGroup variant="connected" size="sm" aria-label="Question results view">
               <AcornButton v-for="view in views" :key="view.id" :variant="(view.id === 'checks') === grouped ? 'secondary' : 'ghost'">
                 <button type="button" :aria-pressed="(view.id === 'checks') === grouped" @click="changeView(view.id)">{{ view.label }}</button>
@@ -277,18 +278,15 @@ function closeAnswer() {
                 <tr v-else><th scope="col" class="question-column">Question</th><th scope="col" data-acorn-table-numeric>Attempts</th><th scope="col" data-acorn-table-numeric>Passed</th><th scope="col" data-acorn-table-numeric>Needs review</th></tr>
               </thead>
               <thead v-else>
-                <tr><th scope="col" :class="{ 'question-column': canGroup && !narrow }">Question</th><template v-if="!narrow"><th v-if="position === undefined" scope="col">Candidate</th><th scope="col" data-acorn-table-numeric>{{ repeated ? "Trial" : "Attempt" }}</th><th scope="col">Status</th></template><th scope="col">{{ matchingVerdicts ? 'Agreement' : 'Verdict' }}</th></tr>
+                <tr><th scope="col" :class="{ 'question-column': !narrow }">Question</th><template v-if="!narrow"><th scope="col">Candidate</th><th scope="col" data-acorn-table-numeric>{{ repeated ? "Trial" : "Attempt" }}</th><th scope="col">Status</th></template><th scope="col">{{ matchingVerdicts ? 'Agreement' : 'Verdict' }}</th></tr>
               </thead>
               <tbody v-if="grouped">
                 <template v-for="group in questionGroups" :key="group.id">
                   <tr :data-acorn-collection-row="group.id" :aria-selected="selected && groupId(selected.question) === group.id ? 'true' : undefined">
                     <th scope="row">
                       <TableRecordIdentity :name="questionText(group.attempts[0])" :action-label="questionText(group.attempts[0])"
-                        :aria-expanded="expanded.has(group.id)" @activate="toggleQuestion(group.id)">
+                        @activate="openQuestion(group.id, $event.currentTarget as HTMLElement)">
                         <template #label><AcornText><span class="question-text">{{ questionText(group.attempts[0]) }}</span></AcornText></template>
-                        <template #icon>
-                          <span data-acorn-table-icon aria-hidden="true"><AppIcon :name="expanded.has(group.id) ? 'action.dropdown' : 'navigation.expand'" /></span>
-                        </template>
                       </TableRecordIdentity>
                       <AcornText v-if="narrow" size="sm" tone="secondary">
                         <span v-if="comparison && group.scores">{{ group.change }} from {{ group.scores.before }}/{{ comparison.trials }} to {{ group.scores.after }}/{{ comparison.trials }}</span>
@@ -311,87 +309,22 @@ function closeAnswer() {
                     <td data-acorn-table-numeric>{{ group.needsReview }}</td>
                     </template>
                   </tr>
-                  <template v-if="expanded.has(group.id) && comparison">
-                    <tr v-for="trial in trialRows(group.attempts)" :key="trial.number">
-                      <th v-if="!narrow" scope="row"><AcornText size="sm"><span>Trial {{ trial.number }}</span></AcornText></th>
-                      <td v-for="pos in narrow ? [null] : [comparison.baseline, comparison.candidate]" :key="pos ?? 'both'">
-                        <AcornText v-if="narrow" size="sm"><span>Trial {{ trial.number }}</span></AcornText>
-                        <TableRecordIdentity v-for="row in trial.attempts.filter(r => pos === null || r.attempt.candidate_position === pos)" :key="row.attempt.id"
-                          :name="answerText(row)" :action-label="row.candidateLabel + ', ' + attemptLabel(row) + ', ' + outcomeLabel(row.outcome)"
-                          :data-evaluation-answer="row.attempt.id" :aria-current="answer === row.attempt.id ? 'true' : undefined"
-                          @activate="select(row.attempt.id, $event.currentTarget as HTMLElement)">
-                          <template #label>
-                            <AcornStack gap="xs">
-                              <span><AcornText v-if="narrow" size="sm" tone="secondary"><span>{{ row.candidateLabel }} </span></AcornText><AcornBadge size="sm" :tone="row.outcome === 'pass' ? 'success' : ['fail', 'error'].includes(row.outcome) ? 'danger' : 'neutral'">{{ outcomeLabel(row.outcome) }}</AcornBadge></span>
-                              <AcornText><span class="question-text">{{ answerText(row) }}</span></AcornText>
-                            </AcornStack>
-                          </template>
-                        </TableRecordIdentity>
-                      </td>
-                      <td v-if="!narrow"></td>
-                    </tr>
-                  </template>
-                  <tr v-else-if="expanded.has(group.id)">
-                    <td :colspan="narrow ? 1 : 4">
-                      <AcornTable v-if="matchingVerdicts" density="compact" row-dividers="header-only">
-                        <table aria-label="Judge verdicts">
-                          <thead><tr>
-                            <th scope="col">Judge</th>
-                            <th v-for="trial in run.trials_per_question ?? 1" :key="trial" scope="col">{{ repeated ? 'Trial ' + trial : 'Agreement' }}</th>
-                          </tr></thead>
-                          <tbody>
-                            <tr v-for="judge in byJudge(group.attempts)" :key="judge.position">
-                              <th scope="row">{{ label(judge.position) }}</th>
-                              <td v-for="trial in run.trials_per_question ?? 1" :key="trial">
-                                <TableRecordIdentity v-for="row in judge.attempts.filter(r => (r.question.trial_number ?? 1) === trial)" :key="row.attempt.id"
-                                  :name="outcomeLabel(row.outcome)" :action-label="label(judge.position) + ', ' + attemptLabel(row) + ', ' + outcomeLabel(row.outcome)"
-                                  :data-evaluation-answer="row.attempt.id" :aria-current="answer === row.attempt.id ? 'true' : undefined"
-                                  @activate="select(row.attempt.id, $event.currentTarget as HTMLElement)">
-                                  <template #label>
-                                    <AcornBadge size="sm" :tone="row.outcome === 'pass' ? 'success' : ['fail', 'error'].includes(row.outcome) ? 'danger' : 'neutral'">{{ outcomeLabel(row.outcome) }}</AcornBadge>
-                                  </template>
-                                </TableRecordIdentity>
-                              </td>
-                            </tr>
-                          </tbody>
-                        </table>
-                      </AcornTable>
-                      <AcornStack v-else gap="xs">
-                        <AcornStack v-for="row in group.attempts" :key="row.attempt.id" gap="xs">
-                          <div class="group-attempt">
-                            <AcornButton :variant="answer === row.attempt.id ? 'primary' : 'secondary'" size="sm">
-                              <button type="button" :data-evaluation-answer="row.attempt.id" :aria-current="answer === row.attempt.id ? 'true' : undefined"
-                                @click="select(row.attempt.id, $event.currentTarget as HTMLElement)">
-                                {{ row.candidateLabel }}, {{ attemptLabel(row) }}
-                              </button>
-                            </AcornButton>
-                            <AcornBadge size="sm" :tone="row.outcome === 'pass' ? 'success' : ['fail', 'error'].includes(row.outcome) ? 'danger' : 'neutral'">
-                              {{ outcomeLabel(row.outcome) }}
-                            </AcornBadge>
-                          </div>
-                          <AcornText v-if="!repeated && row.reason" size="sm" tone="secondary">
-                            <p>{{ row.reason }}</p>
-                          </AcornText>
-                        </AcornStack>
-                      </AcornStack>
-                    </td>
-                  </tr>
                 </template>
               </tbody>
               <tbody v-else>
                 <tr v-for="row in matching" :key="row.attempt.id" :data-acorn-collection-row="row.attempt.id"
                   :aria-selected="answer === row.attempt.id ? 'true' : undefined">
                   <th scope="row">
-                    <TableRecordIdentity :name="questionText(row)" :action-label="position === undefined ? `${questionText(row)} ${label(row.attempt.candidate_position)}, ${attemptLabel(row).toLowerCase()}` : questionText(row)"
+                    <TableRecordIdentity :name="questionText(row)" :action-label="`${questionText(row)} ${label(row.attempt.candidate_position)}, ${attemptLabel(row).toLowerCase()}`"
                       :data-evaluation-answer="row.attempt.id" :aria-current="answer === row.attempt.id ? 'true' : undefined"
                       @activate="select(row.attempt.id, $event.currentTarget as HTMLElement)">
                       <template #label><AcornText><span class="question-text">{{ questionText(row) }}</span></AcornText></template>
                     </TableRecordIdentity>
                     <AcornText v-if="narrow" size="sm" tone="secondary">
-                      <span class="question-text"><template v-if="position === undefined">{{ row.candidateLabel }}, </template>{{ attemptLabel(row) }}<template v-if="row.attempt.status !== 'completed' && readable(row.attempt.status) !== outcomeLabel(row.outcome)"> ({{ readable(row.attempt.status) }})</template></span>
+                      <span class="question-text">{{ row.candidateLabel }}, {{ attemptLabel(row) }}<template v-if="row.attempt.status !== 'completed' && readable(row.attempt.status) !== outcomeLabel(row.outcome)"> ({{ readable(row.attempt.status) }})</template></span>
                     </AcornText>
                   </th>
-                  <td v-if="!narrow && position === undefined">
+                  <td v-if="!narrow">
                     <AcornModelChip v-if="row.attempt.model_id" :model="row.attempt.model_id" :label="row.modelLabel"
                       :reasoning-effort="row.effort" presentation="inline" />
                     <template v-else>{{ row.candidateLabel }}</template>
@@ -404,7 +337,7 @@ function closeAnswer() {
             </table>
           </AcornTable>
         </AcornCollection>
-        <AcornText v-if="error && (position !== undefined || !review)" size="sm" role="alert"><p>{{ error }}</p></AcornText>
+        <AcornText v-if="error && !review" size="sm" role="alert"><p>{{ error }}</p></AcornText>
         <AcornStack v-if="answer && !review">
           <AcornText size="sm" role="alert"><p>Answer unavailable</p></AcornText>
           <AcornButton variant="secondary" size="sm"><button type="button" @click="closeAnswer">Close answer</button></AcornButton>
@@ -412,6 +345,78 @@ function closeAnswer() {
       </AcornStack>
     </AcornContentSection>
   </AcornStack>
+  <CollectionDetailDrawer v-if="current" :label="title" dismiss-label="Close question" :size="comparison || repeated ? 'lg' : 'md'"
+    :return-focus="answerOpener" @close="questionId = undefined">
+    <template #heading>
+      <AcornHeading size="sm"><h2 data-acorn-drawer-title>{{ title }}</h2></AcornHeading>
+    </template>
+    <AcornStack>
+      <AcornText><p>{{ questionText(current.attempts[0]!) }}</p></AcornText>
+      <AcornTable density="compact" row-dividers="header-only">
+        <table v-if="comparison" aria-label="Attempts">
+          <thead><tr>
+            <th v-if="!narrow" scope="col">Trial</th>
+            <th v-if="!narrow" scope="col">{{ label(comparison.baseline) }}</th>
+            <th scope="col">{{ narrow ? "Attempts" : label(comparison.candidate) }}</th>
+          </tr></thead>
+          <tbody>
+            <tr v-for="trial in trialRows(current.attempts)" :key="trial.number">
+              <th v-if="!narrow" scope="row"><AcornText size="sm"><span>Trial {{ trial.number }}</span></AcornText></th>
+              <td v-for="pos in narrow ? [null] : [comparison.baseline, comparison.candidate]" :key="pos ?? 'both'">
+                <AcornText v-if="narrow" size="sm"><span>Trial {{ trial.number }}</span></AcornText>
+                <TableRecordIdentity v-for="row in trial.attempts.filter(r => pos === null || r.attempt.candidate_position === pos)" :key="row.attempt.id"
+                  :name="answerText(row)" :action-label="row.candidateLabel + ', ' + attemptLabel(row) + ', ' + outcomeLabel(row.outcome)"
+                  :data-evaluation-answer="row.attempt.id" :aria-current="answer === row.attempt.id ? 'true' : undefined"
+                  @activate="select(row.attempt.id)">
+                  <template #label>
+                    <AcornStack gap="xs">
+                      <span><AcornText v-if="narrow" size="sm" tone="secondary"><span>{{ row.candidateLabel }} </span></AcornText><AcornBadge size="sm" :tone="row.outcome === 'pass' ? 'success' : ['fail', 'error'].includes(row.outcome) ? 'danger' : 'neutral'">{{ outcomeLabel(row.outcome) }}</AcornBadge></span>
+                      <AcornText><span class="question-text">{{ answerText(row) }}</span></AcornText>
+                    </AcornStack>
+                  </template>
+                </TableRecordIdentity>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <table v-else-if="matchingVerdicts" aria-label="Judge verdicts">
+          <thead><tr>
+            <th scope="col">Judge</th>
+            <th v-for="trial in run.trials_per_question ?? 1" :key="trial" scope="col">{{ repeated ? 'Trial ' + trial : 'Agreement' }}</th>
+          </tr></thead>
+          <tbody>
+            <tr v-for="judge in byJudge(current.attempts)" :key="judge.position">
+              <th scope="row">{{ label(judge.position) }}</th>
+              <td v-for="trial in run.trials_per_question ?? 1" :key="trial">
+                <TableRecordIdentity v-for="row in judge.attempts.filter(r => (r.question.trial_number ?? 1) === trial)" :key="row.attempt.id"
+                  :name="outcomeLabel(row.outcome)" :action-label="label(judge.position) + ', ' + attemptLabel(row) + ', ' + outcomeLabel(row.outcome)"
+                  :data-evaluation-answer="row.attempt.id" :aria-current="answer === row.attempt.id ? 'true' : undefined"
+                  @activate="select(row.attempt.id)">
+                  <template #label>
+                    <AcornBadge size="sm" :tone="row.outcome === 'pass' ? 'success' : ['fail', 'error'].includes(row.outcome) ? 'danger' : 'neutral'">{{ outcomeLabel(row.outcome) }}</AcornBadge>
+                  </template>
+                </TableRecordIdentity>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <table v-else aria-label="Attempts">
+          <thead><tr><th scope="col">Configuration</th><th scope="col">Verdict</th></tr></thead>
+          <tbody>
+            <tr v-for="row in current.attempts" :key="row.attempt.id">
+              <th scope="row">
+                <TableRecordIdentity :name="row.candidateLabel" :action-label="row.candidateLabel + ', ' + attemptLabel(row)"
+                  @activate="select(row.attempt.id)">
+                  <template #label><AcornText><span class="question-text">{{ row.candidateLabel }}, {{ attemptLabel(row) }}</span></AcornText></template>
+                </TableRecordIdentity>
+              </th>
+              <td><AcornBadge size="sm" :tone="row.outcome === 'pass' ? 'success' : ['fail', 'error'].includes(row.outcome) ? 'danger' : 'neutral'">{{ outcomeLabel(row.outcome) }}</AcornBadge></td>
+            </tr>
+          </tbody>
+        </table>
+      </AcornTable>
+    </AcornStack>
+  </CollectionDetailDrawer>
 </template>
 
 <style scoped>
@@ -420,5 +425,4 @@ function closeAnswer() {
 .question-text { white-space: normal; overflow-wrap: anywhere; }
 .review-question { inline-size: 44%; }
 .question-column { min-inline-size: 12rem; }
-.group-attempt { display: flex; flex-wrap: wrap; align-items: center; gap: var(--acorn-space-2); }
 </style>

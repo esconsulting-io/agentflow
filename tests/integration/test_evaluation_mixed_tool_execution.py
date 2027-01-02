@@ -175,6 +175,7 @@ async def test_candidate_turn_persists_live_and_mocked_tool_calls(
                 "eval_environment": None if saved_mock else "generic",
                 "questions": [
                     {
+                        "tool_effects_mode": "live",
                         "scenario_id": "research",
                         "turns": [{"question": _MIXED_QUESTION, "expected_answer": "Context and Anthropic news."}],
                         "tool_mocks": [mock.model_dump(mode="json")] if saved_mock else [],

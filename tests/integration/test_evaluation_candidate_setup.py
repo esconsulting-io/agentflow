@@ -145,7 +145,7 @@ class _Lab:
     async def body(
         self,
         *overrides: dict[str, Any] | None,
-        mode: str = "live",
+        mode: str | None = "live",
         baseline: bool = True,
         required: tuple[str, ...] = (),
     ) -> dict[str, Any]:
@@ -155,7 +155,7 @@ class _Lab:
             turns=[
                 QuestionTurn(question="Candidate question", expected_answer="x", required_tool_calls=list(required))
             ],
-            scenario_id="setup",
+            scenario_id="setup" if mode is not None else None,
             tool_effects_mode=mode,
         )
         question_set_id = await EvaluationRunService.create_question_set(
@@ -353,7 +353,7 @@ async def test_candidate_runs_its_whole_setup_live_and_isolated_and_saves_none_o
         f"now {expected}"
     )
     assert refusal["details"] == {"tool_effects_to_acknowledge": expected}
-    isolated_body = await lab.body(overrides, mode="isolated", baseline=False)
+    isolated_body = await lab.body(overrides, mode=None, baseline=False)
     isolated_preflight = (await lab.client.post("/api/v1/evals/runs/preflight", json=isolated_body)).json()
     assert isolated_preflight["tool_effects_to_acknowledge"] == []
 
@@ -398,6 +398,10 @@ async def test_candidate_runs_its_whole_setup_live_and_isolated_and_saves_none_o
     assert isolated.status_code == 202, isolated.text
     _, results = await completed(isolated.json())
     assert "save_as_file" not in results
+    # A manual question has no scenario ID. Its frozen policy must still survive Run again.
+    replay = await lab.client.post("/api/v1/evals/runs/preflight", json=_run_again(lab, isolated.json()))
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["tool_effects_to_acknowledge"] == []
 
     created = await lab.create(body)
     changed, results = await completed(created)
@@ -998,9 +1002,10 @@ async def test_applying_replaced_blocks_changes_them_for_this_agent_only_and_rol
     assert "Shared house rule." in await _turn_prompt(lab)
 
 
-async def test_isolated_required_effect_is_rejected_before_queueing(lab):
+@pytest.mark.parametrize("mode", [None, "isolated"])
+async def test_isolated_required_effect_is_rejected_before_queueing(lab, mode):
     (tool_id,) = await _tool_ids("save_as_file")
-    body = await lab.body({"tools": {"add": [tool_id]}}, mode="isolated", baseline=False, required=("save_as_file",))
+    body = await lab.body({"tools": {"add": [tool_id]}}, mode=mode, baseline=False, required=("save_as_file",))
     for path in ("/api/v1/evals/runs/preflight", "/api/v1/evals/runs"):
         response = await lab.client.post(path, json=body, headers={"Idempotency-Key": uuid4().hex})
         assert response.status_code == 422, response.text

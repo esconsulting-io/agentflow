@@ -5,7 +5,12 @@ from pathlib import Path
 
 import pytest
 
-from agentflow_core.evals.datasets import EvaluationQuestionInput, QuestionTurn, load_answered_questions
+from agentflow_core.evals.datasets import (
+    EvaluationQuestionInput,
+    QuestionTurn,
+    load_answered_questions,
+    split_question_scenarios,
+)
 
 
 def _scenario(scenario_id: str, *turns: tuple[str, str]) -> dict:
@@ -33,7 +38,7 @@ def test_loader_keeps_every_fully_answered_scenario_as_ordered_turns_and_counts_
         encoding="utf-8",
     )
 
-    questions, excluded = load_answered_questions(dataset)
+    questions, excluded = split_question_scenarios(dataset)
 
     assert questions == [
         EvaluationQuestionInput(
@@ -47,7 +52,11 @@ def test_loader_keeps_every_fully_answered_scenario_as_ordered_turns_and_counts_
             ],
         ),
     ]
-    assert excluded == 3
+    assert [case.id for case in excluded] == ["unanswered-later-turn", "unanswered-only-turn", "no-turns"]
+    assert [(turn.user_message, turn.reference_response) for turn in excluded[0].turns] == [
+        ("Find Acme.", "Acme Corp."),
+        ("Draft an email.", ""),
+    ]
 
 
 def test_loader_preserves_scenario_and_turn_constraints(tmp_path: Path) -> None:

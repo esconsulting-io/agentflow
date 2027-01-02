@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 import re
 from typing import Literal, cast
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, field_validator, model_validator
 
 from agentflow_core.agent_lab.evaluation_dataset_sources import DatasetQuestionSource
 from agentflow_core.agent_request_options import AGENT_REQUEST_MESSAGE_MAX_CHARS
@@ -63,6 +63,12 @@ class EvaluationQuestionSetQuestionResponse(EvaluationQuestionInput):
 
     turns: list[EvaluationQuestionTurn] = Field(..., min_length=1)
 
+    @model_validator(mode="after")
+    def require_saved_policy_identity(self) -> EvaluationQuestionSetQuestionResponse:
+        if self.tool_effects_mode == "isolated" and self.scenario_id is None:
+            raise ValueError("Isolated questions require a stable scenario_id")
+        return self
+
 
 class EvaluationQuestionCreateRequest(EvaluationQuestionSetQuestionResponse):
     """New cases may only reference registered environments."""
@@ -73,6 +79,12 @@ class EvaluationQuestionCreateRequest(EvaluationQuestionSetQuestionResponse):
         if value is not None:
             eval_environment_registry.require(value)
         return value
+
+
+class IncompleteQuestion(BaseModel):
+    scenario_id: str
+    eval_environment: str | None
+    turns: list[EvaluationSavedQuestionTurn]
 
 
 class EvaluationQuestionSetResponse(BaseModel):
@@ -98,6 +110,7 @@ class EvaluationQuestionSetResponse(BaseModel):
     question_item_ids: list[str] | None = Field(
         description="Persisted item IDs in question order. Null for packaged sets."
     )
+    incomplete_questions: list[IncompleteQuestion] = Field(default_factory=list)
     excluded_scenario_count: int = Field(
         description="Source scenarios left out because a turn of theirs has no expected answer.",
     )
@@ -218,6 +231,24 @@ def evaluation_question_set_response(
             question_item_ids=None,
             questions=[EvaluationQuestionSetQuestionResponse(**item.model_dump()) for item in question_set.questions],
             excluded_scenario_count=question_set.excluded_scenario_count,
+            incomplete_questions=[
+                IncompleteQuestion(
+                    scenario_id=scenario.id,
+                    eval_environment=scenario.eval_environment,
+                    turns=[
+                        EvaluationSavedQuestionTurn(
+                            question=turn.user_message,
+                            expected_answer=turn.reference_response,
+                            turn_id=turn.turn_id,
+                            required_tool_calls=turn.required_tool_calls,
+                            forbidden_tool_calls=turn.forbidden_tool_calls,
+                        )
+                        for turn in scenario.turns
+                    ],
+                )
+                for scenario in question_set.excluded_scenarios
+                if scenario.turns
+            ],
         )
     mocked_tools = sorted(
         set(mocked_tools) | {mock["tool_name"] for item in question_set.questions for mock in item.tool_mocks}

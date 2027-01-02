@@ -13,7 +13,6 @@ import DrawerSaveViewport from "../../settings/DrawerSaveViewport.vue";
 import SettingsSection from "../../settings/SettingsSection.vue";
 import UnsavedChangesFooter from "../../settings/UnsavedChangesFooter.vue";
 import ItemDetailInformation from "../../item-detail/ItemDetailInformation.vue";
-import EvaluationEnvironmentPicker from "./EvaluationEnvironmentPicker.vue";
 import EvaluationToolBehavior from "./EvaluationToolBehavior.vue";
 import type { CaseInput, QuestionSetRepository, Turn } from "../../../lib/evaluations/contracts";
 import { settleToolsFocus, toolsActiveElement } from "../../../lib/tools-focus";
@@ -24,15 +23,11 @@ const props = defineProps<{
   turnIndex: number;
   saved: boolean;
   editable: boolean;
+  canCopy?: boolean;
   locked: boolean;
   removable: boolean;
   repository: QuestionSetRepository;
   agentId?: string;
-  environments: { value: string; label: string }[];
-  sharedEnvironment: string | null;
-  environmentLoading: boolean;
-  environmentFailed: boolean;
-  retryEnvironments: () => Promise<void>;
   returnFocus: HTMLElement | null;
   individualSave: boolean;
   dirty: boolean;
@@ -44,13 +39,13 @@ const props = defineProps<{
   saveRecovery?: "check" | "conflict";
 }>();
 const emit = defineEmits<{
+  edit: [];
   close: [];
   save: [];
   clear: [];
   recover: [];
   remove: [];
   turn: [field: "question" | "expected_answer", value: string];
-  environment: [value: string | null];
   tools: [question: CaseInput];
   invalid: [value: boolean];
 }>();
@@ -133,8 +128,13 @@ async function decideConfirmation(accepted: boolean) {
     <template #heading>
       <AcornHeading size="sm"><h2 ref="heading" tabindex="-1" data-acorn-drawer-title>{{ title }}</h2></AcornHeading>
     </template>
-    <template v-if="removeSavedQuestion" #actions>
-      <AcornMenu label="Question actions" placement="bottom-end" @menu-select="requestRemoveQuestion">
+    <template v-if="canCopy || removeSavedQuestion" #actions>
+      <AcornButton v-if="canCopy" variant="secondary" size="sm">
+        <button type="button" :disabled="locked || mockTitle !== null" @click="emit('edit')">
+          <AppIcon v-if="!editable" name="action.edit" data-acorn-button-icon="start" />{{ editable ? 'Cancel' : 'Edit question' }}
+        </button>
+      </AcornButton>
+      <AcornMenu v-else label="Question actions" placement="bottom-end" @menu-select="requestRemoveQuestion">
         <AcornButton variant="ghost" size="sm">
           <button ref="moreActions" type="button" data-acorn-menu-trigger aria-label="More question actions">
             <AppIcon name="action.more" data-acorn-button-icon="start" />
@@ -189,12 +189,6 @@ async function decideConfirmation(accepted: boolean) {
                         @input="emit('turn', 'expected_answer', ($event.target as HTMLTextAreaElement).value)"></textarea>
                     </AcornFormField></AcornTextArea>
                   </SettingsSection>
-                  <SettingsSection title="Evaluation environment" variant="form" :heading-level="3">
-                    <EvaluationEnvironmentPicker label="Environment" :model-value="question.eval_environment ?? ''"
-                      :help-text="question.turns.length > 1 ? 'Applies to every turn in this question.' : undefined"
-                      :choices="environments" :disabled="locked" :loading="environmentLoading" :failed="environmentFailed"
-                      :retry="retryEnvironments" @update:model-value="emit('environment', $event || null)" />
-                  </SettingsSection>
                   <EvaluationToolBehavior ref="behavior" :repository="repository" :question="question" :number="questionIndex + 1"
                     :turn-index="turnIndex" editable :busy="locked" :agent-id="agentId"
                     split-mocks :mock-target="mockTarget" @update="emit('tools', $event)" @invalid="emit('invalid', $event)" @mock="showMock" />
@@ -211,11 +205,8 @@ async function decideConfirmation(accepted: boolean) {
             <SettingsSection title="Question and answer" variant="form" :heading-level="3">
               <ItemDetailInformation class="question-detail-values" :rows="[
                 { key: 'question', label: 'Question', value: selected.question },
-                { key: 'answer', label: 'Expected answer', value: selected.expected_answer },
+                { key: 'answer', label: 'Expected answer', value: selected.expected_answer || '—' },
               ]" stacked flush />
-            </SettingsSection>
-            <SettingsSection title="Evaluation environment" variant="form" :heading-level="3">
-              <AcornText size="md"><p>{{ question.eval_environment ?? sharedEnvironment ?? "No environment" }}</p></AcornText>
             </SettingsSection>
             <EvaluationToolBehavior ref="behavior" :repository="repository" :question="question" :number="questionIndex + 1"
               :turn-index="turnIndex" :editable="false" :busy="false" split-mocks :mock-target="mockTarget" @mock="showMock" />
@@ -228,7 +219,7 @@ async function decideConfirmation(accepted: boolean) {
           :disabled="!saveEnabled || mockTitle !== null" :clear-disabled="locked || toolsPending"
           :save-reason="mockTitle ? 'Finish editing the mock response first.' : toolsPending ? 'Wait for the mock response to load.' : saveRecovery
             ? 'Check the saved question before saving again.' : undefined"
-          save-label="Save question" @save="emit('save')" @clear="clearDraft" />
+          :save-label="canCopy ? 'Save as copy' : 'Save question'" @save="emit('save')" @clear="clearDraft" />
       </template>
     </DrawerSaveViewport>
     <template #companion="{ compact }">
