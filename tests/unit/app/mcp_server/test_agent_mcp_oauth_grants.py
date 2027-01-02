@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from agentflow_core.agent_mcp import grant_service
+from agentflow_core.agent_mcp.contract import McpResource
 from agentflow_core.agent_mcp.grant_service import (
     GrantAuthority,
     GrantRejected,
@@ -70,6 +71,7 @@ class _ScriptedSession:
 def _grant_row(**overrides: Any) -> SimpleNamespace:
     mapping: dict[str, Any] = {
         "g_id": "grant-1",
+        "g_resource_kind": "agent",
         "g_agent_id": "agent-1",
         "g_public_id": PUBLIC_ID,
         "g_user_id": "auth0|user-1",
@@ -124,7 +126,7 @@ async def _redeem(**overrides: Any):
         "code_hash": "code-hash",
         "client_id": "client-1",
         "redirect_uri": REDIRECT,
-        "public_id": PUBLIC_ID,
+        "resource": McpResource(PUBLIC_ID),
         "code_verifier": VERIFIER,
         "refresh_token_hash": "new-refresh-hash",
         "refresh_ttl_seconds": 3600,
@@ -153,7 +155,7 @@ async def test_code_redemption_issues_the_first_refresh_token(scripted_session) 
         pytest.param({}, {"code_verifier": "w" * 64}, id="bad-pkce"),
         pytest.param({}, {"redirect_uri": "http://localhost:4567/other"}, id="redirect-mismatch"),
         pytest.param({}, {"client_id": "client-2"}, id="client-mismatch"),
-        pytest.param({}, {"public_id": OTHER_PUBLIC_ID}, id="resource-mismatch"),
+        pytest.param({}, {"resource": McpResource(OTHER_PUBLIC_ID)}, id="resource-mismatch"),
         pytest.param({"g_code_expires_at": NOW - timedelta(seconds=1)}, {}, id="expired-code"),
         pytest.param({"exposure_public_id": OTHER_PUBLIC_ID}, {}, id="exposure-recreated"),
         pytest.param({"exposure_enabled": False}, {}, id="exposure-disabled"),
@@ -185,7 +187,7 @@ async def _rotate(**overrides: Any):
     arguments = {
         "refresh_token_hash": "current-hash",
         "client_id": "client-1",
-        "public_id": PUBLIC_ID,
+        "resource": McpResource(PUBLIC_ID),
         "new_refresh_token_hash": "next-hash",
         "refresh_ttl_seconds": 3600,
         "login_issuer": "https://login.agentflow.test",
@@ -243,5 +245,5 @@ async def test_refresh_for_another_resource_is_rejected_without_revoking(scripte
     session = scripted_session([_grant_row()])
 
     with pytest.raises(GrantRejected):
-        await _rotate(public_id=OTHER_PUBLIC_ID)
+        await _rotate(resource=McpResource(OTHER_PUBLIC_ID))
     assert session.writes == []

@@ -19,6 +19,7 @@ import mcp_types as types
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
 
 from agentflow_core.agent_mcp.tokens import derive_agent_mcp_key
+from agentflow_core.app.mcp_server.delegation import revalidate_inbox_answer
 from agentflow_core.config.settings import settings
 from agentflow_core.decision_requests import service
 from agentflow_core.decision_requests.errors import (
@@ -175,6 +176,7 @@ async def _dispatch(ctx: InboxContext, params: types.CallToolRequestParams) -> t
         case "answer_decision":
             answer = _Answer.model_validate(args)
             _authorize(ctx, params, answer.id)
+            ctx = await revalidate_inbox_answer(ctx)
             decision = await service.answer_decision(ctx, answer.id, answer.answers)
         case "list_decisions" | "refresh_card":
             cursor = None

@@ -24,14 +24,15 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 import json
-from typing import Any
-import uuid
+from typing import Any, Literal
 
 from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agentflow_core.agent_mcp.contract import INBOX_SCOPE, McpResource
 from agentflow_core.agent_mcp.exposure_service import AgentMcpExposure, _row_to_exposure
 from agentflow_core.agent_mcp.tokens import pkce_s256_matches
+from agentflow_core.config.settings import settings
 from agentflow_core.database.connection import tenant_session_scope, tenant_write_scope
 from agentflow_core.database.legacy_offset import legacy_offset_sql
 from agentflow_core.observability.enhanced_logger import get_logger
@@ -40,6 +41,7 @@ logger = get_logger()
 
 _GRANT_COLUMNS = (
     "id",
+    "resource_kind",
     "agent_id",
     "public_id",
     "user_id",
@@ -62,8 +64,9 @@ _GRANT_SELECT = ", ".join(f"g.{column} AS g_{column}" for column in _GRANT_COLUM
 @dataclass(frozen=True, slots=True)
 class AgentMcpGrant:
     id: str
-    agent_id: str
-    public_id: str
+    resource_kind: Literal["agent", "inbox"]
+    agent_id: str | None
+    public_id: str | None
     user_id: str
     login_issuer: str | None
     user_email: str | None
@@ -115,6 +118,7 @@ def _row_to_grant(row: Any) -> AgentMcpGrant:
         raise ValueError("agent_mcp_grants.user_permissions must be a JSON array of strings")
     return AgentMcpGrant(
         id=mapping["g_id"],
+        resource_kind=mapping["g_resource_kind"],
         agent_id=mapping["g_agent_id"],
         public_id=mapping["g_public_id"],
         user_id=mapping["g_user_id"],
@@ -153,6 +157,21 @@ async def get_active_grant_for_exposure(
     return _row_to_exposure(row), _row_to_grant(row)
 
 
+async def has_active_inbox_grant(
+    *, grant_id: str, user_id: str, client_id: str, login_issuer: str, session: AsyncSession | None = None
+) -> bool:
+    """Verify the live connection in one tenant-scoped lookup without loading a full grant."""
+    async with tenant_session_scope(session) as scoped:
+        scope = await scoped.scalar(
+            sa_text(
+                "SELECT scope FROM agent_mcp_grants WHERE id = :grant_id AND resource_kind = 'inbox' "
+                "AND revoked_at IS NULL AND user_id = :user_id AND client_id = :client_id AND login_issuer = :issuer"
+            ),
+            {"grant_id": grant_id, "user_id": user_id, "client_id": client_id, "issuer": login_issuer},
+        )
+    return scope is not None and INBOX_SCOPE in scope.split()
+
+
 async def get_enabled_exposure_by_public_id(
     public_id: str, *, session: AsyncSession | None = None
 ) -> AgentMcpExposure | None:
@@ -167,8 +186,9 @@ async def get_enabled_exposure_by_public_id(
 
 async def create_grant_with_code(
     *,
-    public_id: str,
-    agent_id: str,
+    grant_id: str,
+    public_id: str | None,
+    agent_id: str | None,
     user_id: str,
     login_issuer: str | None,
     user_email: str | None,
@@ -186,26 +206,29 @@ async def create_grant_with_code(
 ) -> str | None:
     """Insert a grant holding a fresh authorization code.
 
-    The insert only happens while ``agent_id`` is still enabled at ``public_id``, so consent cannot outlive a
-    disable or re-create that raced it. Returns the grant id, or ``None`` when the exposure no longer matches.
+    An inbox grant has no exposure. An agent grant is inserted only while the exposure is enabled at its
+    original public URL. Returns ``None`` if the exposure changed or the same consent was already used.
     """
     async with tenant_write_scope(session) as scoped:
         result = await scoped.execute(
             sa_text(
                 "INSERT INTO agent_mcp_grants "
-                "(id, agent_id, public_id, user_id, login_issuer, user_email, user_name, user_permissions, client_id, "
-                "client_name, redirect_uri, scope, code_hash, code_challenge, code_expires_at, "
+                "(id, resource_kind, agent_id, public_id, user_id, login_issuer, user_email, user_name, "
+                "user_permissions, client_id, client_name, redirect_uri, scope, code_hash, code_challenge, "
+                "code_expires_at, "
                 "upstream_refresh_token_encrypted) "
-                "SELECT :id, e.agent_id, e.public_id, :user_id, :login_issuer, :user_email, :user_name, "
+                "SELECT :id, CAST(:kind AS varchar), CAST(:agent_id AS varchar), CAST(:public_id AS varchar), "
+                ":user_id, :login_issuer, :user_email, :user_name, "
                 "CAST(:user_permissions AS jsonb), :client_id, :client_name, :redirect_uri, :scope, :code_hash, "
                 ":code_challenge, now() + make_interval(secs => CAST(:code_ttl_seconds AS integer)), "
                 ":upstream_refresh_token_encrypted "
-                "FROM agent_mcp_exposures e "
-                "WHERE e.agent_id = :agent_id AND e.public_id = :public_id AND e.enabled "
-                "RETURNING id"
+                "WHERE :kind = 'inbox' OR EXISTS (SELECT 1 FROM agent_mcp_exposures e "
+                "WHERE e.agent_id = :agent_id AND e.public_id = :public_id AND e.enabled) "
+                "ON CONFLICT (id) DO NOTHING RETURNING id"
             ),
             {
-                "id": str(uuid.uuid4()),
+                "id": grant_id,
+                "kind": "inbox" if public_id is None else "agent",
                 "agent_id": agent_id,
                 "public_id": public_id,
                 "user_id": user_id,
@@ -231,7 +254,7 @@ _LOCK_GRANT_WITH_EXPOSURE = (
     f"SELECT {_GRANT_SELECT}, g.code_challenge AS g_code_challenge, "  # nosec B608 - column list is a module constant  # noqa: S608  # QRY-5[module-constant]: `_GRANT_SELECT` is the module column list built from the fixed `_GRANT_COLUMNS` tuple
     "g.code_expires_at AS g_code_expires_at, g.refresh_token_hash AS g_refresh_token_hash, "
     "e.enabled AS exposure_enabled, e.public_id AS exposure_public_id, now() AS db_now "
-    "FROM agent_mcp_grants g JOIN agent_mcp_exposures e ON e.agent_id = g.agent_id "
+    "FROM agent_mcp_grants g LEFT JOIN agent_mcp_exposures e ON e.agent_id = g.agent_id "
 )
 
 
@@ -240,7 +263,7 @@ async def redeem_authorization_code(
     code_hash: str,
     client_id: str,
     redirect_uri: str,
-    public_id: str | None,
+    resource: McpResource | None,
     code_verifier: str,
     refresh_token_hash: str,
     refresh_ttl_seconds: int,
@@ -248,7 +271,7 @@ async def redeem_authorization_code(
 ) -> AgentMcpGrant:
     """Exchange an authorization code for the grant's first refresh token, in one transaction.
 
-    ``public_id`` is the resource the client named, or ``None`` when it sent none. Known replayed or invalid
+    ``resource`` is the target the client named, or ``None`` when it sent none. Known replayed or invalid
     credentials revoke the grant and raise ``GrantRejected``. Fresh authority is required under the same row lock:
     permanent denial revokes the grant; a retryable failure preserves the client's code. Authority failures raise
     ``GrantAuthorizationError`` after upstream credential updates or revocation commit.
@@ -265,6 +288,8 @@ async def redeem_authorization_code(
             raise GrantRejected("unknown authorization code")
         mapping = row._mapping
         grant = _row_to_grant(row)
+        if grant.resource_kind == "inbox" and not settings.DECISION_INBOX_ENABLED:
+            raise GrantRejected("inbox disabled")
 
         reason: str | None = None
         if mapping["g_code_challenge"] is None:
@@ -277,9 +302,11 @@ async def redeem_authorization_code(
             reason = "client_id mismatch"
         elif grant.redirect_uri != redirect_uri:
             reason = "redirect_uri mismatch"
-        elif public_id is not None and grant.public_id != public_id:
+        elif resource is not None and resource.public_id != grant.public_id:
             reason = "resource mismatch"
-        elif not mapping["exposure_enabled"] or mapping["exposure_public_id"] != grant.public_id:
+        elif grant.resource_kind == "agent" and (
+            not mapping["exposure_enabled"] or mapping["exposure_public_id"] != grant.public_id
+        ):
             reason = "exposure disabled or re-created"
         elif not pkce_s256_matches(verifier=code_verifier, challenge=mapping["g_code_challenge"]):
             reason = "PKCE verification failed"
@@ -336,7 +363,8 @@ async def rotate_refresh_token(
     *,
     refresh_token_hash: str,
     client_id: str,
-    public_id: str | None,
+    resource: McpResource | None,
+    requested_scope: str | None = None,
     login_issuer: str,
     new_refresh_token_hash: str,
     refresh_ttl_seconds: int,
@@ -344,7 +372,7 @@ async def rotate_refresh_token(
 ) -> AgentMcpGrant:
     """Rotate a refresh token, re-checking that the grant's exposure is still enabled at the same URL.
 
-    ``public_id`` is the resource the client asked for, or ``None`` when it sent none. Presenting an already
+    ``resource`` is the target the client asked for, or ``None`` when it sent none. Presenting an already
     rotated token, a token for another client, or a token whose exposure was disabled or re-created revokes the
     grant. Otherwise a grant of an identity provider other than the configured ``login_issuer`` is refused but kept, so
     that restoring the provider's settings restores the connection. Credential failures raise ``GrantRejected``. Fresh
@@ -368,6 +396,8 @@ async def rotate_refresh_token(
             raise GrantRejected("unknown refresh token")
         mapping = row._mapping
         grant = _row_to_grant(row)
+        if grant.resource_kind == "inbox" and not settings.DECISION_INBOX_ENABLED:
+            raise GrantRejected("inbox disabled")
 
         reason: str | None = None
         revoke = True
@@ -379,10 +409,17 @@ async def rotate_refresh_token(
             reason = "refresh token expired"
         elif grant.client_id != client_id:
             reason = "client_id mismatch"
-        elif not mapping["exposure_enabled"] or mapping["exposure_public_id"] != grant.public_id:
+        elif grant.resource_kind == "agent" and (
+            not mapping["exposure_enabled"] or mapping["exposure_public_id"] != grant.public_id
+        ):
             reason = "exposure disabled or re-created"
-        elif public_id is not None and public_id != grant.public_id:
+        elif resource is not None and resource.public_id != grant.public_id:
             reason = "resource mismatch"
+            revoke = False
+        elif requested_scope is not None and (INBOX_SCOPE in requested_scope.split()) != (
+            grant.resource_kind == "inbox"
+        ):
+            reason = "scope mismatch"
             revoke = False
         elif grant.login_issuer is not None and grant.login_issuer != login_issuer:
             reason = "login issuer mismatch"
@@ -495,7 +532,7 @@ async def get_upstream_refresh_token(grant_id: str, *, login_issuer: str, sessio
         sa_text(
             "SELECT upstream_refresh_token_encrypted FROM agent_mcp_grants "
             "WHERE id = :grant_id AND revoked_at IS NULL "
-            "AND (login_issuer IS NULL OR login_issuer = :login_issuer) FOR UPDATE"
+            "AND (login_issuer = :login_issuer OR (resource_kind = 'agent' AND login_issuer IS NULL)) FOR UPDATE"
         ),
         {"grant_id": grant_id, "login_issuer": login_issuer},
     )
@@ -521,7 +558,10 @@ class GrantOwner:
     include_unrecorded: bool
 
 
-_OWNED = "g.user_id = :user_id AND (g.login_issuer = :login_issuer OR (g.login_issuer IS NULL AND :include_unrecorded))"
+_OWNED = (
+    "g.user_id = :user_id AND (g.login_issuer = :login_issuer "
+    "OR (g.resource_kind = 'agent' AND g.login_issuer IS NULL AND :include_unrecorded))"
+)
 
 
 def _owner_params(owner: GrantOwner) -> dict[str, object]:
@@ -535,7 +575,8 @@ def _owner_params(owner: GrantOwner) -> dict[str, object]:
 @dataclass(frozen=True, slots=True)
 class AgentMcpConnectedApp:
     id: str
-    agent_id: str
+    resource_kind: Literal["agent", "inbox"]
+    agent_id: str | None
     agent_name: str
     client_id: str
     client_name: str | None
@@ -545,9 +586,11 @@ class AgentMcpConnectedApp:
 
 
 _CONNECTED_APPS_SELECT = (
-    "SELECT g.id, g.agent_id, a.name AS agent_name, g.client_id, g.client_name, g.scope, "  # noqa: S608  # QRY-5[module-constant]: `_OWNED` is a fixed predicate whose values are bind parameters
-    "g.created_at, g.last_used_at FROM agent_mcp_grants g JOIN agents a ON a.id = g.agent_id "
-    f"WHERE {_OWNED} AND g.revoked_at IS NULL "
+    "SELECT g.id, g.resource_kind, g.agent_id, "  # noqa: S608  # QRY-5[module-constant]: `_OWNED` is a fixed predicate whose values are bind parameters
+    "CASE WHEN g.resource_kind = 'inbox' THEN 'Decision inbox' ELSE a.name END AS agent_name, "
+    "g.client_id, g.client_name, g.scope, g.created_at, g.last_used_at "
+    "FROM agent_mcp_grants g LEFT JOIN agents a ON a.id = g.agent_id "
+    f"WHERE {_OWNED} AND g.revoked_at IS NULL AND (a.id IS NOT NULL OR (:inbox AND g.resource_kind = 'inbox')) "
 )
 _CONNECTED_APPS_ORDER = "ORDER BY g.created_at DESC, g.id DESC LIMIT :limit"
 _CONNECTED_APPS_SQL = _CONNECTED_APPS_SELECT + _CONNECTED_APPS_ORDER
@@ -565,7 +608,12 @@ async def list_user_connected_apps(
     session: AsyncSession | None = None,
 ) -> list[AgentMcpConnectedApp]:
     """One bounded keyset query, newest first; no OAuth credentials or other users' grants leave this boundary."""
-    params = {**_owner_params(owner), "limit": limit, "legacy_offset": legacy_offset}
+    params = {
+        **_owner_params(owner),
+        "limit": limit,
+        "legacy_offset": legacy_offset,
+        "inbox": settings.DECISION_INBOX_ENABLED,
+    }
     if after is not None:
         params.update({"after_created_at": after[0], "after_id": after[1]})
     async with tenant_session_scope(session) as scoped:

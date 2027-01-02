@@ -36,6 +36,7 @@ suite_files() { # <suite-id>: sets files=(...)
       files=("tests/stack_e2e/test_${area//-/_}.py")
       # The stack smoke (health, bearer, chat, history, sub-agent, batch) rides with platform.
       if [[ "$area" == platform ]]; then files+=("tests/stack_e2e/test_stack.py"); fi
+      if [[ "$area" == control ]]; then files+=("tests/stack_e2e/test_decision_inbox.py"); fi
       ;;
     live-e2e)
       # Live journeys under tests/e2e (markers e2e + real_api + live): a running

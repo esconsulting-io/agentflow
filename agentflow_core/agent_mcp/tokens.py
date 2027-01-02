@@ -20,7 +20,7 @@ import uuid
 
 import jwt
 
-from agentflow_core.agent_mcp.contract import PUBLIC_ID_RE
+from agentflow_core.agent_mcp.contract import INBOX_MCP_PATH, PUBLIC_ID_RE
 from agentflow_core.config.settings import settings
 from agentflow_core.database.connection import validate_tenant_name
 
@@ -43,7 +43,7 @@ class McpTokenError(Exception):
 class McpAccessClaims:
     subject: str
     tenant: str
-    public_id: str
+    public_id: str | None
     grant_id: str
     client_id: str
     scopes: frozenset[str]
@@ -84,7 +84,7 @@ def mint_access_token(
     resource: str,
     subject: str,
     tenant: str,
-    public_id: str,
+    public_id: str | None,
     grant_id: str,
     client_id: str,
     scope: str,
@@ -164,9 +164,16 @@ def verify_access_token(token: str, *, resource: str) -> McpAccessClaims:
             raise McpTokenError("Access token tenant is not canonical")
     except ValueError as exc:
         raise McpTokenError("Access token tenant is invalid") from exc
-    public_id = _required_str(claims, "mcp_public_id")
-    if not PUBLIC_ID_RE.match(public_id):
-        raise McpTokenError("Access token public id is malformed")
+    if resource == f"{agent_mcp_issuer()}{INBOX_MCP_PATH}":
+        if "mcp_public_id" not in claims or claims["mcp_public_id"] is not None:
+            raise McpTokenError("An inbox token cannot name an agent exposure")
+        public_id = None
+        login_issuer = _required_str(claims, "mcp_login_issuer")
+    else:
+        login_issuer = _optional_str(claims, "mcp_login_issuer")
+        public_id = _required_str(claims, "mcp_public_id")
+        if not PUBLIC_ID_RE.match(public_id):
+            raise McpTokenError("Access token public id is malformed")
     scope = _required_str(claims, "scope")
     permissions = claims.get("permissions")
     if not isinstance(permissions, list) or not all(isinstance(item, str) for item in permissions):
@@ -181,7 +188,7 @@ def verify_access_token(token: str, *, resource: str) -> McpAccessClaims:
         email=_optional_str(claims, "email"),
         name=_optional_str(claims, "name"),
         permissions=tuple(permissions),
-        login_issuer=_optional_str(claims, "mcp_login_issuer"),
+        login_issuer=login_issuer,
         raw=claims,
     )
 

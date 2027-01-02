@@ -1294,7 +1294,7 @@
     {
       "id": "stack-control",
       "name": "Cancellation & approvals (live stack)",
-      "description": "tests/stack_e2e/test_control.py: cancel a run by run id, conversation message and call id (including a blocking sub-agent), cancel a background sub-agent task, approve/deny/bulk-respond tool approvals, approval timeout, and answering an agent question.",
+      "description": "Exercise cancellation, tool approvals and answering an agent question, including unattended questions, inbox sign-in and decisions shared across chat, REST and MCP.",
       "workflowIds": [
         "4cb89849-29b0-40ee-bb8f-264a96c9362a",
         "61d12734-b0b5-415c-9fcf-3afa5870f14a",
@@ -1318,6 +1318,16 @@
       ],
       "changePaths": [
         "tests/stack_e2e/test_control.py",
+        "tests/stack_e2e/test_decision_inbox.py",
+        "tests/stack_e2e/platform_helpers.py",
+        "scripts/stack_e2e.sh",
+        "agentflow_core/agents/nonblocking_questions.py",
+        "agentflow_core/bundled/tools/internal/ask_question.py",
+        "agentflow_core/decision_requests/**",
+        "agentflow_core/agent_mcp/**",
+        "agentflow_core/app/mcp_server/**",
+        "agentflow_core/app/endpoints/agent_mcp_exposure.py",
+        "agentflow_core/app/endpoints/decision_requests.py",
         "tests/stack_e2e/control_helpers.py",
         "Dockerfile",
         "docker-compose.yml",

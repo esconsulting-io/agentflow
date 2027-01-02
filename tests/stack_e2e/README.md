@@ -21,6 +21,14 @@ scripts/stack_e2e.sh down
 You need Postgres with pgvector at `E2E_POSTGRES_URL` (a server URL, no database), Redis at `E2E_REDIS_URL`, the
 `sugarbun` package (built from the commit in `agentflow_core/sandbox/sugarbun.ref`) and `uv sync --locked`. Logs, JUnit and the env file land in `tests/stack_e2e/.stack/`.
 
+In the scripted lane, only the worker's HTTP server enables the decision inbox and its MCP sign-in.
+The regular API keeps the default flags. Both use the same tenant, so a scheduled chat on one replica
+can be answered on the other. The fake internet hosts the upstream login and rotates its refresh tokens.
+The MCP access token lasts 15 seconds here so the test can observe expiry. Run
+`scripts/stack_e2e.sh test tests/stack_e2e/test_decision_inbox.py` for this part of `stack-control`.
+To exercise the production default, allow 15 minutes and run
+`E2E_INBOX_FULL_TTL=true scripts/stack_e2e.sh test tests/stack_e2e/test_decision_inbox.py -k access_token_expiry --timeout=1100`.
+
 ## The lanes and what each one proves
 
 | Lane | When | Provider | Workflow |

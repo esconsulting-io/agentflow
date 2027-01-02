@@ -14,6 +14,7 @@ import httpx
 from pydantic import SecretStr
 import pytest
 
+from agentflow_core.app.mcp_server import delegation
 from agentflow_core.app.mcp_server.inbox import server
 from agentflow_core.config.settings import settings
 from agentflow_core.decision_requests import service
@@ -141,6 +142,10 @@ async def test_capabilities_cross_replicas_only_in_metadata_and_scope_to_the_exa
     monkeypatch, decision, caplog
 ):
     owner = context()
+    fresh = owner.principal.model_copy(update={"name": "Refreshed", "raw_token": "private-provider-token"})
+    renewed_owner = replace(owner, principal=fresh.model_copy(update={"raw_token": None}))
+    refresh = AsyncMock(return_value=delegation.DelegatedUser(principal=fresh, access_token="private-provider-token"))
+    monkeypatch.setattr(delegation, "delegated_user", refresh)
     other = decision.model_copy(update={"id": str(uuid4())})
     page = DecisionPage(decisions=[decision, other], next_cursor="next")
     listing = AsyncMock(return_value=page)
@@ -180,13 +185,17 @@ async def test_capabilities_cross_replicas_only_in_metadata_and_scope_to_the_exa
         renewed = refreshed.pop("_meta")["inbox"]
         assert renewed["answers"][decision.id] not in json.dumps(refreshed)
         assert renewed["refresh"] not in json.dumps(refreshed)
+        refresh.assert_not_awaited()
         reply = await call("answer_decision", args, key=key)
-        answering.assert_awaited_once_with(owner, decision.id, args["answers"])
+        refresh.assert_awaited_once_with(
+            grant_id=owner.connection_id, user_id=owner.principal.identity.subject, tenant=owner.tenant
+        )
+        answering.assert_awaited_once_with(renewed_owner, decision.id, args["answers"])
         assert reply["structuredContent"]["status"] == "answered"
         assert key not in json.dumps(reply)
         answering.side_effect = DecisionConflict
         assert (await call("answer_decision", {"id": decision.id}, key=key))["structuredContent"] == {"code": "closed"}
-        answering.assert_awaited_with(owner, decision.id, {})
+        answering.assert_awaited_with(renewed_owner, decision.id, {})
         listing.side_effect = DecisionInvalid
         stale = await call("refresh_card", {"cursor": "old"}, key=keys["refresh"])
         assert stale["structuredContent"] == {"code": "invalid_cursor"}

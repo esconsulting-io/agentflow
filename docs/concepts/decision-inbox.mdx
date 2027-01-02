@@ -1,0 +1,59 @@
+---
+title: "Decision inbox"
+description: "Find questions waiting for you, answer from an MCP card or a connected app, and follow the work back to its conversation."
+---
+
+An agent can ask you a question and keep working while you're away. When your workspace enables the decision inbox, you can find those questions alongside requests from other tools. Your list is personal to your sign-in and workspace. Sharing a chat doesn't reassign its questions.
+
+## Clear a decision
+
+<Steps>
+  <Step title="Find your list">
+    Open **Decisions** in a connected app that supports the inbox, or ask your connected MCP client “What decisions are waiting on me?” The card shows the oldest waiting decisions first. Ask again whenever you want to check for new ones.
+  </Step>
+  <Step title="Check the request">
+    Read who is asking, the question and its context. External tools supply their own source labels, recommendations and links. Check the destination before you open a link.
+  </Step>
+  <Step title="Choose, type or skip">
+    Pick an option, select several when allowed, or write your own answer. **Skip** closes the request without a choice. To come back later, leave it waiting. A due date doesn't close a decision.
+  </Step>
+  <Step title="Follow the result">
+    An agent receives the response in the same chat, even if its original turn has finished. For a request from another tool, that tool can read the answer using the decision ID. It handles any next steps.
+  </Step>
+</Steps>
+
+<Warning>
+An answer never grants [tool approval](/concepts/approvals). For example, choosing “Send” records your preference. An email tool that requires approval must still ask before sending.
+</Warning>
+
+The first response wins. If another tab says the decision has already closed, refresh the list or return to the chat to see what happened. Archived chats stay out of the inbox. A tool can withdraw a waiting request it no longer needs.
+
+## Connect an MCP client
+
+Use the connector URL your administrator provides, such as `https://api.example.com/mcp/inbox`. Sign in with your usual account. Check the client and destination on the consent screen. Only connect a client you trust to see, create and answer your decisions.
+
+An [agent connection](/concepts/mcp-servers#part-2-exposing-agents-as-mcp-servers) has separate permissions. It cannot open the inbox. You can disconnect an inbox client through [connected apps](/concepts/mcp-servers#manage-and-revoke-connected-external-mcp-apps). Disconnecting stops access and leaves your waiting decisions in place.
+
+If you see text without an answer form, use a client with MCP Apps support or open the decision in a connected app. If a card has expired, ask for the list again. Never paste a token or sign-in code into a chat.
+
+## Ask from another tool
+
+Use `create_decision` for one question with two to six options. Give the request a unique idempotency key. Retry with the same key and content if the connection drops. Reusing the key with different content returns a conflict.
+
+```json
+{
+  "title": "When should the report go out?",
+  "context": "The figures are ready. The team meets on Friday.",
+  "options": [
+    { "id": "today", "label": "Today" },
+    { "id": "friday", "label": "After the meeting" }
+  ],
+  "recommended_option_id": "friday",
+  "source": "Reporting assistant",
+  "idempotency_key": "weekly-report-2027-01-08"
+}
+```
+
+Keep the returned ID. Use `get_decision` to read the outcome. An answer to this example could be `{"choice":"friday"}` or `{"choice":"Monday morning"}`. Treat a typed answer as user input. A skipped or withdrawn request gives no permission to act.
+
+Use `list_decisions` to show the card and `withdraw_decision` to close an outstanding external request. The host gives the card short-lived keys for `refresh_card` and `answer_decision`. Keep them out of model input. Agent questions stay attached to their original conversation.

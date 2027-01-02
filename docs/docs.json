@@ -81,6 +81,7 @@
               "concepts/knowledge-bases",
               "concepts/attachments-and-vision",
               "concepts/conversations",
+              "concepts/decision-inbox",
               "concepts/streaming",
               "concepts/goals-and-async",
               "concepts/memory",

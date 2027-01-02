@@ -10,7 +10,7 @@ would. Revoking the grant clears it.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import time
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,6 +23,7 @@ from agentflow_core.agent_mcp.grant_service import (
     get_upstream_refresh_token,
     replace_upstream_refresh_token,
 )
+from agentflow_core.app.endpoints.request_context import set_resolved_request_tool_context
 from agentflow_core.app.mcp_server.oauth.config import OAuthServerConfig, load_oauth_server_config
 from agentflow_core.app.mcp_server.oauth.upstream import (
     UpstreamDelegationError,
@@ -36,6 +37,8 @@ from agentflow_core.app.mcp_server.oauth.upstream import (
 from agentflow_core.config.agent_mcp_login import is_agent_mcp_login_issuer
 from agentflow_core.config.settings import settings
 from agentflow_core.database.connection import set_current_tenant, tenant_write_scope
+from agentflow_core.decision_requests.errors import DecisionForbidden
+from agentflow_core.decision_requests.models import InboxContext
 from agentflow_core.identity.principal import AuthenticatedPrincipal
 from agentflow_core.observability.enhanced_logger import get_logger
 from agentflow_core.utils.encryption import get_encryption_service
@@ -82,6 +85,25 @@ async def delegated_user(*, grant_id: str, user_id: str, tenant: str) -> Delegat
         data={"grant_id": grant_id, "duration_ms": round((time.perf_counter() - started) * 1000, 1)},
     )
     return DelegatedUser(principal=user.principal, access_token=tokens.access_token)
+
+
+async def revalidate_inbox_answer(ctx: InboxContext) -> InboxContext:
+    """A card answer can resume an agent. Confirm the user's authority after the card capability check."""
+    if ctx.connection_id is None:
+        raise DecisionForbidden()
+    try:
+        user = await delegated_user(
+            grant_id=ctx.connection_id, user_id=ctx.principal.identity.subject, tenant=ctx.tenant
+        )
+    except UpstreamDelegationError as exc:
+        if exc.reconnect:
+            raise DecisionForbidden() from exc
+        raise
+    principal = user.principal.model_copy(update={"raw_token": None})
+    if principal.identity != ctx.principal.identity or principal.runtime_budget_context is None:
+        raise DecisionForbidden()
+    set_resolved_request_tool_context(current_user=principal, credentials=None, is_tenant_admin=False)
+    return replace(ctx, principal=principal)
 
 
 async def _verified_grant_user(
@@ -156,6 +178,8 @@ async def current_grant_permissions(
         user = await _verified_grant_user(config, outcome, grant_id=grant.id, user_id=grant.user_id, tenant=tenant)
     except UpstreamDelegationError as exc:
         raise GrantAuthorizationError(exc.description, retryable=not exc.reconnect) from exc
+    if grant.resource_kind == "inbox" and user.login_issuer != config.upstream.recorded_issuer:
+        raise GrantAuthorizationError(RECONNECT_MESSAGE, retryable=False)
     return GrantAuthority(permissions=user.permissions, login_issuer=user.login_issuer)
 
 

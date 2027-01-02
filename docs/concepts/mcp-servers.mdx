@@ -223,6 +223,9 @@ At runtime, each API worker pools up to **128** initialized MCP transports and r
 
 ## Part 2: Exposing Agents as MCP Servers
 
+The [decision inbox](/concepts/decision-inbox) uses a separate connection at `/mcp/inbox`. It shares the
+sign-in service with agent connections. Each token works only at its own resource URL.
+
 AgentFlow can also act as an **MCP server host**. Any agent in your tenant can be opted in and exposed at its own opaque, random URL:
 
 ```text
@@ -316,7 +319,9 @@ The response includes an `install` object with copy-ready configuration for exte
 
 ### Manage and revoke connected external MCP apps
 
-Signed-in users can list every external MCP client they have authorized across all exposed agents and revoke any connection (which also ends its upstream OIDC session):
+Signed-in users can list and revoke individual connections. Check the resource type before disconnecting
+a client that connects to both an agent and the decision inbox. Revocation stops AgentFlow access immediately.
+AgentFlow also attempts to revoke the stored upstream sign-in when the provider supports revocation.
 
 ```bash
 # List your connected external MCP apps (cursor pagination via X-Next-Cursor header)

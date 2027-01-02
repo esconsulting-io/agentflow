@@ -210,6 +210,55 @@ async def token(request: Request) -> Response:
 
 AUTH_SERVICE_KID = "stack-e2e"
 auth_service_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+login_codes: dict[str, tuple[str, str]] = {}
+login_sessions: dict[str, str] = {}
+
+
+async def login_authorize(request: Request) -> Response:
+    """Upstream sign-in for AgentFlow as an OAuth server. The test browser supplies the user."""
+    params = request.query_params
+    redirect = params["redirect_uri"]
+    if (
+        params["client_id"] != "stack-mcp"
+        or redirect != f"http://127.0.0.1:{os.environ['E2E_WORKER_PORT']}/oauth/callback/oidc"
+    ):
+        return JSONResponse({"error": "invalid_request"}, status_code=400)
+    code = secrets.token_urlsafe(24)
+    login_codes[code] = (redirect, request.headers["x-stack-user"])
+    return RedirectResponse(f"{redirect}?{urlencode({'code': code, 'state': params['state']})}", 302)
+
+
+async def login_token(request: Request) -> Response:
+    """Exercise real user-token verification and rotation on each current-authority check."""
+    form = await request.form()
+    if form.get("client_id") != "stack-mcp" or form.get("client_secret") != "stack-fake-login":
+        return JSONResponse({"error": "invalid_client"}, status_code=401)
+    subject = None
+    if form.get("grant_type") == "authorization_code":
+        grant = login_codes.pop(str(form.get("code")), None)
+        if grant and grant[0] == form.get("redirect_uri"):
+            subject = grant[1]
+    elif form.get("grant_type") == "refresh_token":
+        subject = login_sessions.pop(str(form.get("refresh_token")), None)
+    if subject is None:
+        return JSONResponse({"error": "invalid_grant"}, status_code=400)
+    now = int(time.time())
+    access = jwt.encode(
+        {
+            "iss": f"{ORIGIN}/login",
+            "aud": "stack-api",
+            "sub": subject,
+            "tenant": os.environ["E2E_TENANT"],
+            "iat": now,
+            "exp": now + 3600,
+        },
+        auth_service_key,
+        algorithm="RS256",
+        headers={"kid": AUTH_SERVICE_KID},
+    )
+    refresh = secrets.token_urlsafe(24)
+    login_sessions[refresh] = subject
+    return JSONResponse({"access_token": access, "token_type": "Bearer", "refresh_token": refresh})
 
 
 async def auth_service_jwks(_request: Request) -> Response:
@@ -249,6 +298,8 @@ mcp_app = Starlette(
         Route("/.well-known/oauth-protected-resource/oauth-mcp", protected_resource_metadata),
         Route("/authorize", authorize),
         Route("/token", token, methods=["POST"]),
+        Route("/login/authorize", login_authorize),
+        Route("/login/token", login_token, methods=["POST"]),
         Route("/.well-known/jwks.json", auth_service_jwks),
         Route("/__e2e/state", state),
         Route("/__e2e/release/{token}", release, methods=["POST"]),

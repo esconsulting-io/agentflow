@@ -1258,7 +1258,10 @@ export const pageAgentLabMockToolCatalogApiV1AgentLabToolMockCatalogPageGet = <T
 /**
  * Get My Mcp Connections
  *
- * The signed-in user's external MCP clients, across all agent exposures, newest first.
+ * The signed-in user's external MCP clients, across agent exposures and the enabled inbox, newest first.
+ *
+ * Agent connections keep their original shape (resource_kind defaults to agent). Inbox connections return
+ * resource_kind inbox, a null agent_id and the inbox display name.
  *
  * The list body is the historical contract; the next page's cursor is the ``X-Next-Cursor`` response header.
  */

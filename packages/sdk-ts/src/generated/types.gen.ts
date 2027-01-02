@@ -2612,7 +2612,7 @@ export type AgentMcpConnectedAppResponse = {
     /**
      * Agent Id
      */
-    agent_id: string;
+    agent_id: string | null;
     /**
      * Agent Name
      */
@@ -2637,6 +2637,10 @@ export type AgentMcpConnectedAppResponse = {
      * Last Used At
      */
     last_used_at: string;
+    /**
+     * Resource Kind
+     */
+    resource_kind?: 'agent' | 'inbox';
     /**
      * Scope
      */

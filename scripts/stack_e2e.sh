@@ -358,7 +358,31 @@ EOF
   app_command -m uvicorn agentflow_core.main:app --fd "$E2E_API_FD"
   start api E2E_API env "${core_env[@]}" WORKER_MODE=web "${APP_CMD[@]}"
   app_command -m uvicorn agentflow_core.main:app --fd "$E2E_WORKER_FD"
-  start worker E2E_WORKER env "${core_env[@]}" WORKER_MODE=worker "${APP_CMD[@]}"
+  # The worker also serves HTTP. Exercise inbox sign-in there, leaving the web replica on the
+  # default-off contract (and without a user verifier). Both processes see the same tenant.
+  local -a inbox_env=()
+  if [[ -z "$OIDC_ISSUER" && -z "$LIVE_OPENAI_KEY" ]]; then
+    inbox_env=(
+      AGENTFLOW_AUTH_USER_TRUSTED_ISSUERS='[{"issuer":"https://example.net/login","audiences":["stack-api"],"provider":"stack","tenant_claim":["tenant"],"jwks_url":"https://example.net/.well-known/jwks.json"}]'
+      AGENT_MCP_SERVER_ENABLED=true
+      AGENT_MCP_PUBLIC_BASE_URL="http://127.0.0.1:$worker_port"
+      AGENT_MCP_OIDC_ISSUER=https://example.net/login
+      AGENT_MCP_OIDC_AUTHORIZATION_ENDPOINT=https://example.net/login/authorize
+      AGENT_MCP_OIDC_TOKEN_ENDPOINT=https://example.net/login/token
+      AGENT_MCP_OIDC_CLIENT_ID=stack-mcp
+      AGENT_MCP_OIDC_CLIENT_SECRET=stack-fake-login
+      AGENT_MCP_TOKEN_SECRET="$(openssl rand -hex 32)"
+      AGENT_MCP_ALLOWED_REDIRECT_URIS=https://www.cursor.com/agents/mcp/oauth/callback
+      DECISION_INBOX_ENABLED=true
+    )
+    if [[ "${E2E_INBOX_FULL_TTL:-}" == true ]]; then
+      echo "E2E_INBOX_EXPECTED_TTL=900" >>"$STATE_DIR/env"
+    else
+      inbox_env+=(AGENT_MCP_ACCESS_TOKEN_TTL_SECONDS=15)
+      echo "E2E_INBOX_EXPECTED_TTL=15" >>"$STATE_DIR/env"
+    fi
+  fi
+  start worker E2E_WORKER env "${core_env[@]}" "${inbox_env[@]}" WORKER_MODE=worker "${APP_CMD[@]}"
   if [[ -n "${E2E_NORTHWIND_API_FD:-}" ]]; then
     # One extra API shares the migrated tenant. The original API and worker stay extension-free.
     app_command -m uvicorn agentflow_core.main:app --fd "$E2E_NORTHWIND_API_FD"

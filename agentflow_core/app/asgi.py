@@ -40,7 +40,7 @@ from agentflow_core.app.domain_errors import domain_http_exception
 from agentflow_core.app.lifespan import lifespan
 from agentflow_core.app.mcp_server.oauth.config import load_oauth_server_config
 from agentflow_core.app.mcp_server.oauth.routes import router as agent_mcp_oauth_router
-from agentflow_core.app.mcp_server.routes import router as agent_mcp_router
+from agentflow_core.app.mcp_server.routes import inbox_router, router as agent_mcp_router
 from agentflow_core.app.middleware.compression_middleware import SelectiveGZipMiddleware
 from agentflow_core.app.middleware.public_routes import public_docs_enabled as public_api_docs_enabled
 from agentflow_core.app.middleware.rate_limit import HeavyRouteRateLimitMiddleware
@@ -724,6 +724,8 @@ def _mount_routers() -> None:
         load_oauth_server_config()
         app.include_router(agent_mcp_router)
         app.include_router(agent_mcp_oauth_router)
+        if settings.DECISION_INBOX_ENABLED:
+            app.include_router(inbox_router)
 
 
 _mount_routers()
