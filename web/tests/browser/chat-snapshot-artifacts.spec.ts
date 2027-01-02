@@ -508,11 +508,13 @@ test('saved email keeps recipients, subject, message and attachments readable on
     const row = panel.getByText('Proposal.pdf');
     const removeHost = proposal.locator('..');
     await page.mouse.move(0, 0);
-    await expect(removeHost).toHaveCSS('clip-path', 'inset(50%)');
+    await expect(removeHost).toBeVisible();
+    await expect(removeHost).toHaveCSS('clip-path', 'none');
     await row.hover();
     await expect(removeHost).toHaveCSS('clip-path', 'none');
     await page.mouse.move(0, 0);
     await proposal.focus();
+    await expect(proposal).toBeFocused();
     await expect(removeHost).toHaveCSS('clip-path', 'none');
     const writes: unknown[] = [];
     await context.route('**/artifacts/art_email/content', async route => {
@@ -575,7 +577,8 @@ test('saved email keeps recipients, subject, message and attachments readable on
       await expect(target).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
       await expect(target).toHaveCSS('cursor', 'pointer');
     }
-    await expect(removeHost).toHaveCSS('clip-path', 'inset(50%)');
+    await expect(removeHost).toBeVisible();
+    await expect(removeHost).toHaveCSS('clip-path', 'none');
     await row.hover();
     await proposal.click();
     await expect(panel.getByText(/Couldn’t save the draft/)).toBeVisible();

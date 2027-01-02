@@ -52,9 +52,11 @@ test('draft tiles show image, first PDF page and code previews and open the comp
       const icon = tile.locator('.chat-draft-file-icon');
       await expect(icon).toBeVisible();
       await expect(icon.locator('svg')).toHaveAttribute('data-format', format);
-      await expect(tile.locator('[data-acorn-file-identity]')).toHaveCSS('padding-inline-end', '8px');
+      const bounds = (await tile.boundingBox())!;
       const iconBox = (await icon.boundingBox())!;
       const nameBox = (await tile.locator('[data-acorn-file-name]').boundingBox())!;
+      expect(iconBox.x).toBeGreaterThan(bounds.x);
+      expect(nameBox.x + nameBox.width).toBeLessThan(bounds.x + bounds.width);
       expect(iconBox.x + iconBox.width).toBeLessThan(nameBox.x);
       expect(iconBox.y + iconBox.height / 2).toBeCloseTo(nameBox.y + nameBox.height / 2, 0);
       const inspect = tile.getByRole('button', { name: `Inspect ${name}` });

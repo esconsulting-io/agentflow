@@ -17,7 +17,6 @@ import FileDropDialog from '../FileDropDialog.vue';
 import { createVueArtifactRendererBridge } from '../../lib/vue-artifact-renderers.js';
 import './chat.css';
 import './chat-csv-artifact-preview.css';
-import './sent-attachments.css';
 
 const props = defineProps<{
   hideHeader?: boolean;

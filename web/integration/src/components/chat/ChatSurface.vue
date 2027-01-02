@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, useSlots, watch } from 'vue';
 import { useConversationHeader } from './use-conversation-header.js';
-import {
-  mountChatConversation, mountChatWorkspace,
-  type ChatWorkspaceConversation, type ChatWorkspaceRequest, type ChatWorkspaceState, type SplitLayoutElement,
+import { mountChatScreen, mountTranscript } from './chat-composition.js';
+import type {
+  ChatWorkspaceConversation, ChatWorkspaceRequest, ChatWorkspaceState, SplitLayoutElement,
 } from '@es-agentflow/acorn-ui-elements';
 import { projectRecordedConversation, type RecordedChatConversation, type RecordedChatPart } from '../../lib/live-chat-workspace-view.js';
 import type { ChatArtifactRef, ChatEntry } from '../../lib/live-chat.js';
@@ -41,7 +41,7 @@ function openRecordedArtifact(request: ChatWorkspaceRequest) {
 
 watch([root, () => recorded.value?.id], ([target, id], _, cleanup) => {
   if (!target || !recorded.value) return;
-  const view = mountChatConversation(target, recorded.value, openRecordedArtifact, { presentation: 'transcript' });
+  const view = mountTranscript(target, recorded.value, openRecordedArtifact);
   if (props.part) view.element.removeAttribute('aria-label');
   const anchors = new WeakMap<HTMLElement, HTMLElement>();
   const updateReviewTargets = () => {
@@ -67,13 +67,8 @@ function mountLive(
   state: ChatWorkspaceState, request: (intent: ChatWorkspaceRequest) => void,
   options: { artifactSplit?: SplitLayoutElement; presentation?: 'workspace' | 'inbox'; select?: (state: ChatWorkspaceState) => ChatWorkspaceConversation },
 ) {
-  const target = root.value!;
-  const select = options.select;
-  const conversation = select && mountChatConversation(target, select(state), request);
-  panel.value = conversation;
-  const view = conversation && select
-    ? { ...conversation, update: (next: ChatWorkspaceState) => conversation.update(select(next)) }
-    : mountChatWorkspace(target, state, request, options);
+  const view = mountChatScreen(root.value!, state, request, options);
+  panel.value = view.panel;
   const syncSlots = () => {
     actions.value = view.slots?.actions;
     welcomeFooter.value = view.slots?.welcomeFooter.parentNode ? view.slots.welcomeFooter : undefined;

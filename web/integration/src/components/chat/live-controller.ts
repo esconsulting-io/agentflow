@@ -1,11 +1,11 @@
 import type { AgentLabSeedRequest } from '@es-agentflow/sdk';
 import {
-  mountChatConversation, mountChatWorkspace, tablerIconSource, registerMenu, registerMenuItem, renderTablerIcon, type ChatWorkspaceArtifact, type ChatWorkspaceConversation, type ChatWorkspaceRequest, type ChatWorkspaceState, type ComposerDraftInput, type MenuElement, type MenuItemElement, type SplitLayoutElement,
+  tablerIconSource, registerMenu, registerMenuItem, renderTablerIcon, type ChatWorkspaceArtifact, type ChatWorkspaceConversation, type ChatWorkspaceRequest, type ChatWorkspaceState, type ComposerDraftInput, type MenuElement, type MenuItemElement, type SplitLayoutElement,
   type ChatConversationHandle, type ChatWorkspaceSlots, type ChatWorkspaceWelcome,
 } from '@es-agentflow/acorn-ui-elements';
 import { canChangeChatHistory, canSelectChatAgent, chatTurnAgent, createLiveChat, previousTurnModel, responsePrompt, type ChatEntry, type ChatMentionReference, type ChatMentionChoice, type ChatMentionTarget, type ChatModelChange, type ChatModelChoice, type ChatRepository, type ChatSessionContext, type ChatTurnModel, type ConversationReference, type LiveChatConversation } from '../../lib/live-chat.js';
-import { artifactReadError, artifactLabel, retryRead } from '../../lib/read-recovery.js';
-import { projectCheckpoint, projectConversation, projectChatArtifact, responseActionId, type CheckpointRequests } from '../../lib/live-chat-workspace-view.js';
+import { createArtifactProjector, type ArtifactRenderers } from '../../lib/chat-artifact-selection.js';
+import { projectCheckpoint, projectConversation, responseActionId, type CheckpointRequests } from '../../lib/live-chat-workspace-view.js';
 import { mountChatBlocks } from '../../lib/chat-prepared-artifact.js';
 import { createLiveChatFiles } from '../../lib/live-chat-files.js';
 import { submittedChatPrompt } from '../../lib/chat-composer-mentions.js';
@@ -18,11 +18,11 @@ import { effortLabel } from '../../lib/agents/reasoning.js';
 import { formatModelName, withModelLabels } from '../../lib/model-display.js';
 import { defaultModelRoute } from '../../lib/default-model-route.js';
 import { chatQuestionAnswers } from '../../lib/chat-interactions.js';
-import { artifactAttention, type ChatAttentionKind } from '../../lib/chat-attention.js';
+import { attentionKinds, composeChatState, mountChatScreen } from './chat-composition.js';
+import { artifactAttention } from '../../lib/chat-attention.js';
 import type { ChatQuestionSetContext } from '../../lib/chat-question-set.js';
 
 import type { SetInput } from '../../lib/evaluations/contracts.js';
-import type { ChatArtifactSelection } from '../../lib/live-chat.js';
 
 export interface LeaveGuard {
   readonly requiresLeaveGuard: boolean;
@@ -61,23 +61,8 @@ interface Host {
   ready(): void;
   conversationChange(id: string | null): void;
   changed(): void;
-  artifactRenderers: {
-    project(id: string, selection: ChatArtifactSelection | null, canWrite: boolean,
-      fallback: ChatWorkspaceArtifact | undefined, close: () => void, slot?: string): ChatWorkspaceArtifact | undefined;
-    dispose(): void;
-  };
+  artifactRenderers: ArtifactRenderers;
 }
-
-const attentionBadges = {
-  needs_approval: { label: 'Needs Approval', tone: 'success' },
-  needs_reply: { label: 'Needs Reply', tone: 'info' },
-  needs_review: { label: 'Needs Review', tone: 'warning' },
-} as const satisfies Record<ChatAttentionKind, {label: string; tone: 'success'|'info'|'warning'}>;
-const attentionKinds = Object.keys(attentionBadges) as ChatAttentionKind[];
-const inboxFilters = [
-  { value: 'all', label: 'All conversations' },
-  ...attentionKinds.map(value => ({ value, label: attentionBadges[value].label })),
-];
 
 export function mountLiveChat(root: HTMLElement, props: ChatOptions, host: Host) {
   const lifetime = new AbortController();
@@ -481,8 +466,6 @@ export function mountLiveChat(root: HTMLElement, props: ChatOptions, host: Host)
   }
 
   function snapshot(): ChatWorkspaceState {
-    const { nextCursor, loadingMore, loadMoreFailed, status, error } = chat.state;
-    const { searching } = chat;
     const sessions = [...chat.conversations.values()].map((conversation): ChatWorkspaceConversation => {
       const isActive = chat.active === conversation;
       const attachments = files.snapshot(conversation);
@@ -520,25 +503,12 @@ export function mountLiveChat(root: HTMLElement, props: ChatOptions, host: Host)
         && selected.id === catalogAgent.defaultModel && selected.reasoningEfforts.includes(inheritedEffort);
       const selection = conversation.artifact;
       const repository = props.repository;
-      function project(selection: ChatArtifactSelection | null, canWrite: boolean, close: () => void, slot?: string, parents: readonly string[] = []): ChatWorkspaceArtifact | undefined {
-        const result = artifactRenderers.project(conversation.id, selection, canWrite, projectChatArtifact(selection, canWrite, close), close, slot);
-        if (result?.status !== 'ready' || result.body.kind !== 'report' || !repository.artifact) return result;
-        const path = [...parents, result.id];
-        return { ...result, body: { ...result.body, readError: reason => artifactReadError(reason), async loadArtifact(id, signal) {
-          if (path.includes(id)) throw Error('Circular report reference.');
-          const value = await retryRead(attempt => chat.readArtifact(conversation, id, attempt), signal);
-          if (signal.aborted || value.id !== id || value.generating) throw Error('Artifact unavailable.');
-          const ref = { id, title: value.title, type: value.type, state: 'ready' as const };
-          const nested = project({ ref, status: 'ready', value }, false, () => {}, [...path, id].join('/'), path);
-          if (nested?.status !== 'ready') throw Error('Artifact unavailable.');
-          return { ...nested.body, artifactLabel: artifactLabel(value.type) };
-        } } };
-      }
+      const read = repository.artifact && ((id: string, signal: AbortSignal) => chat.readArtifact(conversation, id, signal));
+      const project = createArtifactProjector(conversation.id, artifactRenderers, read);
       const projected = projectConversation(conversation, () => {
         if (chat.active === conversation && conversation.artifact === selection) chat.closeArtifact();
-      }, repository.artifact && {
-        active: isActive,
-        read: (id, signal) => chat.readArtifact(conversation, id, signal),
+      }, read && {
+        active: isActive, read,
         project: (selection, canWrite, slot) => project(selection, canWrite, () => {}, slot),
       }, Boolean(repository.dismissAttention), {
         feedback: Boolean(repository.messageFeedback),
@@ -605,40 +575,7 @@ export function mountLiveChat(root: HTMLElement, props: ChatOptions, host: Host)
       if (cacheDeps) inactiveSessionCache.set(conversation, { deps: cacheDeps, value: result });
       return result;
     });
-    return {
-      scopeKey: props.repository.key,
-      listTitle: props.inbox ? 'Inbox' : 'Chats',
-      searchPresentation: props.inbox ? 'default' : 'rail',
-      listFilter: props.inbox && (props.repository.searchSavedPage||props.repository.listSavedConversations) ? {
-        options: inboxFilters,
-        value: chat.attentionFilter ?? 'all',
-        emptyMessage: chat.attentionFilter ? 'No conversations match this filter.' : undefined,
-      } : undefined,
-      activeId: chat.active?.viewId ?? null,
-      items: chat.visibleConversations().map(conversation => {
-        const retained = chat.conversations.get(conversation.id);
-        return {
-          id: retained?.viewId ?? conversation.id,
-          label: conversation.title,
-          description: props.inbox ? conversation.agentName : undefined,
-          descriptionIcon: props.inbox ? agentIcon(conversation.agentId) : undefined,
-          running: Boolean(retained?.busy && !retained.entries.some(entry => entry.interaction?.state === 'open')) ||
-            conversation.active && conversation.savedReply?.phase !== 'waiting',
-          activityLabel: 'Response in progress',
-          badge: conversation.attentionStatus ? attentionBadges[conversation.attentionStatus] : undefined,
-        };
-      }),
-      sessions,
-      search: Boolean((props.repository.searchSavedPage||props.repository.listSavedConversations)),
-      listQuery: chat.searchQuery,
-      listStatus: searching ? chat.searchStatus : status,
-      listLoading: searching ? 'Searching saved chats…' : undefined,
-      listError: searching ? 'Couldn’t search saved chats.' : error || undefined,
-      listRetryLabel: searching ? 'Retry search' : 'Retry loading conversations',
-      allowCreate: canCreateConversation(),
-      createShortcut,
-      loadMore: searching ? chat.searchMore : nextCursor ? loadingMore ? 'pending' : loadMoreFailed ? 'error' : 'available' : undefined,
-    };
+    return composeChatState(chat, props, sessions, agentIcon, canCreateConversation(), createShortcut);
   }
 
   function agentPicker(conversation: LiveChatConversation, selected = chatTurnAgent(conversation)) {
@@ -1412,28 +1349,6 @@ export function mountLiveChat(root: HTMLElement, props: ChatOptions, host: Host)
     if (!lifetime.signal.aborted && chat.state.status === 'ready' && !chat.active) chat.newConversation();
   }
 
-  function conversationSnapshot(state: ChatWorkspaceState, id: string): ChatWorkspaceConversation {
-    const error = chat.state.error;
-    return state.sessions.find(session => session.id === id) ?? {
-      id,
-      title: props.focused ? 'New conversation' : 'Conversation',
-      entries: [],
-      readOnly: true,
-      notice: error ? { message: error, ...(props.focused && { recovery: { label: 'Retry loading chat agents' } }) } : undefined,
-      timelineProgress: error ? undefined : { message: 'Loading conversation…', working: true, centered: true },
-    };
-  }
-
-  function mountLive(state: ChatWorkspaceState, request: (intent: ChatWorkspaceRequest) => void,
-    options: { artifactSplit?: SplitLayoutElement; presentation?: 'workspace' | 'inbox'; select?: (state: ChatWorkspaceState) => ChatWorkspaceConversation }) {
-    const select = options.select;
-    if (!select) return mountChatWorkspace(root, state, request, { artifactSplit: options.artifactSplit, presentation: options.presentation });
-    const conversation = mountChatConversation(root, select(state), request);
-    panel = conversation;
-    panel.setHeaderHidden?.(Boolean(props.hideHeader));
-    return { ...conversation, update: (next: ChatWorkspaceState) => conversation.update(select(next)) };
-  }
-
   function start() {
     const target = root;
     mountChatAttachmentTiles(target, lifetime.signal);
@@ -1442,12 +1357,10 @@ export function mountLiveChat(root: HTMLElement, props: ChatOptions, host: Host)
     const initialId = id ?? props.workspaceConversationId;
     const openingConversation = initialId ? chat.openConversation(initialId) : undefined;
     let state = snapshot();
-    const workspace = mountLive(state, request, {
-      presentation: props.inbox ? 'inbox' : 'workspace',
-      artifactSplit: props.artifactSplit,
-      select: props.focused ? next => conversationSnapshot(next, next.activeId ?? 'focused-chat') : id === undefined ? undefined : next => conversationSnapshot(next, id),
-    });
-    mountConversationActionMenu(workspace.element, id === undefined && !props.focused ? 'conversation-actions' : 'actions');
+    const workspace = mountChatScreen(root, state, request, { ...props, error: () => chat.state.error });
+    panel = workspace.panel;
+    panel?.setHeaderHidden?.(Boolean(props.hideHeader));
+    mountConversationActionMenu(workspace.element, workspace.actionSlot);
     view = {
       ...workspace,
       refresh() {

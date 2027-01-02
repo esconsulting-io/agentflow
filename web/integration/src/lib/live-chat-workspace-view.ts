@@ -6,6 +6,7 @@ import { artifactAuthoringText, assistantResponseBlocks } from './chat-artifact-
 import { redactToolInput } from './chat-approval-review.js';
 import { chatMapGeography } from './chat-map-geography.js';
 import { activityProgressLabel, createChatStatusPicker, mainAgentLiveStatus, subAgentLiveStatus } from './chat-work-status.js';
+import { selectChatReader } from './chat-reader.js';
 import { projectNativeArtifact } from './chat-native-artifact.js';
 import { artifactLabel, artifactReadError, retryRead } from './read-recovery.js';
 import { projectPreparedArtifact, reportArtifactHost } from './chat-prepared-artifact.js';
@@ -369,8 +370,9 @@ export function projectTimeline(
         id: id + ':generating', title: artifact.title, active: media.active, loadingShape,
         async load() {
           if (loadingShape) return { pending: true as const };
+          if (type === 'html_canvas') return { generation: { kind: 'canvas', label: 'Creating canvas…', ratio: 12 / 5 } };
           return { generation: {
-            kind: image ? 'image' : type === 'html_canvas' ? 'html' : type === 'magazine' ? 'magazine' : 'canvas',
+            kind: image ? 'image' : type === 'magazine' ? 'magazine' : 'canvas',
             ratio: image ? width! / height! : undefined,
           } };
         },
@@ -752,6 +754,9 @@ export function projectChatArtifact(selection: ChatArtifactSelection | null, can
   }
   if (selection.status === 'error') return { ...base, status: 'error', message: 'Couldn’t load this artifact.' };
   const source = selection.value;
+  if (source && (source.id !== id || source.type !== type)) {
+    return { ...base, status: 'error', message: 'This artifact could not be verified.', retryable: false };
+  }
   const loadingShape = artifactLoadingShape(type);
   if (!source || (source.generating && loadingShape && type !== 'report')) return { ...base, status: 'loading', loadingShape };
   if (source.type === 'map') {
@@ -778,8 +783,10 @@ export function projectChatArtifact(selection: ChatArtifactSelection | null, can
       } },
     };
   }
-  const nativeBody = projectNativeArtifact(selection, source, canWrite, onClose) ?? projectPreparedArtifact(selection, source, onClose, canWrite);
-  if (nativeBody) return { ...base, title: source.title, status: 'ready', body: nativeBody };
+  const projection = projectNativeArtifact(selection, source, canWrite, onClose);
+  const body = projection ? selectChatReader(selection, source, canWrite, projection)
+    : projectPreparedArtifact(selection, source, onClose, canWrite);
+  if (body) return { ...base, title: source.title, status: 'ready', body };
   return {
     ...base, title: source.title, status: 'ready', body: { kind: 'generic', value: {
       id: source.id, content: source.content as RendererJson, generating: source.generating,
