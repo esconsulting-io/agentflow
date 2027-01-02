@@ -72,7 +72,7 @@ def test_run_tool_directly_streams_aggregates_and_rejects_disabled(api: httpx.Cl
         # A question's run streams it, takes the answer, and belongs to the idempotency key's conversation.
         key = unique("idem-")
         body = {
-            "arguments": {"questions": [{"id": "q1", "prompt": "Continue?", "allow_freeform": True}]},
+            "arguments": {"questions": [{"id": "q1", "prompt": "Continue?"}]},
             "stream": True,
             "idempotency_key": key,
         }

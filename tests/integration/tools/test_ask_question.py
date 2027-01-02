@@ -88,16 +88,16 @@ async def test_malformed_questions_are_rejected_without_echoing_input(children) 
     assert duplicate["retryable"] is False
     assert duplicate["error_message"] == "Question ids must be unique; repeated: region."
 
-    single_choice = await Asked(
-        harness, [{"id": "pick", "prompt": "SECRET-PROMPT?", "options": [{"id": "only", "label": "Only"}]}]
+    option = {"id": "same", "label": "Same"}
+    duplicate_options = await Asked(
+        harness, [{"id": "pick", "prompt": "SECRET-PROMPT?", "options": [option, option]}]
     ).error()
-    assert single_choice["error_type"] == "VALIDATION_ERROR"
-    assert single_choice["error_message"] == (
-        "Invalid question at index 0: Value error, choice questions require at least 2 options unless "
-        "allow_freeform is true"
+    assert duplicate_options["error_type"] == "VALIDATION_ERROR"
+    assert duplicate_options["error_message"] == (
+        "Invalid question at index 0: Value error, option ids must be unique; duplicates: ['same']"
     )
-    assert "SECRET-PROMPT" not in str(single_choice)
-    assert "errors.pydantic.dev" not in str(single_choice)
+    assert "SECRET-PROMPT" not in str(duplicate_options)
+    assert "errors.pydantic.dev" not in str(duplicate_options)
 
     spaced_id = await Asked(harness, [{**_QUESTIONS[0], "id": "two words"}]).error()
     assert spaced_id["error_type"] == "ToolValidationError"

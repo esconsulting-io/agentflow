@@ -34,7 +34,7 @@ from agentflow_core.app.endpoints import questions as questions_endpoint
 from agentflow_core.app.middleware.auth import get_current_user
 from agentflow_core.bundled.tools.internal import ask_question as ask_question_module
 from agentflow_core.catalog_authoring.agent_catalog_store import AgentCatalogStore
-from agentflow_core.context.tool_context import clear_context
+from agentflow_core.context.tool_context import build_internal_proxy_principal, clear_context, service_principal_context
 from agentflow_core.conversation_management.conversation_service import ConversationService
 from agentflow_core.database.connection import get_async_session, get_database, tenant_context
 from agentflow_core.execution.runtime_context import AgentInvocationMode, RuntimeContext
@@ -237,6 +237,7 @@ async def test_nonblocking_ask_returns_pending_and_the_turn_completes(question_c
     required = [event for event in events if event.type is EventType.QUESTION_REQUIRED]
     assert len(required) == 1
     assert required[0].content["wait_for_answer"] is False
+    assert required[0].content["questions"][0]["allow_freeform"] is True
     assert required[0].metadata.description == "Question asked — continuing"
     assert not [event for event in events if event.type in {EventType.QUESTION_ANSWERED, EventType.ERROR}]
     request_id = required[0].content["id"]
@@ -281,8 +282,7 @@ async def test_response_after_turn_triggers_exactly_one_follow_up_turn(
     question_chat, monkeypatch: pytest.MonkeyPatch, answer
 ):
     # A different worker must reconstruct the original task and the answer from storage alone.
-    question = _QUESTION if answer == "pdf" else {"id": "format", "prompt": _QUESTION["prompt"], "allow_freeform": True}
-    first = MockLLMService(responses=[None, _ASSUMPTION_REPLY], tool_calls_responses=[[_ask_call(question)], []])
+    first = MockLLMService(responses=[None, _ASSUMPTION_REPLY], tool_calls_responses=[[_ask_call()], []])
     events = await _run_root_turn(question_chat, _agent(first), prompt="Export my report", eval_environment="generic")
     request_id = next(e for e in events if e.type is EventType.QUESTION_REQUIRED).content["id"]
     llm = MockLLMService(responses=["Acknowledged."])
@@ -375,7 +375,7 @@ async def test_second_answer_and_wrong_user_are_rejected(question_chat):
     assert forbidden.status_code == 403
     assert [row["status"] for row in await _question_rows(question_chat.id)] == ["pending"]
 
-    invalid = await _respond(question_chat.user_id, request_id, {"format": "docx"})
+    invalid = await _respond(question_chat.user_id, request_id, {"format": "   "})
     assert invalid.status_code == 400
     assert [row["status"] for row in await _question_rows(question_chat.id)] == ["pending"]
 
@@ -403,33 +403,91 @@ async def test_invalid_payload_for_an_answered_question_is_already_processed(que
     request_id = await _ask_directly(question_chat)
     assert (await _respond(question_chat.user_id, request_id, {"format": "csv"})).status_code == 200
 
-    late = await _respond(question_chat.user_id, request_id, {"format": "docx"})
+    late = await _respond(question_chat.user_id, request_id, {"format": "   "})
     assert late.status_code == 404
     assert late.json() == {"detail": "Question request not found, expired, or already processed"}
     (row,) = await _question_rows(question_chat.id)
     assert (row["status"], row["answers"]) == ("answered", {"format": "csv"})
 
 
-async def _ask_directly(question_chat: SimpleNamespace, *, interactive: bool = True) -> str:
+async def _ask_directly(question_chat: SimpleNamespace) -> str:
     runtime = build_tool_runtime_context(
         call_id=f"call_{uuid4().hex[:8]}",
         parent_call_id="root_call",
         root_call_id="root_call",
         conversation_id=question_chat.id,
         user_id=question_chat.user_id,
-        request_context=RuntimeContext(memory_enabled=True, interactive_client=interactive),
+        request_context=RuntimeContext(memory_enabled=True, interactive_client=True),
     )
     with tool_runtime_scope(runtime):
         items = [item async for item in ask_question_module.ask_question([_QUESTION], runtime=runtime)]
     return items[0].content["id"]
 
 
+async def test_pending_choice_saved_before_typed_answers_can_be_answered_after_reload(question_chat):
+    llm = MockLLMService(responses=[None, _ASSUMPTION_REPLY], tool_calls_responses=[[_ask_call()], []])
+    await _run_root_turn(question_chat, _agent(llm), prompt="Export my report")
+    # The answer service and the timeline read separate copies of the original question.
+    (row,) = await _sql(
+        "UPDATE nonblocking_questions SET questions = jsonb_set(questions, '{0,allow_freeform}', 'false') "
+        "WHERE conversation_id = :id RETURNING id",
+        id=question_chat.id,
+    )
+    await _sql(
+        "UPDATE conversation_parts SET extra_metadata = "
+        "jsonb_set(extra_metadata, '{interaction_payload,questions,0,allow_freeform}', 'false') "
+        "WHERE conversation_id = :id AND extra_metadata->'interaction_payload'->>'id' = :request_id",
+        id=question_chat.id,
+        request_id=row["id"],
+    )
+    parts = await ConversationService.get_conversation_parts(question_chat.id, limit=None)
+    (event,) = _timeline_question_events(parts)
+    assert event["content"]["questions"][0]["allow_freeform"] is True
+
+    answers = {"format": "Excel workbook"}
+    assert (await _respond(question_chat.user_id, row["id"], answers)).status_code == 200
+    (saved,) = await _question_rows(question_chat.id)
+    assert saved["answers"] == answers
+
+
+async def _scheduled_ask(question_chat, questions):
+    runtime = build_tool_runtime_context(
+        call_id="scheduled-ask",
+        root_call_id="scheduled-turn",
+        conversation_id=question_chat.id,
+        request_context=RuntimeContext(memory_enabled=True, automated=True),
+    )
+    return [
+        event
+        async for event in ask_question_module.ask_question.get().run(input={"questions": questions}, runtime=runtime)
+    ]
+
+
+async def test_scheduled_question_requires_a_human_even_with_a_persisted_conversation(question_chat):
+    with service_principal_context(question_chat.tenant):
+        events = await _scheduled_ask(question_chat, [_QUESTION])
+    (error,) = [event for event in events if event.type is EventType.ERROR]
+    assert error.content["error_type"] == "VALIDATION_ERROR"
+    assert not any(event.type is EventType.QUESTION_REQUIRED for event in events)
+    assert await _question_rows(question_chat.id) == []
+
+
 async def test_question_is_durable_without_a_live_client(question_chat):
-    request_id = await _ask_directly(question_chat, interactive=False)
-    rows = await _question_rows(question_chat.id)
-    assert len(rows) == 1
-    assert rows[0]["id"] == request_id
-    assert rows[0]["status"] == "pending"
+    principal = build_internal_proxy_principal(tenant_id=question_chat.tenant, user_id=question_chat.user_id)
+    set_full_context_fixture(None, question_chat.tenant, question_chat.user_id, auth_principal=principal)
+    questions = [
+        {**_QUESTION, "allow_multiple": True},
+        {"id": "title", "prompt": "What title?", "allow_multiple": True},
+    ]
+    events = await _scheduled_ask(question_chat, questions)
+    (card,) = [event.content for event in events if event.type is EventType.QUESTION_REQUIRED]
+    request_id = card["id"]
+    (row,) = await _question_rows(question_chat.id)
+    assert (row["id"], row["status"]) == (request_id, "pending")
+    answers = {"format": ["pdf", "Workbook"], "title": "Monthly report"}
+    assert (await _respond(question_chat.user_id, request_id, answers)).status_code == 200
+    (saved,) = await _question_rows(question_chat.id)
+    assert saved["answers"] == answers
 
 
 async def test_rail_query_returns_only_root_deliverable_events_past_the_turn(question_chat):
